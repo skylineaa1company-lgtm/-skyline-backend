@@ -1,0 +1,15 @@
+{
+  "name": "skyline-backend",
+  "version": "1.0.0",
+  "description": "Skyline V1 - Business research backend for marketing agencies",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
