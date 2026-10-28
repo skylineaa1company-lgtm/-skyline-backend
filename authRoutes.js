@@ -34,11 +34,12 @@ passport.use(new GoogleStrategy({
   }
 ));
 
-// ✅ GET /api/auth/google - Returns OAuth URL to frontend
-router.get('/google', (req, res) => {
-  const authUrl = `/api/auth/google?prompt=consent`;
-  res.json({ url: authUrl });
-});
+// ✅ FIXED: GET /api/auth/google - Initiates REAL Passport OAuth redirect
+// This issues a 302 to accounts.google.com, NOT a JSON response
+router.get('/google', passport.authenticate('google', { 
+  scope: ['profile', 'email'],
+  prompt: 'consent' 
+}));
 
 // ✅ GET /api/auth/google/callback - Processes OAuth token exchange
 router.get('/google/callback',
@@ -51,7 +52,6 @@ router.get('/google/callback',
     );
     
     // Redirect back to frontend with JWT in query param
-    // Frontend should extract this and store securely
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
     res.redirect(`${frontendUrl}/dashboard?token=${token}`);
   }
