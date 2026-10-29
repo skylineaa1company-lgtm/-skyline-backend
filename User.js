@@ -8,6 +8,17 @@ const userSchema = new mongoose.Schema({
     trim: true,
     maxlength: 100
   },
+  // ✅ NEW: Unique username for flexible login
+  username: {
+    type: String,
+    required: [true, 'Username is required'],
+    unique: true,
+    lowercase: true,
+    trim: true,
+    minlength: 3,
+    maxlength: 30,
+    match: [/^[a-zA-Z0-9_]+$/, 'Username can only contain letters, numbers, and underscores']
+  },
   email: {
     type: String,
     required: [true, 'Email is required'],
@@ -18,24 +29,24 @@ const userSchema = new mongoose.Schema({
   },
   passwordHash: {
     type: String,
-    default: null // Null for OAuth-only users
+    required: function() { return !this.googleId; }, // Required unless OAuth user
+    select: false // Never return in queries unless explicitly requested
   },
   googleId: {
     type: String,
     default: null,
-    sparse: true // Allows multiple null values
+    sparse: true
   },
   createdAt: {
     type: Date,
     default: Date.now
   }
-}, {
-  timestamps: true
-});
+}, { timestamps: true });
 
-// ✅ Index for fast OAuth lookups
-userSchema.index({ googleId: 1 });
+// ✅ Indexes for fast dual-identifier lookups
+userSchema.index({ username: 1 });
 userSchema.index({ email: 1 });
+userSchema.index({ googleId: 1 });
 
 // ✅ Method to compare passwords during login
 userSchema.methods.comparePassword = async function(candidatePassword) {
@@ -43,7 +54,7 @@ userSchema.methods.comparePassword = async function(candidatePassword) {
   return bcrypt.compare(candidatePassword, this.passwordHash);
 };
 
-// ✅ Prevent saving plain-text passwords accidentally
+// ✅ Prevent saving plain-text passwords
 userSchema.pre('save', function(next) {
   if (this.isModified('passwordHash') && this.passwordHash && !this.passwordHash.startsWith('$2')) {
     return next(new Error('Password must be hashed before saving'));
