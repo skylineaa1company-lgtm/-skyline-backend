@@ -18,24 +18,9 @@ passport.use(new GoogleStrategy({
     try {
       let user = await User.findOne({ googleId: profile.id });
       
+      // ✅ NEW: Reject Google sign-in if no existing account
       if (!user) {
-        // Generate safe username from display name for OAuth users
-        const baseUsername = profile.displayName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 25);
-        let username = baseUsername;
-        let counter = 1;
-        
-        // Ensure unique username
-        while (await User.findOne({ username })) {
-          username = `${baseUsername}${counter++}`;
-        }
-
-        user = await User.create({
-          fullName: profile.displayName,
-          username,
-          email: profile.emails[0].value,
-          googleId: profile.id,
-          passwordHash: null
-        });
+        return done(null, false, { message: 'no_account' });
       }
       
       return done(null, user);
@@ -51,10 +36,16 @@ router.get('/google', passport.authenticate('google', {
   prompt: 'select_account'
 }));
 
-// ✅ SECURE: GET /api/auth/google/callback
+// ✅ SECURE: GET /api/auth/google/callback - Now rejects new Google users
 router.get('/google/callback',
-  passport.authenticate('google', { session: false, failureRedirect: '/signup?error=oauth_failed' }),
+  passport.authenticate('google', { 
+    session: false, 
+    failureRedirect: `${process.env.BACKEND_URL || 'https://skyline-backend-8s0b.onrender.com'}/api/auth/google/failure`
+  }),
   (req, res) => {
+    // Reset attempt counter on successful login
+    res.clearCookie('google_fail_count');
+    
     const token = jwt.sign(
       { userId: req.user._id, email: req.user.email },
       process.env.JWT_SECRET,
@@ -71,7 +62,29 @@ router.get('/google/callback',
   }
 );
 
-// ✅ SECURE: POST /api/auth/register - Now requires username
+// ✅ NEW: Handle Google OAuth failures + track attempts
+router.get('/google/failure', (req, res) => {
+  const currentCount = parseInt(req.cookies.google_fail_count || '0', 10);
+  const newCount = currentCount + 1;
+  
+  res.cookie('google_fail_count', newCount.toString(), {
+    httpOnly: true, secure: true, sameSite: 'lax',
+    maxAge: 24 * 60 * 60 * 1000 // 24 hours
+  });
+  
+  const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+  
+  if (newCount >= 3) {
+    // ✅ After 3 failures, redirect to signup page
+    res.redirect(`${frontendUrl}/index.html?msg=create_account_required`);
+  } else {
+    // Show error on login page with remaining attempts
+    const remaining = 3 - newCount;
+    res.redirect(`${frontendUrl}/Login.html?error=no_google_account&attempts=${remaining}`);
+  }
+});
+
+// ✅ SECURE: POST /api/auth/register
 router.post('/register', async (req, res) => {
   try {
     const { fullName, username, email, password } = req.body;
@@ -84,7 +97,6 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ message: 'Password must be at least 8 characters' });
     }
 
-    // Check existing user by username OR email
     const existingUser = await User.findOne({ 
       $or: [
         { username: username.toLowerCase() }, 
@@ -139,15 +151,13 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ message: 'Username/email and password are required' });
     }
 
-    // ✅ Find user by username OR email
     const user = await User.findOne({ 
       $or: [
         { username: identifier.toLowerCase() }, 
         { email: identifier.toLowerCase() }
       ] 
-    }).select('+passwordHash'); // Explicitly include password for comparison
+    }).select('+passwordHash');
 
-    // Generic error prevents username enumeration
     if (!user || !user.passwordHash) {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
