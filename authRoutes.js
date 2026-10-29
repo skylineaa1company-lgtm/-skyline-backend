@@ -40,7 +40,7 @@ router.get('/google', passport.authenticate('google', {
   prompt: 'select_account' // Always shows account list, never blank email field
 }));
 
-// ✅ GET /api/auth/google/callback - Processes OAuth token exchange
+// ✅ SECURE: GET /api/auth/google/callback - Processes OAuth token exchange
 router.get('/google/callback',
   passport.authenticate('google', { session: false, failureRedirect: '/signup?error=oauth_failed' }),
   (req, res) => {
@@ -50,13 +50,21 @@ router.get('/google/callback',
       { expiresIn: '7d' }
     );
     
-    // Redirect back to frontend with JWT in query param
+    // ✅ Set JWT as HttpOnly cookie (secure, XSS-proof)
+    res.cookie('auth_token', token, {
+      httpOnly: true,
+      secure: true,        // Required for HTTPS on Vercel/Render
+      sameSite: 'lax',     // Prevents CSRF while allowing cross-site redirects
+      maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
+    });
+    
+    // ✅ Redirect to new Home page
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    res.redirect(`${frontendUrl}/dashboard?token=${token}`);
+    res.redirect(`${frontendUrl}/Home.html`);
   }
 );
 
-// ✅ POST /api/auth/register - Email/password registration
+// ✅ SECURE: POST /api/auth/register - Email/password registration
 router.post('/register', async (req, res) => {
   try {
     const { fullName, email, password } = req.body;
@@ -94,10 +102,17 @@ router.post('/register', async (req, res) => {
       { expiresIn: '7d' }
     );
 
+    // ✅ Set HttpOnly cookie for consistency with OAuth flow
+    res.cookie('auth_token', token, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      maxAge: 7 * 24 * 60 * 60 * 1000
+    });
+
     res.status(201).json({
       message: 'Account created successfully',
-      token,
-      redirectUrl: '/dashboard'
+      redirectUrl: '/Home.html' // ✅ Changed from /dashboard
     });
 
   } catch (err) {
