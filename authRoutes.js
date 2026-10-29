@@ -34,11 +34,10 @@ passport.use(new GoogleStrategy({
   }
 ));
 
-// ✅ FIXED: GET /api/auth/google - Initiates REAL Passport OAuth redirect
-// This issues a 302 to accounts.google.com, NOT a JSON response
+// ✅ FIXED: GET /api/auth/google - Forces Account Chooser Screen
 router.get('/google', passport.authenticate('google', { 
   scope: ['profile', 'email'],
-  prompt: 'consent' 
+  prompt: 'select_account' // Always shows account list, never blank email field
 }));
 
 // ✅ GET /api/auth/google/callback - Processes OAuth token exchange
