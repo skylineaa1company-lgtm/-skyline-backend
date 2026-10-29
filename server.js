@@ -3,7 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const passport = require('passport');
 const mongoose = require('mongoose');
-const cookieParser = require('cookie-parser'); // ✅ Required for reading HttpOnly cookies
+const cookieParser = require('cookie-parser');
 const authRoutes = require('./authRoutes');
 
 const app = express();
@@ -17,11 +17,10 @@ app.use(cors({
 }));
 
 app.use(express.json());
-app.use(cookieParser()); // ✅ Parse incoming cookies before auth middleware
+app.use(cookieParser());
 app.use(passport.initialize());
 
 // ✅ CRITICAL: Bridge HttpOnly cookie to Authorization header
-// Existing API endpoints expect Bearer tokens; this extracts it from the secure cookie
 app.use((req, res, next) => {
   if (req.cookies.auth_token && !req.headers.authorization) {
     req.headers.authorization = `Bearer ${req.cookies.auth_token}`;
@@ -37,8 +36,14 @@ mongoose.connect(process.env.MONGODB_URI)
 // ✅ Mount auth routes AFTER cookie middleware
 app.use('/api/auth', authRoutes);
 
-// ✅ Health check for Render
+// ✅ EXISTING: Basic health check
 app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
+
+// ✅ FIXED: Ultra-minimal endpoint for external uptime monitors
+// Returns only {"ok":true} (13 bytes) to stay within Cron-Job.org size limits
+app.get('/api/health', (req, res) => {
+  res.status(200).json({ ok: true });
+});
 
 // ✅ Start server on Render's assigned port
 const PORT = process.env.PORT || 3000;
