@@ -18,7 +18,7 @@ passport.use(new GoogleStrategy({
     try {
       let user = await User.findOne({ googleId: profile.id });
       
-      // ✅ NEW: Reject Google sign-in if no existing account
+      // ✅ Reject Google sign-in if no existing account
       if (!user) {
         return done(null, false, { message: 'no_account' });
       }
@@ -36,14 +36,13 @@ router.get('/google', passport.authenticate('google', {
   prompt: 'select_account'
 }));
 
-// ✅ SECURE: GET /api/auth/google/callback - Now rejects new Google users
+// ✅ SECURE: GET /api/auth/google/callback
 router.get('/google/callback',
   passport.authenticate('google', { 
     session: false, 
     failureRedirect: `${process.env.BACKEND_URL || 'https://skyline-backend-8s0b.onrender.com'}/api/auth/google/failure`
   }),
   (req, res) => {
-    // Reset attempt counter on successful login
     res.clearCookie('google_fail_count');
     
     const token = jwt.sign(
@@ -62,29 +61,27 @@ router.get('/google/callback',
   }
 );
 
-// ✅ NEW: Handle Google OAuth failures + track attempts
+// ✅ Handle Google OAuth failures + track attempts
 router.get('/google/failure', (req, res) => {
   const currentCount = parseInt(req.cookies.google_fail_count || '0', 10);
   const newCount = currentCount + 1;
   
   res.cookie('google_fail_count', newCount.toString(), {
     httpOnly: true, secure: true, sameSite: 'lax',
-    maxAge: 24 * 60 * 60 * 1000 // 24 hours
+    maxAge: 24 * 60 * 60 * 1000
   });
   
   const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
   
   if (newCount >= 3) {
-    // ✅ After 3 failures, redirect to signup page
     res.redirect(`${frontendUrl}/index.html?msg=create_account_required`);
   } else {
-    // Show error on login page with remaining attempts
     const remaining = 3 - newCount;
     res.redirect(`${frontendUrl}/Login.html?error=no_google_account&attempts=${remaining}`);
   }
 });
 
-// ✅ SECURE: POST /api/auth/register
+// ✅ POST /api/auth/register
 router.post('/register', async (req, res) => {
   try {
     const { fullName, username, email, password } = req.body;
@@ -142,10 +139,10 @@ router.post('/register', async (req, res) => {
   }
 });
 
-// ✅ NEW: POST /api/auth/login - Accepts username OR email + mandatory password
+// ✅ POST /api/auth/login - With Remember Me support
 router.post('/login', async (req, res) => {
   try {
-    const { identifier, password } = req.body;
+    const { identifier, password, rememberMe } = req.body;
 
     if (!identifier || !password) {
       return res.status(400).json({ message: 'Username/email and password are required' });
@@ -173,9 +170,14 @@ router.post('/login', async (req, res) => {
       { expiresIn: '7d' }
     );
 
+    // ✅ Extend session to 30 days if Remember Me is checked
+    const maxAge = rememberMe 
+      ? 30 * 24 * 60 * 60 * 1000 
+      : 7 * 24 * 60 * 60 * 1000;
+
     res.cookie('auth_token', token, {
       httpOnly: true, secure: true, sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000
+      maxAge
     });
 
     res.json({
