@@ -8,11 +8,11 @@ const authRoutes = require('./authRoutes');
 
 const app = express();
 
-// ✅ CORS: Allow only your Vercel frontend
+// ✅ CORS: Allow only your Vercel frontend with explicit preflight support
 app.use(cors({
   origin: process.env.FRONTEND_URL || 'http://localhost:3000',
   credentials: true,
-  methods: ['GET', 'POST'],
+  methods: ['GET', 'POST', 'OPTIONS'], // Added OPTIONS for preflight
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
@@ -40,7 +40,6 @@ app.use('/api/auth', authRoutes);
 app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
 
 // ✅ FIXED: Ultra-minimal endpoint for external uptime monitors
-// Returns only {"ok":true} (13 bytes) to stay within Cron-Job.org size limits
 app.get('/api/health', (req, res) => {
   res.status(200).json({ ok: true });
 });
