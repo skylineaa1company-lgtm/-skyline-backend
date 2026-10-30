@@ -139,15 +139,16 @@ router.post('/register', async (req, res) => {
   }
 });
 
-// ✅ POST /api/auth/login - With Remember Me support
+// ✅ POST /api/auth/login - Accepts username OR email + mandatory password
 router.post('/login', async (req, res) => {
   try {
     const { identifier, password, rememberMe } = req.body;
 
     if (!identifier || !password) {
-      return res.status(400).json({ message: 'Username/email and password are required' });
+      return res.status(400).json({ message: 'Username/Email and password are required' });
     }
 
+    // ✅ Find user by username OR email (case-insensitive)
     const user = await User.findOne({ 
       $or: [
         { username: identifier.toLowerCase() }, 
