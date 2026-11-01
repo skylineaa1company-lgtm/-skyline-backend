@@ -5,6 +5,7 @@ const passport = require('passport');
 const mongoose = require('mongoose');
 const cookieParser = require('cookie-parser');
 const authRoutes = require('./authRoutes');
+const locationRoutes = require('./locationRoutes'); // ✅ Import new location routes
 
 const app = express();
 
@@ -31,10 +32,11 @@ app.use((req, res, next) => {
 // ✅ Connect to MongoDB Atlas
 mongoose.connect(process.env.MONGODB_URI)
   .then(() => console.log('✅ MongoDB connected'))
-  .catch(err => console.error(' MongoDB connection error:', err));
+  .catch(err => console.error('❌ MongoDB connection error:', err));
 
-// ✅ Mount auth routes AFTER cookie middleware
+// ✅ Mount Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/locations', locationRoutes); // ✅ Mount location routes here
 
 // ✅ EXISTING: Basic health check
 app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
