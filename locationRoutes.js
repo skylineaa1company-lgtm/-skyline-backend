@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 
-// ✅ GET /api/locations/search - Proxies requests to Geoapify
+// ✅ GET /api/locations/search - Proxies requests to Geoapify Geocoding API
 router.get('/search', async (req, res) => {
   const { query } = req.query;
   
@@ -11,20 +11,29 @@ router.get('/search', async (req, res) => {
 
   try {
     const apiKey = process.env.GEOAPIFY_API_KEY;
-    if (!apiKey) throw new Error('Geoapify API Key missing in environment variables');
+    
+    // Check if API key is missing
+    if (!apiKey) {
+      console.error('❌ GEOAPIFY_API_KEY is missing in environment variables');
+      return res.status(500).json({ error: 'Server configuration error: Missing API Key' });
+    }
 
-    // Using Geoapify Places API for broad location search (cities, countries, landmarks)
-    const url = `https://api.geoapify.com/v2/places?text=${encodeURIComponent(query)}&limit=5&apiKey=${apiKey}`;
+    // Using Geoapify Geocoding API for broader location search (Cities, Countries, Regions)
+    // limit=5 ensures we don't get too many results
+    const url = `https://api.geoapify.com/v1/geocode/search?text=${encodeURIComponent(query)}&limit=5&filter=countrycode:us,gb,ng,in,ca,au,de,fr,jp,cn,br,za,ke,sg,ae,sa,mx,ar,it,es,nl,se,ch,kr,id,tr,ru,pl,be,no,dk,fi,ie,nz,pt,gr,eg,il,th,vn,ph,my,co,cl,pe&apiKey=${apiKey}`;
     
     const response = await fetch(url);
     
     if (!response.ok) {
+      // Log the actual error from Geoapify for debugging
+      const errorText = await response.text();
+      console.error(`Geoapify Error (${response.status}):`, errorText);
       throw new Error(`Geoapify API returned status ${response.status}`);
     }
 
     const data = await response.json();
 
-    // Format the data for our frontend to ensure consistency
+    // Format the data for our frontend
     const locations = data.results.map(place => ({
       name: place.formatted, // e.g., "Lagos, Nigeria"
       lat: place.lat,
