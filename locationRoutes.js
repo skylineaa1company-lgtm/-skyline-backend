@@ -20,7 +20,7 @@ router.get('/search', async (req, res) => {
 
     // Using Geoapify Geocoding API for broader location search (Cities, Countries, Regions)
     // limit=5 ensures we don't get too many results
-    const url = `https://api.geoapify.com/v1/geocode/search?text=${encodeURIComponent(query)}&limit=5&filter=countrycode:us,gb,ng,in,ca,au,de,fr,jp,cn,br,za,ke,sg,ae,sa,mx,ar,it,es,nl,se,ch,kr,id,tr,ru,pl,be,no,dk,fi,ie,nz,pt,gr,eg,il,th,vn,ph,my,co,cl,pe&apiKey=${apiKey}`;
+    const url = `https://api.geoapify.com/v1/geocode/search?text=${encodeURIComponent(query)}&limit=5&apiKey=${apiKey}`;
     
     const response = await fetch(url);
     
@@ -32,6 +32,12 @@ router.get('/search', async (req, res) => {
     }
 
     const data = await response.json();
+
+    // Check if results exist
+    if (!data.results || !Array.isArray(data.results)) {
+      console.error('Geoapify Response Format Error:', data);
+      return res.status(500).json({ error: 'Invalid response from location provider' });
+    }
 
     // Format the data for our frontend
     const locations = data.results.map(place => ({
