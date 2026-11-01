@@ -33,21 +33,24 @@ router.get('/search', async (req, res) => {
 
     const data = await response.json();
 
-    // Check if results exist
-    if (!data.results || !Array.isArray(data.results)) {
+    // Check if features exist (GeoJSON format uses 'features' array)
+    if (!data.features || !Array.isArray(data.features)) {
       console.error('Geoapify Response Format Error:', data);
       return res.status(500).json({ error: 'Invalid response from location provider' });
     }
 
-    // Format the data for our frontend
-    const locations = data.results.map(place => ({
-      name: place.formatted, // e.g., "Lagos, Nigeria"
-      lat: place.lat,
-      lon: place.lon,
-      country: place.country,
-      city: place.city,
-      state: place.state
-    }));
+    // Format the data for our frontend by mapping over 'features'
+    const locations = data.features.map(feature => {
+      const props = feature.properties;
+      return {
+        name: props.formatted, // e.g., "Lagos, Nigeria"
+        lat: feature.geometry.coordinates[1], // Latitude is second in GeoJSON [lon, lat]
+        lon: feature.geometry.coordinates[0], // Longitude is first in GeoJSON [lon, lat]
+        country: props.country,
+        city: props.city,
+        state: props.state
+      };
+    });
 
     res.json(locations);
 
