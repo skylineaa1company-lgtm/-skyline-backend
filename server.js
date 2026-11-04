@@ -6,7 +6,8 @@ const mongoose = require('mongoose');
 const cookieParser = require('cookie-parser');
 const authRoutes = require('./authRoutes');
 const locationRoutes = require('./locationRoutes');
-const industryRoutes = require('./industryRoutes'); // ✅ Import new industry routes
+const industryRoutes = require('./industryRoutes');
+const searchRoutes = require('./searchRoutes'); // ✅ Import new search routes
 
 const app = express();
 
@@ -38,7 +39,8 @@ mongoose.connect(process.env.MONGODB_URI)
 // ✅ Mount Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/locations', locationRoutes);
-app.use('/api/industries', industryRoutes); // ✅ Mount industry routes here
+app.use('/api/industries', industryRoutes);
+app.use('/api/search', searchRoutes); // ✅ Mount search routes here
 
 // ✅ EXISTING: Basic health check
 app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
