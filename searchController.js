@@ -1,5 +1,5 @@
 // searchController.js
-const { generateFreeResponse } = require('./Free');
+const { generateFreeResponse, STAGE_IDS } = require('./Free');
 
 // Helper to construct a natural language query from filters
 function buildSearchMessage(query, locations, industries, sizes) {
@@ -33,45 +33,35 @@ exports.handleSearch = async (req, res) => {
         console.log(`[Search Controller] Starting search for: "${message}"`);
 
         // Call the Orchestrator
-        // Note: generateFreeResponse returns { reply, meta }
-        // meta.companies contains the raw data from Searching.js
         const result = await generateFreeResponse(
             message, 
-            [], // history
-            {}, // userProfile
-            () => {}, // onProgress (not needed for REST API)
-            {}, // options
-            () => {} // onStage
+            [], 
+            {}, 
+            () => {}, 
+            {}, 
+            () => {} 
         );
 
         const rawCompanies = result.meta?.companies || [];
 
         // Format companies for the Frontend Results Page
         const formattedCompanies = rawCompanies.map(company => {
-            // Extract data from the complex structure returned by Searching.js
-            // Depending on your Searching.js output, fields might vary. 
-            // We'll use safe accessors.
-            
             const name = company.companyName || company.name || "Unknown Company";
             const domain = company.domain || "";
             const logo = company.logo || `https://www.google.com/s2/favicons?domain=${domain}&sz=128`;
-            
-            // Attempt to extract industry/location from description or specific fields if available
-            // Since Free.js formatReply uses companyName, email, phoneNumber, companyInformation
-            // We'll map what we have.
             
             return {
                 id: company.id || Math.random().toString(36).substr(2, 9),
                 name: name,
                 logo: logo,
-                industry: company.industry || "Technology", // Default if not found in raw data
-                location: company.location || "Global",     // Default if not found
-                employeeRange: company.employeeRange || "1-10", // Default
+                industry: company.industry || "Technology",
+                location: company.location || "Global",
+                employeeRange: company.employeeRange || "1-10",
                 description: company.companyInformation || company.description || "No description available.",
                 email: company.email || null,
                 phone: company.phoneNumber || null,
                 website: domain,
-                isSaved: false // Default to false, frontend will check with backend later
+                isSaved: false
             };
         });
 
@@ -79,7 +69,7 @@ exports.handleSearch = async (req, res) => {
             success: true,
             total: formattedCompanies.length,
             companies: formattedCompanies,
-            hasMore: false // For now, assuming single batch from Free.js
+            hasMore: false
         });
 
     } catch (error) {
@@ -89,5 +79,45 @@ exports.handleSearch = async (req, res) => {
             error: "Failed to perform search",
             message: error.message
         });
+    }
+};
+
+// ✅ NEW: Handle Search Stream (SSE)
+exports.handleSearchStream = async (req, res) => {
+    const { q, locations, industries, sizes } = req.body;
+    
+    // Set headers for SSE
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+
+    const message = buildSearchMessage(q, locations, industries, sizes);
+    
+    console.log(`[Search Stream] Starting stream for: "${message}"`);
+
+    // Define the callback to send updates to the client
+    const onStage = (stageId, data) => {
+        // Send data in SSE format: "data: {...}\n\n"
+        res.write(`data: ${JSON.stringify({ stage: stageId, data })}\n\n`);
+    };
+
+    try {
+        const result = await generateFreeResponse(
+            message, 
+            [], 
+            {}, 
+            () => {}, 
+            {}, 
+            onStage // Pass the callback here
+        );
+
+        // Send final result meta data
+        res.write(`data: ${JSON.stringify({ stage: STAGE_IDS.DONE, data: result.meta })}\n\n`);
+        res.end();
+
+    } catch (error) {
+        console.error("[Search Stream] Error:", error);
+        res.write(`data: ${JSON.stringify({ stage: STAGE_IDS.ERROR, error: error.message })}\n\n`);
+        res.end();
     }
 };
