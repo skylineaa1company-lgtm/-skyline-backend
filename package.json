@@ -1,24 +1,22 @@
 {
-  "name": "skyline-ai-backend",
+  "name": "skyline-backend",
   "version": "1.0.0",
-  "description": "Skyline AI Authentication Backend for Vercel Frontend",
+  "description": "",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "nodemon server.js"
+    "start": "node server.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.6",
     "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2",
+    "dotenv": "^16.3.1",
+    "express": "^4.18.2",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.5.1",
-    "passport": "^0.7.0",
-    "passport-google-oauth20": "^2.0.0"
-  },
-  "engines": {
-    "node": ">=18.0.0"
+    "mongoose": "^7.5.0",
+    "passport": "^0.6.0",
+    "passport-jwt": "^4.0.1",
+    "openai": "^4.20.1", 
+    "axios": "^1.6.0" 
   }
 }
