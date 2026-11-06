@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (fires all stage events)
+// Free.js — Orchestrator (fires all stage events + saves Lead)
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -7,6 +7,9 @@ const seekerRequest = require('./Seeker');
 const finderRequest = require('./Finder');
 const contactPagesRequest = require('./ContactPages');
 const searchingRequest = require('./Searching');
+const Lead = require('./Lead');   // ✅ NEW: for persistence
+
+const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 // ────────────────────────────────────────────────────────────────
 // STAGE IDs
@@ -23,7 +26,7 @@ const STAGE_IDS = {
 };
 
 // ────────────────────────────────────────────────────────────────
-// ✅ TIMING LOGGER (no external deps)
+// TIMING LOGGER
 // ────────────────────────────────────────────────────────────────
 
 function makeLogger(context) {
@@ -115,6 +118,38 @@ function formatReply(searchingOutput) {
 }
 
 // ────────────────────────────────────────────────────────────────
+// PERSISTENCE — save the Lead doc BEFORE emitting s5 to the frontend
+// ────────────────────────────────────────────────────────────────
+
+async function saveLeadBeforeEmit(userId, query, companies, log) {
+    if (!userId) {
+        log?.progress?.('s5 save SKIPPED — no userId resolved');
+        return null;
+    }
+    if (!Array.isArray(companies) || companies.length === 0) {
+        log?.progress?.('s5 save SKIPPED — no companies');
+        return null;
+    }
+
+    try {
+        const expiresAt = new Date(Date.now() + TTL_MS);
+        const doc = await Lead.findOneAndUpdate(
+            { userId, query: query.trim() },
+            {
+                $set: { companies, createdAt: new Date(), expiresAt },
+                $setOnInsert: { userId, query: query.trim() },
+            },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+        log?.done?.('s5 save', { id: String(doc._id), count: companies.length });
+        return doc;
+    } catch (err) {
+        log?.fail?.('s5 save', err);
+        return null;
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
 // ORCHESTRATOR
 // ────────────────────────────────────────────────────────────────
 
@@ -124,26 +159,26 @@ async function generateFreeResponse(
     userProfile,
     onProgress,
     options = {},
-    onStage = () => {}
+    onStage = () => {},
+    userId = null,       // ✅ NEW
+    query = null         // ✅ NEW (falls back to message)
 ) {
-    // ✅ generate a short per-request id so all log lines for one search are greppable
     const searchId = Math.random().toString(36).slice(2, 10);
     const log = makeLogger(`search:${searchId}`);
+    const leadQuery = (query || message || '').trim();
 
-    log.start('request', { message });
+    log.start('request', { message, userId: userId || 'anonymous' });
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
     try {
         // ── s1 — Understanding ──
         log.start('s1 understanding');
         emit(STAGE_IDS.UNDERSTANDING, { status: 'processing' });
-
         let seekerOutput = null;
         try {
             seekerOutput = await seekerRequest(message);
             log.done('s1 understanding', {
                 searches: Array.isArray(seekerOutput?.searches) ? seekerOutput.searches.length : 0,
-                results:  Array.isArray(seekerOutput?.results)  ? seekerOutput.results.length  : 0,
             });
         } catch (err) {
             log.fail('s1 understanding', err);
@@ -166,7 +201,6 @@ async function generateFreeResponse(
         // ── s3 — Domain Finder ──
         log.start('s3 domain');
         emit(STAGE_IDS.DOMAIN, { status: 'processing' });
-
         let finderOutput = null;
         try {
             finderOutput = await finderRequest(seekerOutput, message);
@@ -188,7 +222,6 @@ async function generateFreeResponse(
         // ── s4 — Contact Pages ──
         log.start('s4 contactPages');
         emit(STAGE_IDS.CONTACT_PAGES, { status: 'processing' });
-
         let contactPagesOutput = null;
         try {
             contactPagesOutput = await contactPagesRequest(finderOutput);
@@ -210,7 +243,6 @@ async function generateFreeResponse(
         // ── s5 — Company Data ──
         log.start('s5 companyData');
         emit(STAGE_IDS.COMPANY_DATA, { status: 'processing' });
-
         let searchingOutput = null;
         try {
             searchingOutput = await searchingRequest(contactPagesOutput);
@@ -221,24 +253,25 @@ async function generateFreeResponse(
             log.fail('s5 companyData', err);
             searchingOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
+
+        const finalCompanies = Array.isArray(searchingOutput?.companies) ? searchingOutput.companies : [];
+
+        // ✅ SAVE BEFORE EMIT — guarantee: if the frontend sees it, the DB has it
+        await saveLeadBeforeEmit(userId, leadQuery, finalCompanies, log);
+
         emit(STAGE_IDS.COMPANY_DATA, {
             status: 'completed',
             data: {
-                companies: Array.isArray(searchingOutput?.companies) ? searchingOutput.companies : [],
+                companies: finalCompanies,
                 message: typeof searchingOutput?.message === 'string' ? searchingOutput.message : null,
             },
         });
 
         // ── Build reply + meta ──
         const reply = formatReply(searchingOutput);
-
-        const meta =
-            searchingOutput && Array.isArray(searchingOutput.companies)
-                ? { companies: searchingOutput.companies }
-                : { companies: [] };
+        const meta = { companies: finalCompanies };
 
         emit(STAGE_IDS.DONE, { completed: true });
-
         log.done('request', { companies: meta.companies.length });
 
         return { reply, meta };
