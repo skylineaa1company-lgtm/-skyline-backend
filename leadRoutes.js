@@ -1,53 +1,15 @@
 // leadRoutes.js — HTTP endpoints for saved search results
-// Mounted at /api/leads by server.js.
-//
-//   GET    /api/leads           → list the user's non-expired leads
-//   POST   /api/leads           → manually save a search result
-//   DELETE /api/leads/:id       → remove a lead early (before TTL kicks in)
+// All routes require authentication. Uses the shared resolveUserId
+// from auth.js so the extraction logic matches searchController.js.
 
 'use strict';
 
 const express = require('express');
 const mongoose = require('mongoose');
 const Lead = require('./Lead');
+const { requireUserId } = require('./auth');
 
 const router = express.Router();
-
-// ✅ FIX: hardcoded 90-day duration in milliseconds.
-// Using Lead.TTL_DAYS used to be safe, but the previous export was broken.
-// Now that Lead.TTL_DAYS works (via statics) we could use it — but a literal
-// keeps this file immune to future model-export changes.
-const TTL_MS = 90 * 24 * 60 * 60 * 1000;
-
-// ────────────────────────────────────────────────────────────────
-// USER ID EXTRACTION (fail-safe)
-// ────────────────────────────────────────────────────────────────
-function getUserId(req) {
-    const candidates = [
-        req.user?._id,
-        req.user?.id,
-        req.userId,
-        req.user?.userId,
-    ];
-    for (const c of candidates) {
-        if (!c) continue;
-        return String(c);
-    }
-    return null;
-}
-
-function requireUserId(req, res) {
-    const uid = getUserId(req);
-    if (!uid) {
-        res.status(401).json({ ok: false, error: 'Not authenticated' });
-        return null;
-    }
-    if (!mongoose.Types.ObjectId.isValid(uid)) {
-        res.status(400).json({ ok: false, error: 'Invalid user id' });
-        return null;
-    }
-    return uid;
-}
 
 // ────────────────────────────────────────────────────────────────
 // GET /api/leads
@@ -64,7 +26,7 @@ router.get('/', async (req, res) => {
         res.json({
             ok: true,
             count: leads.length,
-            ttlDays: Lead.TTL_DAYS,       // ✅ works now (schema static)
+            ttlDays: Lead.TTL_DAYS,
             leads: leads.map(l => ({
                 id: String(l._id),
                 query: l.query,
@@ -96,12 +58,10 @@ router.post('/', async (req, res) => {
 
     try {
         const existing = await Lead.findOne({ userId: uid, query: query.trim() });
-
         if (existing) {
             existing.companies = companies;
             existing.createdAt = new Date();
-            // ✅ FIX: use literal TTL_MS, not Lead.TTL_DAYS
-            existing.expiresAt = new Date(Date.now() + TTL_MS);
+            existing.expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
             await existing.save();
             return res.json({
                 ok: true,
