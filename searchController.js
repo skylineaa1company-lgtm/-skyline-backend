@@ -1,58 +1,46 @@
 // searchController.js
 const { generateFreeResponse, STAGE_IDS } = require('./Free');
-const mongoose = require('mongoose');
-const Lead = require('./Lead');
-
-// ✅ FIX: hardcoded TTL in ms. Immune to any change in Lead export shape.
-const TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const { resolveUserId } = require('./auth');
 
 // Helper to construct a natural language query from filters
 function buildSearchMessage(query, locations, industries, sizes) {
     let message = query || "Find companies";
-    
+
     if (locations && locations.length > 0) {
         const locNames = locations.map(l => l.name).join(', ');
         message += ` in ${locNames}`;
     }
-    
+
     if (industries && industries.length > 0) {
         const indNames = industries.map(i => i.name).join(', ');
         message += ` in the ${indNames} industry`;
     }
-    
+
     if (sizes && sizes.length > 0) {
         message += ` with size ${sizes.join(' or ')}`;
     }
-    
-    return message;
-}
 
-// Extract authenticated user id, fail-safe across common shapes.
-function getUserId(req) {
-    const candidates = [req.user?._id, req.user?.id, req.userId, req.user?.userId];
-    for (const c of candidates) {
-        if (!c) continue;
-        const s = String(c);
-        return mongoose.Types.ObjectId.isValid(s) ? s : null;
-    }
-    return null;
+    return message;
 }
 
 exports.handleSearch = async (req, res) => {
     try {
         const { q, locations, industries, sizes, page } = req.body;
-        
+
         const message = buildSearchMessage(q, locations, industries, sizes);
-        
-        console.log(`[Search Controller] Starting search for: "${message}"`);
+        const userId = resolveUserId(req);
+
+        console.log(`[Search Controller] Starting search for: "${message}" (userId=${userId || 'anonymous'})`);
 
         const result = await generateFreeResponse(
-            message, 
-            [], 
-            {}, 
-            () => {}, 
-            {}, 
-            () => {} 
+            message,
+            [],
+            {},
+            () => {},
+            {},
+            () => {},          // onStage (no-op for non-stream)
+            userId,            // ✅ NEW: passed to Free.js for persistence
+            message            // ✅ NEW: original query string for Lead.query
         );
 
         const rawCompanies = result.meta?.companies || [];
@@ -61,7 +49,7 @@ exports.handleSearch = async (req, res) => {
             const name = company.companyName || company.name || "Unknown Company";
             const domain = company.domain || "";
             const logo = company.logo || `https://www.google.com/s2/favicons?domain=${domain}&sz=128`;
-            
+
             return {
                 id: company.id || Math.random().toString(36).substr(2, 9),
                 name: name,
@@ -94,45 +82,6 @@ exports.handleSearch = async (req, res) => {
     }
 };
 
-// Persistence helper — writes companies to Lead doc for the user.
-// Uses upsert-on-(userId,query) so retries don't stack duplicates.
-// Failure here never breaks the response; it's logged only.
-async function persistLead(req, query, companies) {
-    try {
-        const uid = getUserId(req);
-        if (!uid) {
-            console.log('[Search Stream] No authenticated user — skipping lead save');
-            return null;
-        }
-        if (!Array.isArray(companies) || companies.length === 0) {
-            console.log('[Search Stream] No companies to save');
-            return null;
-        }
-
-        // ✅ FIX: use literal TTL_MS, not Lead.TTL_DAYS
-        const expiresAt = new Date(Date.now() + TTL_MS);
-
-        const doc = await Lead.findOneAndUpdate(
-            { userId: uid, query: query.trim() },
-            {
-                $set: {
-                    companies,
-                    createdAt: new Date(),
-                    expiresAt,
-                },
-                $setOnInsert: { userId: uid, query: query.trim() },
-            },
-            { upsert: true, new: true, setDefaultsOnInsert: true }
-        );
-
-        console.log(`[Search Stream] Lead saved id=${doc._id} count=${companies.length} expiresAt=${expiresAt.toISOString()}`);
-        return doc;
-    } catch (err) {
-        console.error('[Search Stream] Lead save FAILED (non-fatal):', err?.message || err);
-        return null;
-    }
-}
-
 exports.handleSearchStream = async (req, res) => {
     const { q, locations, industries, sizes } = req.body;
 
@@ -142,9 +91,8 @@ exports.handleSearchStream = async (req, res) => {
     res.setHeader('X-Accel-Buffering', 'no');
 
     const message = buildSearchMessage(q, locations, industries, sizes);
-    console.log(`[Search Stream] Starting stream for: "${message}"`);
-
-    let capturedCompanies = [];
+    const userId = resolveUserId(req);
+    console.log(`[Search Stream] Starting stream for: "${message}" (userId=${userId || 'anonymous'})`);
 
     const mapToFrontendEvent = (stageId, payload) => {
         const status = payload?.status;
@@ -164,7 +112,6 @@ exports.handleSearchStream = async (req, res) => {
 
         if (stageId === STAGE_IDS.COMPANY_DATA) {
             const companies = Array.isArray(data.companies) ? data.companies : [];
-            capturedCompanies = companies;
             return { event: 's5', data: { companies } };
         }
 
@@ -185,14 +132,12 @@ exports.handleSearchStream = async (req, res) => {
             {},
             () => {},
             {},
-            onStage
+            onStage,
+            userId,     // ✅ NEW: passed to Free.js for persistence
+            message     // ✅ NEW: original query string for Lead.query
         );
 
-        // ✅ FIX: end the stream FIRST so the client always receives its
-        // final frame even if persistLead throws. Persist runs after;
-        // its failures are swallowed by .catch().
         res.end();
-        persistLead(req, message, capturedCompanies).catch(() => {});
     } catch (error) {
         console.error("[Search Stream] Error:", error);
         res.write(`event: error\n`);
