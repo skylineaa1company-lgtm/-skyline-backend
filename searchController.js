@@ -16,7 +16,6 @@ function buildSearchMessage(query, locations, industries, sizes) {
     }
     
     if (sizes && sizes.length > 0) {
-        // Sizes are in format "(Min-Max)"
         message += ` with size ${sizes.join(' or ')}`;
     }
     
@@ -27,12 +26,10 @@ exports.handleSearch = async (req, res) => {
     try {
         const { q, locations, industries, sizes, page } = req.body;
         
-        // Construct the natural language message for the Orchestrator
         const message = buildSearchMessage(q, locations, industries, sizes);
         
         console.log(`[Search Controller] Starting search for: "${message}"`);
 
-        // Call the Orchestrator
         const result = await generateFreeResponse(
             message, 
             [], 
@@ -44,7 +41,6 @@ exports.handleSearch = async (req, res) => {
 
         const rawCompanies = result.meta?.companies || [];
 
-        // Format companies for the Frontend Results Page
         const formattedCompanies = rawCompanies.map(company => {
             const name = company.companyName || company.name || "Unknown Company";
             const domain = company.domain || "";
@@ -82,42 +78,77 @@ exports.handleSearch = async (req, res) => {
     }
 };
 
-// ✅ NEW: Handle Search Stream (SSE)
+// ✅ REWRITTEN: SSE handler now emits proper `event:` frames,
+// only fires on 'completed', and maps backend stage IDs → frontend stage events.
 exports.handleSearchStream = async (req, res) => {
     const { q, locations, industries, sizes } = req.body;
-    
-    // Set headers for SSE
+
+    // SSE headers
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');   // prevent Render/nginx buffering
 
     const message = buildSearchMessage(q, locations, industries, sizes);
-    
     console.log(`[Search Stream] Starting stream for: "${message}"`);
 
-    // Define the callback to send updates to the client
-    const onStage = (stageId, data) => {
-        // Send data in SSE format: "data: {...}\n\n"
-        res.write(`data: ${JSON.stringify({ stage: stageId, data })}\n\n`);
+    // ✅ Map backend stage payloads → frontend events.
+    // Backend stages (Free.js): s1 Understanding, s2 Discovery, s3 Domain,
+    //                           s4 ContactPages, s5 CompanyData, done, error.
+    // Frontend events (Results.js): s1..s5, research_completed, error.
+    // Backend emits {status:'processing'} then {status:'completed'} per stage.
+    // Frontend only wants ONE event per stage → filter to 'completed'.
+    const mapToFrontendEvent = (stageId, payload) => {
+        const status = payload?.status;
+        const data   = payload?.data || {};
+
+        if (stageId === STAGE_IDS.ERROR) {
+            return {
+                event: 'error',
+                data: { message: payload?.message || data?.message || 'Pipeline failed' },
+            };
+        }
+        if (stageId === STAGE_IDS.DONE) {
+            return { event: 'research_completed', data: {} };
+        }
+
+        // For s1..s5 — only forward when the backend marks the stage completed
+        if (status !== 'completed') return null;
+
+        if (stageId === STAGE_IDS.COMPANY_DATA) {
+            // s5 carries the companies; ship them with the event
+            return {
+                event: 's5',
+                data: { companies: Array.isArray(data.companies) ? data.companies : [] },
+            };
+        }
+
+        // s1..s4 — frontend just needs "this stage is done"
+        return { event: stageId, data: {} };
+    };
+
+    const onStage = (stageId, payload) => {
+        const frame = mapToFrontendEvent(stageId, payload);
+        if (!frame) return;
+        res.write(`event: ${frame.event}\n`);
+        res.write(`data: ${JSON.stringify(frame.data)}\n\n`);
     };
 
     try {
-        const result = await generateFreeResponse(
-            message, 
-            [], 
-            {}, 
-            () => {}, 
-            {}, 
-            onStage // Pass the callback here
+        await generateFreeResponse(
+            message,
+            [],
+            {},
+            () => {},
+            {},
+            onStage
         );
-
-        // Send final result meta data
-        res.write(`data: ${JSON.stringify({ stage: STAGE_IDS.DONE, data: result.meta })}\n\n`);
+        // 'done' → 'research_completed' already emitted by onStage.
         res.end();
-
     } catch (error) {
         console.error("[Search Stream] Error:", error);
-        res.write(`data: ${JSON.stringify({ stage: STAGE_IDS.ERROR, error: error.message })}\n\n`);
+        res.write(`event: error\n`);
+        res.write(`data: ${JSON.stringify({ message: error.message })}\n\n`);
         res.end();
     }
 };
