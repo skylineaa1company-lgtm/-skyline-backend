@@ -54,5 +54,10 @@ LeadSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 // Compound index for the common query: user's leads, newest first
 LeadSchema.index({ userId: 1, createdAt: -1 });
 
+// ✅ FIX: mongoose freezes compiled models, so `module.exports.TTL_DAYS = ...`
+// after `mongoose.model(...)` silently no-ops. Declare it as a schema static
+// BEFORE compiling the model so it survives the freeze and is readable
+// as `Lead.TTL_DAYS` everywhere.
+LeadSchema.statics.TTL_DAYS = TTL_DAYS;
+
 module.exports = mongoose.model('Lead', LeadSchema);
-module.exports.TTL_DAYS = TTL_DAYS;
