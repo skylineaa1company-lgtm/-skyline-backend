@@ -1,7 +1,10 @@
 // searchController.js
 const { generateFreeResponse, STAGE_IDS } = require('./Free');
-const mongoose = require('mongoose'); // ✅ NEW: for ObjectId validation
-const Lead = require('./Lead');       // ✅ NEW: for persistence
+const mongoose = require('mongoose');
+const Lead = require('./Lead');
+
+// ✅ FIX: hardcoded TTL in ms. Immune to any change in Lead export shape.
+const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 // Helper to construct a natural language query from filters
 function buildSearchMessage(query, locations, industries, sizes) {
@@ -24,9 +27,7 @@ function buildSearchMessage(query, locations, industries, sizes) {
     return message;
 }
 
-// ✅ NEW: Extract authenticated user id, fail-safe across common shapes.
-// Mirrors the getUserId() in leadRoutes.js — once we confirm your auth
-// shape we can simplify both to a single line.
+// Extract authenticated user id, fail-safe across common shapes.
 function getUserId(req) {
     const candidates = [req.user?._id, req.user?.id, req.userId, req.user?.userId];
     for (const c of candidates) {
@@ -93,7 +94,7 @@ exports.handleSearch = async (req, res) => {
     }
 };
 
-// ✅ Persistence helper — writes companies to Lead doc for the user.
+// Persistence helper — writes companies to Lead doc for the user.
 // Uses upsert-on-(userId,query) so retries don't stack duplicates.
 // Failure here never breaks the response; it's logged only.
 async function persistLead(req, query, companies) {
@@ -108,7 +109,8 @@ async function persistLead(req, query, companies) {
             return null;
         }
 
-        const expiresAt = new Date(Date.now() + Lead.TTL_DAYS * 24 * 60 * 60 * 1000);
+        // ✅ FIX: use literal TTL_MS, not Lead.TTL_DAYS
+        const expiresAt = new Date(Date.now() + TTL_MS);
 
         const doc = await Lead.findOneAndUpdate(
             { userId: uid, query: query.trim() },
@@ -142,7 +144,6 @@ exports.handleSearchStream = async (req, res) => {
     const message = buildSearchMessage(q, locations, industries, sizes);
     console.log(`[Search Stream] Starting stream for: "${message}"`);
 
-    // ✅ Capture the companies from the s5 event so we can persist after.
     let capturedCompanies = [];
 
     const mapToFrontendEvent = (stageId, payload) => {
@@ -163,7 +164,7 @@ exports.handleSearchStream = async (req, res) => {
 
         if (stageId === STAGE_IDS.COMPANY_DATA) {
             const companies = Array.isArray(data.companies) ? data.companies : [];
-            capturedCompanies = companies; // ✅ remember for persistence
+            capturedCompanies = companies;
             return { event: 's5', data: { companies } };
         }
 
@@ -187,11 +188,11 @@ exports.handleSearchStream = async (req, res) => {
             onStage
         );
 
-        // ✅ Persist AFTER the stream finishes so we never delay the client.
-        // Runs in background; errors are non-fatal.
-        persistLead(req, message, capturedCompanies).catch(() => {});
-
+        // ✅ FIX: end the stream FIRST so the client always receives its
+        // final frame even if persistLead throws. Persist runs after;
+        // its failures are swallowed by .catch().
         res.end();
+        persistLead(req, message, capturedCompanies).catch(() => {});
     } catch (error) {
         console.error("[Search Stream] Error:", error);
         res.write(`event: error\n`);
