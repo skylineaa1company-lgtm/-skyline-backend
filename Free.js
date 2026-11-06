@@ -23,11 +23,32 @@ const STAGE_IDS = {
 };
 
 // ────────────────────────────────────────────────────────────────
-// FORMAT REPLY
+// ✅ TIMING LOGGER (no external deps)
 // ────────────────────────────────────────────────────────────────
 
-// Reads from Searching's output — { companies: [...] }.
-// Renders exactly 4 labeled fields per company, nothing else.
+function makeLogger(context) {
+    const start = Date.now();
+    return {
+        start(msg, extra = {}) {
+            console.log(`[${context}] ${msg} START  t=+${Date.now() - start}ms`, extra);
+        },
+        progress(msg, extra = {}) {
+            console.log(`[${context}] ${msg} PROGRESS t=+${Date.now() - start}ms`, extra);
+        },
+        done(msg, extra = {}) {
+            const dur = Date.now() - start;
+            console.log(`[${context}] ${msg} DONE  dur=${dur}ms`, extra);
+            return dur;
+        },
+        fail(msg, err) {
+            console.error(`[${context}] ${msg} FAILED t=+${Date.now() - start}ms`, err?.message || err);
+        },
+    };
+}
+
+// ────────────────────────────────────────────────────────────────
+// FORMAT REPLY
+// ────────────────────────────────────────────────────────────────
 
 function formatReply(searchingOutput) {
     if (
@@ -56,7 +77,6 @@ function formatReply(searchingOutput) {
                 ? c.companyName.trim()
                 : `Company ${i + 1}`;
 
-        // ── Email ──
         let emailDisplay = 'Not found';
         if (c.email) {
             if (c.emailStatus === 'predicted') {
@@ -66,7 +86,6 @@ function formatReply(searchingOutput) {
             }
         }
 
-        // ── Company information ──
         let infoDisplay = 'Not available';
         if (typeof c.companyInformation === 'string' && c.companyInformation.trim()) {
             infoDisplay =
@@ -75,7 +94,6 @@ function formatReply(searchingOutput) {
                     : c.companyInformation.trim();
         }
 
-        // ── Phone ──
         const phoneDisplay =
             typeof c.phoneNumber === 'string' && c.phoneNumber.trim()
                 ? c.phoneNumber.trim()
@@ -108,48 +126,57 @@ async function generateFreeResponse(
     options = {},
     onStage = () => {}
 ) {
-    console.log('[Orchestrator] Request received');
-    console.log('[Orchestrator] Message:', message);
+    // ✅ generate a short per-request id so all log lines for one search are greppable
+    const searchId = Math.random().toString(36).slice(2, 10);
+    const log = makeLogger(`search:${searchId}`);
 
+    log.start('request', { message });
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
     try {
         // ── s1 — Understanding ──
+        log.start('s1 understanding');
         emit(STAGE_IDS.UNDERSTANDING, { status: 'processing' });
 
         let seekerOutput = null;
-
         try {
             seekerOutput = await seekerRequest(message);
+            log.done('s1 understanding', {
+                searches: Array.isArray(seekerOutput?.searches) ? seekerOutput.searches.length : 0,
+                results:  Array.isArray(seekerOutput?.results)  ? seekerOutput.results.length  : 0,
+            });
         } catch (err) {
-            console.error('[Orchestrator] Seeker failed:', err?.message || err);
+            log.fail('s1 understanding', err);
             seekerOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
-
         emit(STAGE_IDS.UNDERSTANDING, { status: 'completed', data: { message } });
 
         // ── s2 — Discovery ──
+        log.start('s2 discovery');
         emit(STAGE_IDS.DISCOVERY, { status: 'processing' });
         emit(STAGE_IDS.DISCOVERY, {
             status: 'completed',
             data: {
                 searches: Array.isArray(seekerOutput?.searches) ? seekerOutput.searches : [],
-                results: Array.isArray(seekerOutput?.results) ? seekerOutput.results : [],
+                results:  Array.isArray(seekerOutput?.results)  ? seekerOutput.results  : [],
             },
         });
+        log.done('s2 discovery');
 
         // ── s3 — Domain Finder ──
+        log.start('s3 domain');
         emit(STAGE_IDS.DOMAIN, { status: 'processing' });
 
         let finderOutput = null;
-
         try {
             finderOutput = await finderRequest(seekerOutput, message);
+            log.done('s3 domain', {
+                companies: Array.isArray(finderOutput?.companies) ? finderOutput.companies.length : 0,
+            });
         } catch (err) {
-            console.error('[Orchestrator] Finder failed:', err?.message || err);
+            log.fail('s3 domain', err);
             finderOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
-
         emit(STAGE_IDS.DOMAIN, {
             status: 'completed',
             data: {
@@ -159,17 +186,19 @@ async function generateFreeResponse(
         });
 
         // ── s4 — Contact Pages ──
+        log.start('s4 contactPages');
         emit(STAGE_IDS.CONTACT_PAGES, { status: 'processing' });
 
         let contactPagesOutput = null;
-
         try {
             contactPagesOutput = await contactPagesRequest(finderOutput);
+            log.done('s4 contactPages', {
+                pages: Array.isArray(contactPagesOutput?.pages) ? contactPagesOutput.pages.length : 0,
+            });
         } catch (err) {
-            console.error('[Orchestrator] ContactPages failed:', err?.message || err);
+            log.fail('s4 contactPages', err);
             contactPagesOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
-
         emit(STAGE_IDS.CONTACT_PAGES, {
             status: 'completed',
             data: {
@@ -179,17 +208,19 @@ async function generateFreeResponse(
         });
 
         // ── s5 — Company Data ──
+        log.start('s5 companyData');
         emit(STAGE_IDS.COMPANY_DATA, { status: 'processing' });
 
         let searchingOutput = null;
-
         try {
             searchingOutput = await searchingRequest(contactPagesOutput);
+            log.done('s5 companyData', {
+                companies: Array.isArray(searchingOutput?.companies) ? searchingOutput.companies.length : 0,
+            });
         } catch (err) {
-            console.error('[Orchestrator] Searching failed:', err?.message || err);
+            log.fail('s5 companyData', err);
             searchingOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
-
         emit(STAGE_IDS.COMPANY_DATA, {
             status: 'completed',
             data: {
@@ -208,16 +239,12 @@ async function generateFreeResponse(
 
         emit(STAGE_IDS.DONE, { completed: true });
 
-        console.log('[Orchestrator] Final result ready');
+        log.done('request', { companies: meta.companies.length });
 
         return { reply, meta };
     } catch (error) {
-        console.error('[Orchestrator] Request failed:', error?.message || error);
-
-        emit(STAGE_IDS.ERROR, {
-            message: error?.message || 'Pipeline failed',
-        });
-
+        log.fail('request', error);
+        emit(STAGE_IDS.ERROR, { message: error?.message || 'Pipeline failed' });
         throw error;
     }
 }
