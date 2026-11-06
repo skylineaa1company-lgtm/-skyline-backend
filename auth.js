@@ -30,13 +30,19 @@ function resolveUserId(req) {
         if (mongoose.Types.ObjectId.isValid(s)) return s;
     }
 
-    // 2. Decode the JWT from the cookie
+    // 2. Decode the JWT from cookie or Authorization header
     const token =
         req.cookies?.auth_token ||
         (typeof req.headers?.authorization === 'string' &&
             req.headers.authorization.startsWith('Bearer ')
             ? req.headers.authorization.slice(7)
             : null);
+
+    // ✅ TEMP DEBUG — remove once saving is confirmed
+    console.log('[auth.resolveUserId]',
+        '| cookie:', req.cookies?.auth_token ? 'YES' : 'NO',
+        '| header:', req.headers?.authorization ? 'YES' : 'NO',
+        '| token-length:', token ? token.length : 0);
 
     if (!token) return null;
 
@@ -47,19 +53,20 @@ function resolveUserId(req) {
             decoded._id ||
             decoded.id ||
             decoded.sub;
-        if (!id) return null;
+        if (!id) {
+            console.log('[auth.resolveUserId] decoded but no id field:', Object.keys(decoded));
+            return null;
+        }
         const s = String(id);
-        return mongoose.Types.ObjectId.isValid(s) ? s : null;
+        const ok = mongoose.Types.ObjectId.isValid(s);
+        console.log('[auth.resolveUserId] decoded →', s, '| valid ObjectId:', ok);
+        return ok ? s : null;
     } catch (err) {
-        // Token missing, expired, or JWT_SECRET mismatch — treated as anonymous
+        console.log('[auth.resolveUserId] JWT verify failed:', err?.message || err);
         return null;
     }
 }
 
-// Convenience middleware for routes that MUST have a user.
-// searchController uses resolveUserId directly (so search never breaks),
-// but leadRoutes should use this so GET /api/leads correctly 401s when
-// an anonymous user tries to fetch.
 function requireUserId(req, res) {
     const uid = resolveUserId(req);
     if (!uid) {
