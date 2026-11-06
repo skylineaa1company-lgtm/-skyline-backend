@@ -1,5 +1,7 @@
 // searchController.js
 const { generateFreeResponse, STAGE_IDS } = require('./Free');
+const mongoose = require('mongoose'); // ✅ NEW: for ObjectId validation
+const Lead = require('./Lead');       // ✅ NEW: for persistence
 
 // Helper to construct a natural language query from filters
 function buildSearchMessage(query, locations, industries, sizes) {
@@ -20,6 +22,19 @@ function buildSearchMessage(query, locations, industries, sizes) {
     }
     
     return message;
+}
+
+// ✅ NEW: Extract authenticated user id, fail-safe across common shapes.
+// Mirrors the getUserId() in leadRoutes.js — once we confirm your auth
+// shape we can simplify both to a single line.
+function getUserId(req) {
+    const candidates = [req.user?._id, req.user?.id, req.userId, req.user?.userId];
+    for (const c of candidates) {
+        if (!c) continue;
+        const s = String(c);
+        return mongoose.Types.ObjectId.isValid(s) ? s : null;
+    }
+    return null;
 }
 
 exports.handleSearch = async (req, res) => {
@@ -78,26 +93,58 @@ exports.handleSearch = async (req, res) => {
     }
 };
 
-// ✅ REWRITTEN: SSE handler now emits proper `event:` frames,
-// only fires on 'completed', and maps backend stage IDs → frontend stage events.
+// ✅ Persistence helper — writes companies to Lead doc for the user.
+// Uses upsert-on-(userId,query) so retries don't stack duplicates.
+// Failure here never breaks the response; it's logged only.
+async function persistLead(req, query, companies) {
+    try {
+        const uid = getUserId(req);
+        if (!uid) {
+            console.log('[Search Stream] No authenticated user — skipping lead save');
+            return null;
+        }
+        if (!Array.isArray(companies) || companies.length === 0) {
+            console.log('[Search Stream] No companies to save');
+            return null;
+        }
+
+        const expiresAt = new Date(Date.now() + Lead.TTL_DAYS * 24 * 60 * 60 * 1000);
+
+        const doc = await Lead.findOneAndUpdate(
+            { userId: uid, query: query.trim() },
+            {
+                $set: {
+                    companies,
+                    createdAt: new Date(),
+                    expiresAt,
+                },
+                $setOnInsert: { userId: uid, query: query.trim() },
+            },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+
+        console.log(`[Search Stream] Lead saved id=${doc._id} count=${companies.length} expiresAt=${expiresAt.toISOString()}`);
+        return doc;
+    } catch (err) {
+        console.error('[Search Stream] Lead save FAILED (non-fatal):', err?.message || err);
+        return null;
+    }
+}
+
 exports.handleSearchStream = async (req, res) => {
     const { q, locations, industries, sizes } = req.body;
 
-    // SSE headers
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');   // prevent Render/nginx buffering
+    res.setHeader('X-Accel-Buffering', 'no');
 
     const message = buildSearchMessage(q, locations, industries, sizes);
     console.log(`[Search Stream] Starting stream for: "${message}"`);
 
-    // ✅ Map backend stage payloads → frontend events.
-    // Backend stages (Free.js): s1 Understanding, s2 Discovery, s3 Domain,
-    //                           s4 ContactPages, s5 CompanyData, done, error.
-    // Frontend events (Results.js): s1..s5, research_completed, error.
-    // Backend emits {status:'processing'} then {status:'completed'} per stage.
-    // Frontend only wants ONE event per stage → filter to 'completed'.
+    // ✅ Capture the companies from the s5 event so we can persist after.
+    let capturedCompanies = [];
+
     const mapToFrontendEvent = (stageId, payload) => {
         const status = payload?.status;
         const data   = payload?.data || {};
@@ -112,18 +159,14 @@ exports.handleSearchStream = async (req, res) => {
             return { event: 'research_completed', data: {} };
         }
 
-        // For s1..s5 — only forward when the backend marks the stage completed
         if (status !== 'completed') return null;
 
         if (stageId === STAGE_IDS.COMPANY_DATA) {
-            // s5 carries the companies; ship them with the event
-            return {
-                event: 's5',
-                data: { companies: Array.isArray(data.companies) ? data.companies : [] },
-            };
+            const companies = Array.isArray(data.companies) ? data.companies : [];
+            capturedCompanies = companies; // ✅ remember for persistence
+            return { event: 's5', data: { companies } };
         }
 
-        // s1..s4 — frontend just needs "this stage is done"
         return { event: stageId, data: {} };
     };
 
@@ -143,7 +186,11 @@ exports.handleSearchStream = async (req, res) => {
             {},
             onStage
         );
-        // 'done' → 'research_completed' already emitted by onStage.
+
+        // ✅ Persist AFTER the stream finishes so we never delay the client.
+        // Runs in background; errors are non-fatal.
+        persistLead(req, message, capturedCompanies).catch(() => {});
+
         res.end();
     } catch (error) {
         console.error("[Search Stream] Error:", error);
