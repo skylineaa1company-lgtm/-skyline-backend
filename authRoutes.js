@@ -7,7 +7,14 @@ const User = require('./User');
 
 const router = express.Router();
 
-// ✅ Configure Google OAuth Strategy
+// ✅ Cookie options for cross-site (Vercel → Render) — sameSite must be 'none'
+const COOKIE_OPTS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none',   // ✅ REQUIRED for cross-site cookie
+};
+
+// Configure Google OAuth Strategy
 passport.use(new GoogleStrategy({
     clientID: process.env.GOOGLE_CLIENT_ID,
     clientSecret: process.env.GOOGLE_CLIENT_SECRET,
@@ -17,12 +24,9 @@ passport.use(new GoogleStrategy({
   async (accessToken, refreshToken, profile, done) => {
     try {
       let user = await User.findOne({ googleId: profile.id });
-      
-      // ✅ Reject Google sign-in if no existing account
       if (!user) {
         return done(null, false, { message: 'no_account' });
       }
-      
       return done(null, user);
     } catch (err) {
       return done(err, null);
@@ -30,49 +34,49 @@ passport.use(new GoogleStrategy({
   }
 ));
 
-// ✅ GET /api/auth/google - Forces Account Chooser Screen
-router.get('/google', passport.authenticate('google', { 
+// GET /api/auth/google — account chooser
+router.get('/google', passport.authenticate('google', {
   scope: ['profile', 'email'],
   prompt: 'select_account'
 }));
 
-// ✅ SECURE: GET /api/auth/google/callback
+// GET /api/auth/google/callback
 router.get('/google/callback',
-  passport.authenticate('google', { 
-    session: false, 
+  passport.authenticate('google', {
+    session: false,
     failureRedirect: `${process.env.BACKEND_URL || 'https://skyline-backend-8s0b.onrender.com'}/api/auth/google/failure`
   }),
   (req, res) => {
     res.clearCookie('google_fail_count');
-    
+
     const token = jwt.sign(
       { userId: req.user._id, email: req.user.email },
       process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
-    
+
     res.cookie('auth_token', token, {
-      httpOnly: true, secure: true, sameSite: 'lax',
+      ...COOKIE_OPTS,
       maxAge: 7 * 24 * 60 * 60 * 1000
     });
-    
+
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
     res.redirect(`${frontendUrl}/Home.html`);
   }
 );
 
-// ✅ Handle Google OAuth failures + track attempts
+// Google failure + attempt tracking
 router.get('/google/failure', (req, res) => {
   const currentCount = parseInt(req.cookies.google_fail_count || '0', 10);
   const newCount = currentCount + 1;
-  
+
   res.cookie('google_fail_count', newCount.toString(), {
-    httpOnly: true, secure: true, sameSite: 'lax',
+    httpOnly: true, secure: true, sameSite: 'none',   // ✅
     maxAge: 24 * 60 * 60 * 1000
   });
-  
+
   const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-  
+
   if (newCount >= 3) {
     res.redirect(`${frontendUrl}/index.html?msg=create_account_required`);
   } else {
@@ -81,7 +85,7 @@ router.get('/google/failure', (req, res) => {
   }
 });
 
-// ✅ POST /api/auth/register
+// POST /api/auth/register
 router.post('/register', async (req, res) => {
   try {
     const { fullName, username, email, password } = req.body;
@@ -89,18 +93,18 @@ router.post('/register', async (req, res) => {
     if (!fullName || !username || !email || !password) {
       return res.status(400).json({ message: 'All fields are required' });
     }
-    
+
     if (password.length < 8) {
       return res.status(400).json({ message: 'Password must be at least 8 characters' });
     }
 
-    const existingUser = await User.findOne({ 
+    const existingUser = await User.findOne({
       $or: [
-        { username: username.toLowerCase() }, 
+        { username: username.toLowerCase() },
         { email: email.toLowerCase() }
-      ] 
+      ]
     });
-    
+
     if (existingUser) {
       const conflictField = existingUser.username === username.toLowerCase() ? 'Username' : 'Email';
       return res.status(409).json({ message: `${conflictField} already registered` });
@@ -108,7 +112,7 @@ router.post('/register', async (req, res) => {
 
     const salt = await bcrypt.genSalt(12);
     const passwordHash = await bcrypt.hash(password, salt);
-    
+
     const user = await User.create({
       fullName,
       username: username.toLowerCase(),
@@ -124,7 +128,7 @@ router.post('/register', async (req, res) => {
     );
 
     res.cookie('auth_token', token, {
-      httpOnly: true, secure: true, sameSite: 'lax',
+      ...COOKIE_OPTS,
       maxAge: 7 * 24 * 60 * 60 * 1000
     });
 
@@ -139,7 +143,7 @@ router.post('/register', async (req, res) => {
   }
 });
 
-// ✅ POST /api/auth/login - Accepts username OR email + mandatory password
+// POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
     const { identifier, password, rememberMe } = req.body;
@@ -148,12 +152,11 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ message: 'Username/Email and password are required' });
     }
 
-    // ✅ Find user by username OR email (case-insensitive)
-    const user = await User.findOne({ 
+    const user = await User.findOne({
       $or: [
-        { username: identifier.toLowerCase() }, 
+        { username: identifier.toLowerCase() },
         { email: identifier.toLowerCase() }
-      ] 
+      ]
     }).select('+passwordHash');
 
     if (!user || !user.passwordHash) {
@@ -171,13 +174,12 @@ router.post('/login', async (req, res) => {
       { expiresIn: '7d' }
     );
 
-    // ✅ Extend session to 30 days if Remember Me is checked
-    const maxAge = rememberMe 
-      ? 30 * 24 * 60 * 60 * 1000 
+    const maxAge = rememberMe
+      ? 30 * 24 * 60 * 60 * 1000
       : 7 * 24 * 60 * 60 * 1000;
 
     res.cookie('auth_token', token, {
-      httpOnly: true, secure: true, sameSite: 'lax',
+      ...COOKIE_OPTS,
       maxAge
     });
 
