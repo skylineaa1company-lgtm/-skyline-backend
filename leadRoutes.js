@@ -13,19 +13,15 @@ const Lead = require('./Lead');
 
 const router = express.Router();
 
+// ✅ FIX: hardcoded 90-day duration in milliseconds.
+// Using Lead.TTL_DAYS used to be safe, but the previous export was broken.
+// Now that Lead.TTL_DAYS works (via statics) we could use it — but a literal
+// keeps this file immune to future model-export changes.
+const TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
 // ────────────────────────────────────────────────────────────────
 // USER ID EXTRACTION (fail-safe)
 // ────────────────────────────────────────────────────────────────
-// We don't yet know exactly how your auth middleware populates the
-// user on the request. This function handles the common shapes:
-//   req.user._id       (passport / mongoose User doc)
-//   req.user.id        (some JWT libs)
-//   req.userId         (custom middleware)
-//   req.user.userId    (some wrappers)
-// Returns an ObjectId string or null.
-//
-// 🔧 Once you confirm your auth shape, this can be simplified to a
-// single line. For now it tries every plausible location safely.
 function getUserId(req) {
     const candidates = [
         req.user?._id,
@@ -35,7 +31,6 @@ function getUserId(req) {
     ];
     for (const c of candidates) {
         if (!c) continue;
-        // Return as string; will be validated next
         return String(c);
     }
     return null;
@@ -57,8 +52,6 @@ function requireUserId(req, res) {
 // ────────────────────────────────────────────────────────────────
 // GET /api/leads
 // ────────────────────────────────────────────────────────────────
-// Returns the user's leads newest-first. MongoDB TTL has already
-// removed expired docs, so no date filtering is needed here.
 router.get('/', async (req, res) => {
     const uid = requireUserId(req, res);
     if (!uid) return;
@@ -71,7 +64,7 @@ router.get('/', async (req, res) => {
         res.json({
             ok: true,
             count: leads.length,
-            ttlDays: Lead.TTL_DAYS,
+            ttlDays: Lead.TTL_DAYS,       // ✅ works now (schema static)
             leads: leads.map(l => ({
                 id: String(l._id),
                 query: l.query,
@@ -89,11 +82,6 @@ router.get('/', async (req, res) => {
 // ────────────────────────────────────────────────────────────────
 // POST /api/leads
 // ────────────────────────────────────────────────────────────────
-// Body: { query: string, companies: array }
-// Creates a new Lead doc. Rejects if the same user already has a
-// live lead with the same query (avoids duplicate rows on retry).
-// If you'd rather upsert (reset the 90-day clock on repeat runs),
-// change the strategy below to findOneAndUpdate with $set.
 router.post('/', async (req, res) => {
     const uid = requireUserId(req, res);
     if (!uid) return;
@@ -107,14 +95,13 @@ router.post('/', async (req, res) => {
     }
 
     try {
-        // Reuse the existing doc for the same (userId, query) so we
-        // don't stack identical rows on every retry.
         const existing = await Lead.findOne({ userId: uid, query: query.trim() });
 
         if (existing) {
             existing.companies = companies;
             existing.createdAt = new Date();
-            existing.expiresAt = new Date(Date.now() + Lead.TTL_DAYS * 24 * 60 * 60 * 1000);
+            // ✅ FIX: use literal TTL_MS, not Lead.TTL_DAYS
+            existing.expiresAt = new Date(Date.now() + TTL_MS);
             await existing.save();
             return res.json({
                 ok: true,
@@ -153,8 +140,6 @@ router.post('/', async (req, res) => {
 // ────────────────────────────────────────────────────────────────
 // DELETE /api/leads/:id
 // ────────────────────────────────────────────────────────────────
-// Removes a lead before its 90-day TTL expires. Scoped to the
-// current user so one user can't delete another's leads.
 router.delete('/:id', async (req, res) => {
     const uid = requireUserId(req, res);
     if (!uid) return;
