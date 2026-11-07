@@ -28,7 +28,7 @@ const TAVILY_EXTRACT_PARAMS = {
     format: 'markdown',
     timeout: 60,
     include_usage: true,
-    query: 'contact email phone number address company information',
+    query: 'contact email phone number address company information location employees',
     chunks_per_source: 5,
 };
 
@@ -54,6 +54,8 @@ const FALLBACK_MESSAGE =
     'Our server is currently experiencing high traffic. Please try again shortly.';
 
 const FALLBACK_INDUSTRY = 'Not confirmed.';
+const FALLBACK_LOCATION = 'Not confirmed.';
+const FALLBACK_COMPANY_SIZE = 'Not confirmed.';
 
 // ────────────────────────────────────────────────────────────────
 // REGEX PRE-SCAN FOR CONTACT CANDIDATES
@@ -76,7 +78,6 @@ const PHONE_REGEXES = [
     /\d{3}[-.\s]\d{3}[-.\s]\d{4}/g,
 ];
 
-// Vanity phone numbers — 1-800-FLOWERS, (800) CALL-NOW, 800-GOT-JUNK.
 const VANITY_PHONE_REGEX =
     /\b(?:1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?[A-Za-z]{2,}[\s.-]?[A-Za-z]{2,}(?:[\s.-]?[A-Za-z]{2,})?\b/g;
 
@@ -253,14 +254,16 @@ You are given the extracted content from several pages of a single
 company's official website, plus a list of contact-data candidates
 that were pre-scanned from that content using regular expressions.
 
-Your task is to identify six pieces of information about the company:
+Your task is to identify eight pieces of information about the company:
 
 1. Company name
 2. Official website (the base domain)
 3. Industry (the type or category of the business)
-4. Company email address
-5. Company information (a short description)
-6. Company phone number
+4. Location (the company's headquarters location)
+5. Company size (the number of employees)
+6. Company email address
+7. Company information (a short description)
+8. Company phone number
 
 Read all the extracted content carefully. The pages belong to one
 company. Do not mix in information about any other company.
@@ -298,6 +301,30 @@ Industry:
 - If the industry cannot be clearly identified from the content,
   return an empty string.
 
+Location:
+- Return the company's headquarters location as a single readable
+  string, based only on what the content says.
+- Preferred format: "City, State, Country" when the content provides
+  all three. Use a shorter form if only some parts are stated:
+  "City, State" or "City, Country" or just "City".
+- Examples: "San Francisco, CA, USA", "London, UK", "Berlin, Germany".
+- Do not guess or infer a location that is not stated in the content.
+- If the location cannot be clearly identified from the content,
+  return an empty string.
+
+Company size:
+- Return the number of employees as stated in the content.
+- Use the exact form the content provides:
+    - A single number: "500 employees"
+    - A range: "501-1,000 employees"
+    - A tier: "1,001-5,000 employees"
+- If the content states the size as "small", "mid-size", or "large"
+  without a number, return that label with "employees": "mid-size
+  employees".
+- Do not estimate, compute, or invent a size.
+- If the company size cannot be clearly identified from the content,
+  return an empty string.
+
 Company email:
 - If a pre-scanned email candidate exists and belongs to the company's
   own domain, return it and set emailStatus to "verified".
@@ -330,6 +357,8 @@ Return only valid JSON using exactly this format:
   "companyName": "the official company name or null",
   "officialWebsite": "the official website or null",
   "industry": "the industry or empty string",
+  "location": "the headquarters location or empty string",
+  "companySize": "the employee count or empty string",
   "email": "the email address or null",
   "emailStatus": "verified" | "not_found",
   "companyInformation": "short description",
@@ -666,6 +695,20 @@ async function extractCompanyData(companyName, rawContent, domainFromContactPage
                     ? parsed.industry.trim()
                     : FALLBACK_INDUSTRY;
 
+            // ── Location ──
+            const location =
+                typeof parsed?.location === 'string' &&
+                parsed.location.trim().length > 0
+                    ? parsed.location.trim()
+                    : FALLBACK_LOCATION;
+
+            // ── Company size ──
+            const companySize =
+                typeof parsed?.companySize === 'string' &&
+                parsed.companySize.trim().length > 0
+                    ? parsed.companySize.trim()
+                    : FALLBACK_COMPANY_SIZE;
+
             const email =
                 typeof parsed?.email === 'string' &&
                 parsed.email.trim().length > 0
@@ -699,6 +742,8 @@ async function extractCompanyData(companyName, rawContent, domainFromContactPage
                 companyName: companyNameOut,
                 officialWebsite,
                 industry,
+                location,
+                companySize,
                 email,
                 emailStatus,
                 companyInformation,
