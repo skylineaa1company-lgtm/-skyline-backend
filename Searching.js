@@ -53,6 +53,8 @@ const TAVILY_EMAIL_SEARCH_PARAMS = {
 const FALLBACK_MESSAGE =
     'Our server is currently experiencing high traffic. Please try again shortly.';
 
+const FALLBACK_INDUSTRY = 'Not confirmed.';
+
 // ────────────────────────────────────────────────────────────────
 // REGEX PRE-SCAN FOR CONTACT CANDIDATES
 // ────────────────────────────────────────────────────────────────
@@ -75,8 +77,6 @@ const PHONE_REGEXES = [
 ];
 
 // Vanity phone numbers — 1-800-FLOWERS, (800) CALL-NOW, 800-GOT-JUNK.
-// Matches a phone-shaped pattern with 2+ letter groups separated by
-// dashes, dots, spaces, or parens.
 const VANITY_PHONE_REGEX =
     /\b(?:1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?[A-Za-z]{2,}[\s.-]?[A-Za-z]{2,}(?:[\s.-]?[A-Za-z]{2,})?\b/g;
 
@@ -103,7 +103,6 @@ const PHONE_BLACKLIST_SUBSTRINGS = [
 // VANITY PHONE → DIGITS
 // ────────────────────────────────────────────────────────────────
 
-// Standard phone keypad mapping.
 const LETTER_TO_DIGIT = {
     A: '2', B: '2', C: '2',
     D: '3', E: '3', F: '3',
@@ -115,9 +114,6 @@ const LETTER_TO_DIGIT = {
     W: '9', X: '9', Y: '9', Z: '9',
 };
 
-// Converts every letter in a phone string to its dialable digit.
-// Leaves digits, dashes, dots, spaces, parens, plus, and other
-// non-letter characters unchanged.
 function convertVanityPhoneToDigits(phone) {
     if (typeof phone !== 'string' || phone.length === 0) {
         return phone;
@@ -198,7 +194,6 @@ function scanForContactCandidates(content) {
 
     const phoneSet = new Set();
 
-    // ── Pass 1: numeric phone numbers ──
     for (const regex of PHONE_REGEXES) {
         regex.lastIndex = 0;
         const matches = content.match(regex) || [];
@@ -223,7 +218,6 @@ function scanForContactCandidates(content) {
         if (phoneSet.size >= 10) break;
     }
 
-    // ── Pass 2: vanity phone numbers → convert to digits ──
     if (phoneSet.size < 10) {
         VANITY_PHONE_REGEX.lastIndex = 0;
         const vanityMatches = content.match(VANITY_PHONE_REGEX) || [];
@@ -231,7 +225,6 @@ function scanForContactCandidates(content) {
         for (const raw of vanityMatches) {
             const converted = convertVanityPhoneToDigits(raw.trim());
 
-            // Sanity: converted form must have 10–15 digits.
             const digitCount = (converted.match(/\d/g) || []).length;
             if (digitCount < 10 || digitCount > 15) continue;
 
@@ -260,12 +253,14 @@ You are given the extracted content from several pages of a single
 company's official website, plus a list of contact-data candidates
 that were pre-scanned from that content using regular expressions.
 
-Your task is to identify four pieces of information about the company:
+Your task is to identify six pieces of information about the company:
 
 1. Company name
-2. Company email address
-3. Company information (a short description)
-4. Company phone number
+2. Official website (the base domain)
+3. Industry (the type or category of the business)
+4. Company email address
+5. Company information (a short description)
+6. Company phone number
 
 Read all the extracted content carefully. The pages belong to one
 company. Do not mix in information about any other company.
@@ -286,6 +281,22 @@ Company name:
 - Return the official name of the company as it appears on its own
   website.
 - If the name cannot be identified, return null.
+
+Official website:
+- Return the base domain of the company's own website, with protocol.
+  Strip any path, query string, or fragment.
+- Example: https://www.example.com
+- If the domain cannot be identified from the content, return null.
+
+Industry:
+- Return the type or category of the business based on what the
+  content says the company does. Use a short, clear label.
+- Examples: SaaS, Fintech, Healthcare, E-commerce, Manufacturing,
+  Marketing, Education, Food & Beverage.
+- These are only examples — the industry must reflect what the
+  company actually is, not a predefined list.
+- If the industry cannot be clearly identified from the content,
+  return an empty string.
 
 Company email:
 - If a pre-scanned email candidate exists and belongs to the company's
@@ -317,6 +328,8 @@ Return only valid JSON using exactly this format:
 
 {
   "companyName": "the official company name or null",
+  "officialWebsite": "the official website or null",
+  "industry": "the industry or empty string",
   "email": "the email address or null",
   "emailStatus": "verified" | "not_found",
   "companyInformation": "short description",
@@ -569,7 +582,7 @@ async function runTavilyEmailSearch(domain) {
 // AI EXTRACTION — ONE CALL PER COMPANY
 // ────────────────────────────────────────────────────────────────
 
-async function extractCompanyData(companyName, rawContent) {
+async function extractCompanyData(companyName, rawContent, domainFromContactPages) {
     const candidates = scanForContactCandidates(rawContent);
 
     console.log(
@@ -603,6 +616,7 @@ async function extractCompanyData(companyName, rawContent) {
                         role: 'user',
                         content:
                             `Company hint: ${companyName}\n\n` +
+                            `Known domain (from previous stage): ${domainFromContactPages || '(unknown)'}\n\n` +
                             `Pre-scanned email candidates:\n` +
                             (candidates.emails.length > 0
                                 ? candidates.emails.map((e) => `- ${e}`).join('\n')
@@ -632,6 +646,26 @@ async function extractCompanyData(companyName, rawContent) {
                     ? parsed.companyName.trim()
                     : null;
 
+            // ── Official website ──
+            // Prefer the domain we already have from ContactPages.
+            // Fall back to whatever the AI identified, if anything.
+            let officialWebsite = null;
+            if (domainFromContactPages && typeof domainFromContactPages === 'string') {
+                officialWebsite = domainFromContactPages.trim();
+            } else if (
+                typeof parsed?.officialWebsite === 'string' &&
+                parsed.officialWebsite.trim().length > 0
+            ) {
+                officialWebsite = parsed.officialWebsite.trim();
+            }
+
+            // ── Industry ──
+            const industry =
+                typeof parsed?.industry === 'string' &&
+                parsed.industry.trim().length > 0
+                    ? parsed.industry.trim()
+                    : FALLBACK_INDUSTRY;
+
             const email =
                 typeof parsed?.email === 'string' &&
                 parsed.email.trim().length > 0
@@ -651,8 +685,6 @@ async function extractCompanyData(companyName, rawContent) {
                     ? rawInfoStatus
                     : 'verified';
 
-            // Apply vanity→digits conversion as a safety net in case
-            // the AI returned a letter form directly.
             const rawPhone =
                 typeof parsed?.phoneNumber === 'string' &&
                 parsed.phoneNumber.trim().length > 0
@@ -665,6 +697,8 @@ async function extractCompanyData(companyName, rawContent) {
 
             return {
                 companyName: companyNameOut,
+                officialWebsite,
+                industry,
                 email,
                 emailStatus,
                 companyInformation,
@@ -741,6 +775,11 @@ async function searchingRequest(contactPagesOutput) {
                   (u) => typeof u === 'string' && u.trim().length > 0
               )
             : [];
+
+        const domainFromContactPages =
+            typeof page.domain === 'string' && page.domain.trim().length > 0
+                ? page.domain.trim()
+                : null;
 
         let combinedContent = '';
         let usedSearchFallback = false;
@@ -865,7 +904,11 @@ async function searchingRequest(contactPagesOutput) {
             }
         }
 
-        const record = await extractCompanyData(name, combinedContent);
+        const record = await extractCompanyData(
+            name,
+            combinedContent,
+            domainFromContactPages
+        );
 
         if (!record) {
             console.warn(
