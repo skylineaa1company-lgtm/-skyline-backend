@@ -53,13 +53,15 @@ function makeLogger(context) {
 // FORMAT REPLY
 // ────────────────────────────────────────────────────────────────
 //
-// Renders 6 fields per company:
+// Renders 8 fields per company:
 //   1. Company name
 //   2. Official website
 //   3. Industry
-//   4. Company email
-//   5. Company phone number
-//   6. Company information
+//   4. Location
+//   5. Company size
+//   6. Company email
+//   7. Company phone number
+//   8. Company information
 
 function formatReply(searchingOutput) {
     if (
@@ -100,6 +102,18 @@ function formatReply(searchingOutput) {
                 ? c.industry.trim()
                 : 'Not confirmed.';
 
+        // ── Location ──
+        const locationDisplay =
+            typeof c.location === 'string' && c.location.trim()
+                ? c.location.trim()
+                : 'Not confirmed.';
+
+        // ── Company size ──
+        const companySizeDisplay =
+            typeof c.companySize === 'string' && c.companySize.trim()
+                ? c.companySize.trim()
+                : 'Not confirmed.';
+
         // ── Email ──
         let emailDisplay = 'Not found';
         if (c.email) {
@@ -131,6 +145,8 @@ function formatReply(searchingOutput) {
             `Company name: ${name}`,
             `Official website: ${websiteDisplay}`,
             `Industry: ${industryDisplay}`,
+            `Location: ${locationDisplay}`,
+            `Company size: ${companySizeDisplay}`,
             `Company email: ${emailDisplay}`,
             `Company phone number: ${phoneDisplay}`,
             `Company information: ${infoDisplay}`,
