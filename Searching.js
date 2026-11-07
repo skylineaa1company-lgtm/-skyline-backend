@@ -28,7 +28,7 @@ const TAVILY_EXTRACT_PARAMS = {
     format: 'markdown',
     timeout: 60,
     include_usage: true,
-    query: 'contact email phone number address company information location employees',
+    query: 'contact email phone number address company information',
     chunks_per_source: 5,
 };
 
@@ -259,8 +259,8 @@ Your task is to identify eight pieces of information about the company:
 1. Company name
 2. Official website (the base domain)
 3. Industry (the type or category of the business)
-4. Location (the company's headquarters location)
-5. Company size (the number of employees)
+4. Location (where the company is based)
+5. Company size (employee count, if stated)
 6. Company email address
 7. Company information (a short description)
 8. Company phone number
@@ -302,28 +302,21 @@ Industry:
   return an empty string.
 
 Location:
-- Return the company's headquarters location as a single readable
-  string, based only on what the content says.
-- Preferred format: "City, State, Country" when the content provides
-  all three. Use a shorter form if only some parts are stated:
-  "City, State" or "City, Country" or just "City".
-- Examples: "San Francisco, CA, USA", "London, UK", "Berlin, Germany".
-- Do not guess or infer a location that is not stated in the content.
+- Return the location of the company as it appears in the content.
+- Prefer a specific form when stated, for example:
+  "San Francisco, California, USA" or "London, UK".
+- If only a city is stated, return the city. If only a country is
+  stated, return the country. Do not invent a city or a country.
 - If the location cannot be clearly identified from the content,
   return an empty string.
 
 Company size:
-- Return the number of employees as stated in the content.
-- Use the exact form the content provides:
-    - A single number: "500 employees"
-    - A range: "501-1,000 employees"
-    - A tier: "1,001-5,000 employees"
-- If the content states the size as "small", "mid-size", or "large"
-  without a number, return that label with "employees": "mid-size
-  employees".
-- Do not estimate, compute, or invent a size.
-- If the company size cannot be clearly identified from the content,
-  return an empty string.
+- Return the employee count or size range if the content states it.
+- Examples: "500 employees", "51-200 employees", "1,000+ employees".
+- Only return a value when the content explicitly states a number
+  or a range. Do not estimate, guess, or infer.
+- If the company size is not stated in the content, return an
+  empty string.
 
 Company email:
 - If a pre-scanned email candidate exists and belongs to the company's
@@ -357,8 +350,8 @@ Return only valid JSON using exactly this format:
   "companyName": "the official company name or null",
   "officialWebsite": "the official website or null",
   "industry": "the industry or empty string",
-  "location": "the headquarters location or empty string",
-  "companySize": "the employee count or empty string",
+  "location": "the location or empty string",
+  "companySize": "the company size or empty string",
   "email": "the email address or null",
   "emailStatus": "verified" | "not_found",
   "companyInformation": "short description",
