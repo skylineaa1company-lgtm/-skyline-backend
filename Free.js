@@ -7,7 +7,7 @@ const seekerRequest = require('./Seeker');
 const finderRequest = require('./Finder');
 const contactPagesRequest = require('./ContactPages');
 const searchingRequest = require('./Searching');
-const Lead = require('./Lead');   // ✅ NEW: for persistence
+const Lead = require('./Lead');   // ✅ for persistence
 
 const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -52,6 +52,14 @@ function makeLogger(context) {
 // ────────────────────────────────────────────────────────────────
 // FORMAT REPLY
 // ────────────────────────────────────────────────────────────────
+//
+// Renders 6 fields per company:
+//   1. Company name
+//   2. Official website
+//   3. Industry
+//   4. Company email
+//   5. Company phone number
+//   6. Company information
 
 function formatReply(searchingOutput) {
     if (
@@ -80,6 +88,19 @@ function formatReply(searchingOutput) {
                 ? c.companyName.trim()
                 : `Company ${i + 1}`;
 
+        // ── Official website ──
+        const websiteDisplay =
+            typeof c.officialWebsite === 'string' && c.officialWebsite.trim()
+                ? c.officialWebsite.trim()
+                : 'Not confirmed.';
+
+        // ── Industry ──
+        const industryDisplay =
+            typeof c.industry === 'string' && c.industry.trim()
+                ? c.industry.trim()
+                : 'Not confirmed.';
+
+        // ── Email ──
         let emailDisplay = 'Not found';
         if (c.email) {
             if (c.emailStatus === 'predicted') {
@@ -89,6 +110,7 @@ function formatReply(searchingOutput) {
             }
         }
 
+        // ── Company information ──
         let infoDisplay = 'Not available';
         if (typeof c.companyInformation === 'string' && c.companyInformation.trim()) {
             infoDisplay =
@@ -97,6 +119,7 @@ function formatReply(searchingOutput) {
                     : c.companyInformation.trim();
         }
 
+        // ── Phone ──
         const phoneDisplay =
             typeof c.phoneNumber === 'string' && c.phoneNumber.trim()
                 ? c.phoneNumber.trim()
@@ -106,6 +129,8 @@ function formatReply(searchingOutput) {
             `**Company ${i + 1}**`,
             '',
             `Company name: ${name}`,
+            `Official website: ${websiteDisplay}`,
+            `Industry: ${industryDisplay}`,
             `Company email: ${emailDisplay}`,
             `Company phone number: ${phoneDisplay}`,
             `Company information: ${infoDisplay}`,
@@ -160,8 +185,8 @@ async function generateFreeResponse(
     onProgress,
     options = {},
     onStage = () => {},
-    userId = null,       // ✅ NEW
-    query = null         // ✅ NEW (falls back to message)
+    userId = null,
+    query = null
 ) {
     const searchId = Math.random().toString(36).slice(2, 10);
     const log = makeLogger(`search:${searchId}`);
