@@ -15,13 +15,16 @@ const CompanySchema = new mongoose.Schema({
     informationStatus:  { type: String, default: null },
     domain:             { type: String, default: null },
     
-    // ✅ Existing new fields
+    // Existing fields
     industry:           { type: String, default: '' },
     officialWebsite:    { type: String, default: null },
-    
-    // ✅ NEW: Location and Company Size
     location:           { type: String, default: '' },
     companySize:        { type: String, default: '' },
+    
+    // ✅ NEW FIELDS MATCHING BACKEND
+    whyMatched:         { type: String, default: '' },
+    sourceUrls:         { type: [String], default: [] },
+    lastVerified:       { type: String, default: null },
     
 }, { _id: false });
 
