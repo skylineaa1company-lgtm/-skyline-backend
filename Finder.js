@@ -269,10 +269,12 @@ async function generateCompanies(seekerOutput, message) {
                 top.map((c) => `${c.name} (${c.rating ?? '?'}/10)`)
             );
 
-            // Return only { name, query } — rating and reason stripped.
+            // Return name, query, and reason — reason flows to
+            // Searching.js as the source for "why it matched".
             return top.map((c) => ({
                 name: c.name,
                 query: c.query,
+                reason: c.reason,
             }));
         } catch (error) {
             console.error(
@@ -404,6 +406,7 @@ async function finderRequest(seekerOutput, message) {
             results.push({
                 name: company.name,
                 query: company.query,
+                reason: company.reason || '',
                 results: filteredResponse,
             });
 
