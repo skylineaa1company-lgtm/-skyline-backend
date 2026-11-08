@@ -28,7 +28,6 @@ router.get('/', async (req, res) => {
             .sort({ createdAt: -1 })
             .lean();
 
-        // Fetch all saved company IDs for this user
         const savedDocs = await SavedCompany.find({ userId: uid }).select('companyId').lean();
         const savedCompanyIds = savedDocs.map(d => d.companyId);
 
@@ -36,7 +35,7 @@ router.get('/', async (req, res) => {
             ok: true,
             count: leads.length,
             ttlDays: Lead.TTL_DAYS,
-            savedCompanyIds, // ✅ Send to frontend
+            savedCompanyIds,
             leads: leads.map(l => ({
                 id: String(l._id),
                 query: l.query,
@@ -48,6 +47,34 @@ router.get('/', async (req, res) => {
     } catch (err) {
         console.error('[Leads GET] error:', err?.message || err);
         res.status(500).json({ ok: false, error: 'Failed to load leads' });
+    }
+});
+
+// ────────────────────────────────────────────────────────────────
+// GET /api/leads/saved-companies — Full saved companies for Saved page
+// ⚠️ Must be defined BEFORE /:id or /save-company/:companyId routes
+// ────────────────────────────────────────────────────────────────
+router.get('/saved-companies', async (req, res) => {
+    const uid = requireUserId(req, res);
+    if (!uid) return;
+
+    try {
+        const saved = await SavedCompany.find({ userId: uid })
+            .sort({ savedAt: -1 })
+            .lean();
+
+        res.json({
+            ok: true,
+            count: saved.length,
+            companies: saved.map(s => ({
+                companyId: s.companyId,
+                savedAt: s.savedAt,
+                ...(s.companyData || {}),
+            })),
+        });
+    } catch (err) {
+        console.error('[Saved Companies GET] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to load saved companies' });
     }
 });
 
@@ -123,7 +150,6 @@ router.post('/save-company', async (req, res) => {
     const companyId = generateCompanyId(company);
 
     try {
-        // Upsert — if it already exists, don't crash, just return ok
         await SavedCompany.findOneAndUpdate(
             { userId: uid, companyId },
             { $set: { companyData: company, savedAt: new Date() } },
