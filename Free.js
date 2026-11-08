@@ -53,15 +53,18 @@ function makeLogger(context) {
 // FORMAT REPLY
 // ────────────────────────────────────────────────────────────────
 //
-// Renders 8 fields per company:
-//   1. Company name
-//   2. Official website
-//   3. Industry
-//   4. Location
-//   5. Company size
-//   6. Company email
-//   7. Company phone number
-//   8. Company information
+// Renders 11 fields per company:
+//   1.  Company name
+//   2.  Official website
+//   3.  Industry
+//   4.  Location
+//   5.  Company size
+//   6.  Company email
+//   7.  Company phone number
+//   8.  Company information
+//   9.  Why it matched
+//   10. Source URL(s)
+//   11. Last verified
 
 function formatReply(searchingOutput) {
     if (
@@ -139,6 +142,34 @@ function formatReply(searchingOutput) {
                 ? c.phoneNumber.trim()
                 : 'Not found';
 
+        // ── Why it matched ──
+        const whyMatchedDisplay =
+            typeof c.whyMatched === 'string' && c.whyMatched.trim()
+                ? c.whyMatched.trim()
+                : 'No explanation was provided.';
+
+        // ── Source URL(s) ──
+        let sourceUrlsDisplay = 'No sources recorded.';
+        if (Array.isArray(c.sourceUrls) && c.sourceUrls.length > 0) {
+            sourceUrlsDisplay = c.sourceUrls
+                .filter((u) => typeof u === 'string' && u.trim().length > 0)
+                .map((u) => `  • ${u.trim()}`)
+                .join('\n');
+        }
+
+        // ── Last verified ──
+        let lastVerifiedDisplay = 'Not recorded.';
+        if (typeof c.lastVerified === 'string' && c.lastVerified.trim().length > 0) {
+            try {
+                const d = new Date(c.lastVerified);
+                lastVerifiedDisplay = isNaN(d.getTime())
+                    ? c.lastVerified.trim()
+                    : d.toUTCString();
+            } catch (_) {
+                lastVerifiedDisplay = c.lastVerified.trim();
+            }
+        }
+
         const block = [
             `**Company ${i + 1}**`,
             '',
@@ -150,6 +181,9 @@ function formatReply(searchingOutput) {
             `Company email: ${emailDisplay}`,
             `Company phone number: ${phoneDisplay}`,
             `Company information: ${infoDisplay}`,
+            `Why it matched: ${whyMatchedDisplay}`,
+            `Source URL(s):\n${sourceUrlsDisplay}`,
+            `Last verified: ${lastVerifiedDisplay}`,
         ].join('\n');
 
         blocks.push(block);
