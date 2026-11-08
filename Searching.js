@@ -604,7 +604,13 @@ async function runTavilyEmailSearch(domain) {
 // AI EXTRACTION — ONE CALL PER COMPANY
 // ────────────────────────────────────────────────────────────────
 
-async function extractCompanyData(companyName, rawContent, domainFromContactPages) {
+async function extractCompanyData(
+    companyName,
+    rawContent,
+    domainFromContactPages,
+    whyMatchedFromFinder,
+    sourceUrls
+) {
     const candidates = scanForContactCandidates(rawContent);
 
     console.log(
@@ -669,8 +675,6 @@ async function extractCompanyData(companyName, rawContent, domainFromContactPage
                     : null;
 
             // ── Official website ──
-            // Prefer the domain we already have from ContactPages.
-            // Fall back to whatever the AI identified, if anything.
             let officialWebsite = null;
             if (domainFromContactPages && typeof domainFromContactPages === 'string') {
                 officialWebsite = domainFromContactPages.trim();
@@ -731,6 +735,26 @@ async function extractCompanyData(companyName, rawContent, domainFromContactPage
                 ? convertVanityPhoneToDigits(rawPhone)
                 : null;
 
+            // ── Why matched ──
+            // Reuse Finder's reason verbatim. If Finder didn't supply
+            // a reason, the field is empty.
+            const whyMatched =
+                typeof whyMatchedFromFinder === 'string'
+                    ? whyMatchedFromFinder.trim()
+                    : '';
+
+            // ── Source URLs ──
+            // Literal list of URLs the system extracted from.
+            const sourceUrlList = Array.isArray(sourceUrls)
+                ? sourceUrls.filter(
+                      (u) => typeof u === 'string' && u.trim().length > 0
+                  )
+                : [];
+
+            // ── Last verified ──
+            // Timestamp of this extraction. ISO 8601 format.
+            const lastVerified = new Date().toISOString();
+
             return {
                 companyName: companyNameOut,
                 officialWebsite,
@@ -742,6 +766,9 @@ async function extractCompanyData(companyName, rawContent, domainFromContactPage
                 companyInformation,
                 informationStatus,
                 phoneNumber,
+                whyMatched,
+                sourceUrls: sourceUrlList,
+                lastVerified,
             };
         } catch (error) {
             console.error(
@@ -818,6 +845,9 @@ async function searchingRequest(contactPagesOutput) {
             typeof page.domain === 'string' && page.domain.trim().length > 0
                 ? page.domain.trim()
                 : null;
+
+        const whyMatchedFromFinder =
+            typeof page.reason === 'string' ? page.reason.trim() : '';
 
         let combinedContent = '';
         let usedSearchFallback = false;
@@ -945,7 +975,9 @@ async function searchingRequest(contactPagesOutput) {
         const record = await extractCompanyData(
             name,
             combinedContent,
-            domainFromContactPages
+            domainFromContactPages,
+            whyMatchedFromFinder,
+            urls
         );
 
         if (!record) {
