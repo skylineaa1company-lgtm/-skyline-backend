@@ -566,6 +566,10 @@ async function contactPagesRequest(finderOutput) {
         pages.push({
             name: company.name,
             domain,
+            reason:
+                typeof company.reason === 'string'
+                    ? company.reason.trim()
+                    : '',
             mapResponse: {
                 base_url: domain,
                 results: mergedUrls,
