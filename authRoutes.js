@@ -194,7 +194,7 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// ✅ NEW: GET /api/auth/me — returns the currently logged-in user's profile
+// ✅ GET /api/auth/me — returns the currently logged-in user's profile
 router.get('/me', async (req, res) => {
     try {
         const token =
@@ -235,6 +235,76 @@ router.get('/me', async (req, res) => {
     } catch (err) {
         console.error('[auth /me] error:', err?.message || err);
         res.status(500).json({ ok: false, error: 'Failed to load user profile' });
+    }
+});
+
+// ✅ NEW: PATCH /api/auth/username — update the logged-in user's username
+router.patch('/username', async (req, res) => {
+    try {
+        const token =
+            req.cookies?.auth_token ||
+            (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+                ? req.headers.authorization.slice(7)
+                : null);
+
+        if (!token) {
+            return res.status(401).json({ ok: false, error: 'Not authenticated' });
+        }
+
+        let decoded;
+        try {
+            decoded = jwt.verify(token, process.env.JWT_SECRET);
+        } catch (err) {
+            return res.status(401).json({ ok: false, error: 'Invalid or expired token' });
+        }
+
+        const userId = decoded.userId;
+        if (!userId) {
+            return res.status(401).json({ ok: false, error: 'Invalid token payload' });
+        }
+
+        const { username } = req.body;
+        if (!username || typeof username !== 'string') {
+            return res.status(400).json({ ok: false, error: 'Username is required' });
+        }
+
+        const cleanUsername = username.toLowerCase().trim();
+
+        if (cleanUsername.length < 3 || cleanUsername.length > 30) {
+            return res.status(400).json({ ok: false, error: 'Username must be 3-30 characters' });
+        }
+        if (!/^[a-z0-9_]+$/.test(cleanUsername)) {
+            return res.status(400).json({ ok: false, error: 'Only letters, numbers, and underscores allowed' });
+        }
+
+        // Check if username is already taken by someone else
+        const taken = await User.findOne({ username: cleanUsername, _id: { $ne: userId } });
+        if (taken) {
+            return res.status(409).json({ ok: false, error: 'Username already taken' });
+        }
+
+        // Update
+        const updated = await User.findByIdAndUpdate(
+            userId,
+            { username: cleanUsername },
+            { new: true, runValidators: true }
+        ).select('fullName username email');
+
+        if (!updated) {
+            return res.status(404).json({ ok: false, error: 'User not found' });
+        }
+
+        res.json({
+            ok: true,
+            user: {
+                fullName: updated.fullName || null,
+                username: updated.username || null,
+                email: updated.email || null,
+            },
+        });
+    } catch (err) {
+        console.error('[auth /username] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to update username' });
     }
 });
 
