@@ -194,4 +194,48 @@ router.post('/login', async (req, res) => {
   }
 });
 
+// ✅ NEW: GET /api/auth/me — returns the currently logged-in user's profile
+router.get('/me', async (req, res) => {
+    try {
+        const token =
+            req.cookies?.auth_token ||
+            (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+                ? req.headers.authorization.slice(7)
+                : null);
+
+        if (!token) {
+            return res.status(401).json({ ok: false, error: 'Not authenticated' });
+        }
+
+        let decoded;
+        try {
+            decoded = jwt.verify(token, process.env.JWT_SECRET);
+        } catch (err) {
+            return res.status(401).json({ ok: false, error: 'Invalid or expired token' });
+        }
+
+        const userId = decoded.userId;
+        if (!userId) {
+            return res.status(401).json({ ok: false, error: 'Invalid token payload' });
+        }
+
+        const user = await User.findById(userId).select('fullName username email');
+        if (!user) {
+            return res.status(404).json({ ok: false, error: 'User not found' });
+        }
+
+        res.json({
+            ok: true,
+            user: {
+                fullName: user.fullName || null,
+                username: user.username || null,
+                email: user.email || null,
+            },
+        });
+    } catch (err) {
+        console.error('[auth /me] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to load user profile' });
+    }
+});
+
 module.exports = router;
