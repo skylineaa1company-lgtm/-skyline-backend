@@ -238,8 +238,8 @@ router.get('/me', async (req, res) => {
     }
 });
 
-// ✅ NEW: PATCH /api/auth/username — update the logged-in user's username
-router.patch('/username', async (req, res) => {
+// ✅ UPDATED: POST /api/auth/username — update the logged-in user's username
+router.post('/username', async (req, res) => {
     try {
         const token =
             req.cookies?.auth_token ||
