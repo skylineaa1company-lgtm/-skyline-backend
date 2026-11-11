@@ -37,11 +37,16 @@ const userSchema = new mongoose.Schema({
     default: null,
     sparse: true
   },
-  // ✅ NEW: Business location (city, state, country)
+  // Business location (city, state, country)
   location: {
     city:    { type: String, default: '', trim: true, maxlength: 100 },
     state:   { type: String, default: '', trim: true, maxlength: 100 },
     country: { type: String, default: '', trim: true, maxlength: 100 },
+  },
+  // ✅ NEW: Session version — bumped on "log out of all devices" to invalidate all JWTs
+  sessionVersion: {
+    type: Number,
+    default: 0,
   },
   createdAt: {
     type: Date,
