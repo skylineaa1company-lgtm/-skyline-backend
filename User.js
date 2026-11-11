@@ -29,8 +29,8 @@ const userSchema = new mongoose.Schema({
   },
   passwordHash: {
     type: String,
-    required: function() { return !this.googleId; }, // Required unless OAuth user
-    select: false // Never return in queries unless explicitly requested
+    required: function() { return !this.googleId; },
+    select: false
   },
   googleId: {
     type: String,
@@ -42,11 +42,6 @@ const userSchema = new mongoose.Schema({
     city:    { type: String, default: '', trim: true, maxlength: 100 },
     state:   { type: String, default: '', trim: true, maxlength: 100 },
     country: { type: String, default: '', trim: true, maxlength: 100 },
-  },
-  // ✅ NEW: Session version — bumped on "log out of all devices" to invalidate all JWTs
-  sessionVersion: {
-    type: Number,
-    default: 0,
   },
   createdAt: {
     type: Date,
