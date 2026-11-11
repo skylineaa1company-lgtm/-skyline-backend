@@ -194,7 +194,7 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// ✅ GET /api/auth/me — returns the currently logged-in user's profile
+// ✅ GET /api/auth/me — returns the currently logged-in user's profile (now includes location)
 router.get('/me', async (req, res) => {
     try {
         const token =
@@ -219,7 +219,7 @@ router.get('/me', async (req, res) => {
             return res.status(401).json({ ok: false, error: 'Invalid token payload' });
         }
 
-        const user = await User.findById(userId).select('fullName username email');
+        const user = await User.findById(userId).select('fullName username email location');
         if (!user) {
             return res.status(404).json({ ok: false, error: 'User not found' });
         }
@@ -230,6 +230,11 @@ router.get('/me', async (req, res) => {
                 fullName: user.fullName || null,
                 username: user.username || null,
                 email: user.email || null,
+                location: {
+                    city:    user.location?.city    || '',
+                    state:   user.location?.state   || '',
+                    country: user.location?.country || '',
+                },
             },
         });
     } catch (err) {
@@ -288,7 +293,7 @@ router.post('/username', async (req, res) => {
             userId,
             { username: cleanUsername },
             { new: true, runValidators: true }
-        ).select('fullName username email');
+        ).select('fullName username email location');
 
         if (!updated) {
             return res.status(404).json({ ok: false, error: 'User not found' });
@@ -300,6 +305,11 @@ router.post('/username', async (req, res) => {
                 fullName: updated.fullName || null,
                 username: updated.username || null,
                 email: updated.email || null,
+                location: {
+                    city:    updated.location?.city    || '',
+                    state:   updated.location?.state   || '',
+                    country: updated.location?.country || '',
+                },
             },
         });
     } catch (err) {
@@ -308,7 +318,7 @@ router.post('/username', async (req, res) => {
     }
 });
 
-// ✅ NEW: POST /api/auth/change-password — verify current password + set new one
+// ✅ POST /api/auth/change-password — verify current password + set new one
 router.post('/change-password', async (req, res) => {
     try {
         const token =
@@ -374,6 +384,76 @@ router.post('/change-password', async (req, res) => {
     } catch (err) {
         console.error('[auth /change-password] error:', err?.message || err);
         res.status(500).json({ ok: false, error: 'Failed to update password' });
+    }
+});
+
+// ✅ NEW: POST /api/auth/location — update the logged-in user's business location
+router.post('/location', async (req, res) => {
+    try {
+        const token =
+            req.cookies?.auth_token ||
+            (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+                ? req.headers.authorization.slice(7)
+                : null);
+
+        if (!token) {
+            return res.status(401).json({ ok: false, error: 'Not authenticated' });
+        }
+
+        let decoded;
+        try {
+            decoded = jwt.verify(token, process.env.JWT_SECRET);
+        } catch (err) {
+            return res.status(401).json({ ok: false, error: 'Invalid or expired token' });
+        }
+
+        const userId = decoded.userId;
+        if (!userId) {
+            return res.status(401).json({ ok: false, error: 'Invalid token payload' });
+        }
+
+        const { city, state, country } = req.body || {};
+
+        // City is required
+        if (!city || typeof city !== 'string' || city.trim().length === 0) {
+            return res.status(400).json({ ok: false, error: 'City is required' });
+        }
+
+        const cleanCity    = typeof city    === 'string' ? city.trim()    : '';
+        const cleanState   = typeof state   === 'string' ? state.trim()   : '';
+        const cleanCountry = typeof country === 'string' ? country.trim() : '';
+
+        if (cleanCity.length > 100 || cleanState.length > 100 || cleanCountry.length > 100) {
+            return res.status(400).json({ ok: false, error: 'Location fields must be 100 characters or less' });
+        }
+
+        const updated = await User.findByIdAndUpdate(
+            userId,
+            {
+                $set: {
+                    'location.city':    cleanCity,
+                    'location.state':   cleanState,
+                    'location.country': cleanCountry,
+                },
+            },
+            { new: true, runValidators: true }
+        ).select('fullName username email location');
+
+        if (!updated) {
+            return res.status(404).json({ ok: false, error: 'User not found' });
+        }
+
+        res.json({
+            ok: true,
+            location: {
+                city:    updated.location?.city    || '',
+                state:   updated.location?.state   || '',
+                country: updated.location?.country || '',
+            },
+        });
+    } catch (err) {
+        console.error('[auth /location] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to update location' });
     }
 });
 
