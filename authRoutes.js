@@ -4,6 +4,8 @@ const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const User = require('./User');
+const SearchHistory = require('./SearchHistory'); // ✅ for stats
+const SavedCompany = require('./SavedCompany');    // ✅ for stats
 
 const router = express.Router();
 
@@ -194,7 +196,7 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// ✅ GET /api/auth/me — returns the currently logged-in user's profile (now includes location)
+// ✅ GET /api/auth/me — returns the currently logged-in user's profile (now with location + stats)
 router.get('/me', async (req, res) => {
     try {
         const token =
@@ -224,6 +226,20 @@ router.get('/me', async (req, res) => {
             return res.status(404).json({ ok: false, error: 'User not found' });
         }
 
+        // ✅ Counts: unique searches + saved companies for this user
+        let totalSearches = 0;
+        let totalSavedCompanies = 0;
+        try {
+            const [searchCount, savedCount] = await Promise.all([
+                SearchHistory.countDocuments({ userId }),
+                SavedCompany.countDocuments({ userId }),
+            ]);
+            totalSearches = searchCount;
+            totalSavedCompanies = savedCount;
+        } catch (countErr) {
+            console.warn('[auth /me] stats count failed:', countErr?.message || countErr);
+        }
+
         res.json({
             ok: true,
             user: {
@@ -234,6 +250,10 @@ router.get('/me', async (req, res) => {
                     city:    user.location?.city    || '',
                     state:   user.location?.state   || '',
                     country: user.location?.country || '',
+                },
+                stats: {
+                    totalSearches,
+                    totalSavedCompanies,
                 },
             },
         });
@@ -387,7 +407,7 @@ router.post('/change-password', async (req, res) => {
     }
 });
 
-// ✅ NEW: POST /api/auth/location — update the logged-in user's business location
+// ✅ POST /api/auth/location — update the logged-in user's business location
 router.post('/location', async (req, res) => {
     try {
         const token =
