@@ -4,8 +4,8 @@ const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const User = require('./User');
-const SearchHistory = require('./SearchHistory'); // ✅ for stats
-const SavedCompany = require('./SavedCompany');    // ✅ for stats
+const SearchHistory = require('./SearchHistory');
+const SavedCompany = require('./SavedCompany');
 
 const router = express.Router();
 
@@ -13,8 +13,72 @@ const router = express.Router();
 const COOKIE_OPTS = {
   httpOnly: true,
   secure: true,
-  sameSite: 'none',   // ✅ REQUIRED for cross-site cookie
+  sameSite: 'none',
 };
+
+// ✅ Verify a token AND that its sessionVersion matches the user's current one.
+// Returns the user document or throws. Used by every protected route.
+async function requireValidSession(req) {
+  const token =
+    req.cookies?.auth_token ||
+    (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7)
+      : null);
+
+  if (!token) {
+    const err = new Error('Not authenticated');
+    err.status = 401;
+    throw err;
+  }
+
+  let decoded;
+  try {
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
+  } catch (e) {
+    const err = new Error('Invalid or expired token');
+    err.status = 401;
+    throw err;
+  }
+
+  const userId = decoded.userId;
+  if (!userId) {
+    const err = new Error('Invalid token payload');
+    err.status = 401;
+    throw err;
+  }
+
+  const user = await User.findById(userId);
+  if (!user) {
+    const err = new Error('User not found');
+    err.status = 404;
+    throw err;
+  }
+
+  // ✅ Session version check — if user logged out all devices, JWTs issued
+  // before that have an older sessionVersion and are rejected here.
+  const tokenVersion = typeof decoded.sessionVersion === 'number' ? decoded.sessionVersion : 0;
+  const currentVersion = typeof user.sessionVersion === 'number' ? user.sessionVersion : 0;
+  if (tokenVersion !== currentVersion) {
+    const err = new Error('Session expired — please log in again');
+    err.status = 401;
+    throw err;
+  }
+
+  return user;
+}
+
+// Helper: sign a JWT with sessionVersion baked in
+function signToken(user, expiresIn = '7d') {
+  return jwt.sign(
+    {
+      userId: user._id,
+      email: user.email,
+      sessionVersion: typeof user.sessionVersion === 'number' ? user.sessionVersion : 0,
+    },
+    process.env.JWT_SECRET,
+    { expiresIn }
+  );
+}
 
 // Configure Google OAuth Strategy
 passport.use(new GoogleStrategy({
@@ -36,7 +100,7 @@ passport.use(new GoogleStrategy({
   }
 ));
 
-// GET /api/auth/google — account chooser
+// GET /api/auth/google
 router.get('/google', passport.authenticate('google', {
   scope: ['profile', 'email'],
   prompt: 'select_account'
@@ -51,11 +115,7 @@ router.get('/google/callback',
   (req, res) => {
     res.clearCookie('google_fail_count');
 
-    const token = jwt.sign(
-      { userId: req.user._id, email: req.user.email },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
+    const token = signToken(req.user);
 
     res.cookie('auth_token', token, {
       ...COOKIE_OPTS,
@@ -73,7 +133,7 @@ router.get('/google/failure', (req, res) => {
   const newCount = currentCount + 1;
 
   res.cookie('google_fail_count', newCount.toString(), {
-    httpOnly: true, secure: true, sameSite: 'none',   // ✅
+    httpOnly: true, secure: true, sameSite: 'none',
     maxAge: 24 * 60 * 60 * 1000
   });
 
@@ -123,11 +183,7 @@ router.post('/register', async (req, res) => {
       googleId: null
     });
 
-    const token = jwt.sign(
-      { userId: user._id, email: user.email },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
+    const token = signToken(user);
 
     res.cookie('auth_token', token, {
       ...COOKIE_OPTS,
@@ -170,11 +226,8 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
-    const token = jwt.sign(
-      { userId: user._id, email: user.email },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
+    const expiresIn = rememberMe ? '30d' : '7d';
+    const token = signToken(user, expiresIn);
 
     const maxAge = rememberMe
       ? 30 * 24 * 60 * 60 * 1000
@@ -196,43 +249,17 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// ✅ GET /api/auth/me — returns the currently logged-in user's profile (now with location + stats)
+// ✅ GET /api/auth/me — user profile + location + stats
 router.get('/me', async (req, res) => {
     try {
-        const token =
-            req.cookies?.auth_token ||
-            (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
-                ? req.headers.authorization.slice(7)
-                : null);
+        const user = await requireValidSession(req);
 
-        if (!token) {
-            return res.status(401).json({ ok: false, error: 'Not authenticated' });
-        }
-
-        let decoded;
-        try {
-            decoded = jwt.verify(token, process.env.JWT_SECRET);
-        } catch (err) {
-            return res.status(401).json({ ok: false, error: 'Invalid or expired token' });
-        }
-
-        const userId = decoded.userId;
-        if (!userId) {
-            return res.status(401).json({ ok: false, error: 'Invalid token payload' });
-        }
-
-        const user = await User.findById(userId).select('fullName username email location');
-        if (!user) {
-            return res.status(404).json({ ok: false, error: 'User not found' });
-        }
-
-        // ✅ Counts: unique searches + saved companies for this user
         let totalSearches = 0;
         let totalSavedCompanies = 0;
         try {
             const [searchCount, savedCount] = await Promise.all([
-                SearchHistory.countDocuments({ userId }),
-                SavedCompany.countDocuments({ userId }),
+                SearchHistory.countDocuments({ userId: user._id }),
+                SavedCompany.countDocuments({ userId: user._id }),
             ]);
             totalSearches = searchCount;
             totalSavedCompanies = savedCount;
@@ -258,35 +285,16 @@ router.get('/me', async (req, res) => {
             },
         });
     } catch (err) {
-        console.error('[auth /me] error:', err?.message || err);
-        res.status(500).json({ ok: false, error: 'Failed to load user profile' });
+        const status = err.status || 500;
+        if (status >= 500) console.error('[auth /me] error:', err?.message || err);
+        res.status(status).json({ ok: false, error: err.message || 'Failed to load user profile' });
     }
 });
 
-// ✅ POST /api/auth/username — update the logged-in user's username
+// ✅ POST /api/auth/username
 router.post('/username', async (req, res) => {
     try {
-        const token =
-            req.cookies?.auth_token ||
-            (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
-                ? req.headers.authorization.slice(7)
-                : null);
-
-        if (!token) {
-            return res.status(401).json({ ok: false, error: 'Not authenticated' });
-        }
-
-        let decoded;
-        try {
-            decoded = jwt.verify(token, process.env.JWT_SECRET);
-        } catch (err) {
-            return res.status(401).json({ ok: false, error: 'Invalid or expired token' });
-        }
-
-        const userId = decoded.userId;
-        if (!userId) {
-            return res.status(401).json({ ok: false, error: 'Invalid token payload' });
-        }
+        const user = await requireValidSession(req);
 
         const { username } = req.body;
         if (!username || typeof username !== 'string') {
@@ -302,22 +310,16 @@ router.post('/username', async (req, res) => {
             return res.status(400).json({ ok: false, error: 'Only letters, numbers, and underscores allowed' });
         }
 
-        // Check if username is already taken by someone else
-        const taken = await User.findOne({ username: cleanUsername, _id: { $ne: userId } });
+        const taken = await User.findOne({ username: cleanUsername, _id: { $ne: user._id } });
         if (taken) {
             return res.status(409).json({ ok: false, error: 'Username already taken' });
         }
 
-        // Update
         const updated = await User.findByIdAndUpdate(
-            userId,
+            user._id,
             { username: cleanUsername },
             { new: true, runValidators: true }
-        ).select('fullName username email location');
-
-        if (!updated) {
-            return res.status(404).json({ ok: false, error: 'User not found' });
-        }
+        );
 
         res.json({
             ok: true,
@@ -333,35 +335,16 @@ router.post('/username', async (req, res) => {
             },
         });
     } catch (err) {
-        console.error('[auth /username] error:', err?.message || err);
-        res.status(500).json({ ok: false, error: 'Failed to update username' });
+        const status = err.status || 500;
+        if (status >= 500) console.error('[auth /username] error:', err?.message || err);
+        res.status(status).json({ ok: false, error: err.message || 'Failed to update username' });
     }
 });
 
-// ✅ POST /api/auth/change-password — verify current password + set new one
+// ✅ POST /api/auth/change-password
 router.post('/change-password', async (req, res) => {
     try {
-        const token =
-            req.cookies?.auth_token ||
-            (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
-                ? req.headers.authorization.slice(7)
-                : null);
-
-        if (!token) {
-            return res.status(401).json({ ok: false, error: 'Not authenticated' });
-        }
-
-        let decoded;
-        try {
-            decoded = jwt.verify(token, process.env.JWT_SECRET);
-        } catch (err) {
-            return res.status(401).json({ ok: false, error: 'Invalid or expired token' });
-        }
-
-        const userId = decoded.userId;
-        if (!userId) {
-            return res.status(401).json({ ok: false, error: 'Invalid token payload' });
-        }
+        const userDoc = await requireValidSession(req);
 
         const { currentPassword, newPassword } = req.body;
 
@@ -378,63 +361,39 @@ router.post('/change-password', async (req, res) => {
             return res.status(400).json({ ok: false, error: 'New password must be different from current' });
         }
 
-        // Fetch user WITH password hash (excluded by default)
-        const user = await User.findById(userId).select('+passwordHash');
+        const user = await User.findById(userDoc._id).select('+passwordHash');
         if (!user) {
             return res.status(404).json({ ok: false, error: 'User not found' });
         }
 
-        // Google-only users have no password
         if (!user.passwordHash) {
             return res.status(400).json({ ok: false, error: 'This account has no password set (Google sign-in)' });
         }
 
-        // Verify current password
         const isMatch = await user.comparePassword(currentPassword);
         if (!isMatch) {
             return res.status(401).json({ ok: false, error: 'Current password is incorrect' });
         }
 
-        // Hash and save new password
         const salt = await bcrypt.genSalt(12);
         user.passwordHash = await bcrypt.hash(newPassword, salt);
         await user.save();
 
         res.json({ ok: true, message: 'Password updated successfully' });
     } catch (err) {
-        console.error('[auth /change-password] error:', err?.message || err);
-        res.status(500).json({ ok: false, error: 'Failed to update password' });
+        const status = err.status || 500;
+        if (status >= 500) console.error('[auth /change-password] error:', err?.message || err);
+        res.status(status).json({ ok: false, error: err.message || 'Failed to update password' });
     }
 });
 
-// ✅ POST /api/auth/location — update the logged-in user's business location
+// ✅ POST /api/auth/location
 router.post('/location', async (req, res) => {
     try {
-        const token =
-            req.cookies?.auth_token ||
-            (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
-                ? req.headers.authorization.slice(7)
-                : null);
-
-        if (!token) {
-            return res.status(401).json({ ok: false, error: 'Not authenticated' });
-        }
-
-        let decoded;
-        try {
-            decoded = jwt.verify(token, process.env.JWT_SECRET);
-        } catch (err) {
-            return res.status(401).json({ ok: false, error: 'Invalid or expired token' });
-        }
-
-        const userId = decoded.userId;
-        if (!userId) {
-            return res.status(401).json({ ok: false, error: 'Invalid token payload' });
-        }
+        const user = await requireValidSession(req);
 
         const { city, state, country } = req.body || {};
 
-        // City is required
         if (!city || typeof city !== 'string' || city.trim().length === 0) {
             return res.status(400).json({ ok: false, error: 'City is required' });
         }
@@ -448,7 +407,7 @@ router.post('/location', async (req, res) => {
         }
 
         const updated = await User.findByIdAndUpdate(
-            userId,
+            user._id,
             {
                 $set: {
                     'location.city':    cleanCity,
@@ -457,7 +416,7 @@ router.post('/location', async (req, res) => {
                 },
             },
             { new: true, runValidators: true }
-        ).select('fullName username email location');
+        );
 
         if (!updated) {
             return res.status(404).json({ ok: false, error: 'User not found' });
@@ -472,8 +431,33 @@ router.post('/location', async (req, res) => {
             },
         });
     } catch (err) {
-        console.error('[auth /location] error:', err?.message || err);
-        res.status(500).json({ ok: false, error: 'Failed to update location' });
+        const status = err.status || 500;
+        if (status >= 500) console.error('[auth /location] error:', err?.message || err);
+        res.status(status).json({ ok: false, error: err.message || 'Failed to update location' });
+    }
+});
+
+// ✅ NEW: POST /api/auth/logout-all — invalidate all sessions for this user
+router.post('/logout-all', async (req, res) => {
+    try {
+        const user = await requireValidSession(req);
+
+        // Bump sessionVersion → all previously issued JWTs (including this one)
+        // become invalid because they carry the old sessionVersion number.
+        await User.findByIdAndUpdate(user._id, { $inc: { sessionVersion: 1 } });
+
+        // Clear the cookie on this device too.
+        res.clearCookie('auth_token', {
+            httpOnly: true,
+            secure: true,
+            sameSite: 'none',
+        });
+
+        res.json({ ok: true, message: 'Logged out of all devices' });
+    } catch (err) {
+        const status = err.status || 500;
+        if (status >= 500) console.error('[auth /logout-all] error:', err?.message || err);
+        res.status(status).json({ ok: false, error: err.message || 'Failed to log out all devices' });
     }
 });
 
