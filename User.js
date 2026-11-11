@@ -8,7 +8,7 @@ const userSchema = new mongoose.Schema({
     trim: true,
     maxlength: 100
   },
-  // ✅ NEW: Unique username for flexible login
+  // Unique username for flexible login
   username: {
     type: String,
     required: [true, 'Username is required'],
@@ -37,24 +37,30 @@ const userSchema = new mongoose.Schema({
     default: null,
     sparse: true
   },
+  // ✅ NEW: Business location (city, state, country)
+  location: {
+    city:    { type: String, default: '', trim: true, maxlength: 100 },
+    state:   { type: String, default: '', trim: true, maxlength: 100 },
+    country: { type: String, default: '', trim: true, maxlength: 100 },
+  },
   createdAt: {
     type: Date,
     default: Date.now
   }
 }, { timestamps: true });
 
-// ✅ Indexes for fast dual-identifier lookups
+// Indexes for fast dual-identifier lookups
 userSchema.index({ username: 1 });
 userSchema.index({ email: 1 });
 userSchema.index({ googleId: 1 });
 
-// ✅ Method to compare passwords during login
+// Method to compare passwords during login
 userSchema.methods.comparePassword = async function(candidatePassword) {
   if (!this.passwordHash) return false;
   return bcrypt.compare(candidatePassword, this.passwordHash);
 };
 
-// ✅ Prevent saving plain-text passwords
+// Prevent saving plain-text passwords
 userSchema.pre('save', function(next) {
   if (this.isModified('passwordHash') && this.passwordHash && !this.passwordHash.startsWith('$2')) {
     return next(new Error('Password must be hashed before saving'));
