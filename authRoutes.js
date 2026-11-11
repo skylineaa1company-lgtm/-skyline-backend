@@ -238,7 +238,7 @@ router.get('/me', async (req, res) => {
     }
 });
 
-// ✅ UPDATED: POST /api/auth/username — update the logged-in user's username
+// ✅ POST /api/auth/username — update the logged-in user's username
 router.post('/username', async (req, res) => {
     try {
         const token =
@@ -305,6 +305,75 @@ router.post('/username', async (req, res) => {
     } catch (err) {
         console.error('[auth /username] error:', err?.message || err);
         res.status(500).json({ ok: false, error: 'Failed to update username' });
+    }
+});
+
+// ✅ NEW: POST /api/auth/change-password — verify current password + set new one
+router.post('/change-password', async (req, res) => {
+    try {
+        const token =
+            req.cookies?.auth_token ||
+            (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+                ? req.headers.authorization.slice(7)
+                : null);
+
+        if (!token) {
+            return res.status(401).json({ ok: false, error: 'Not authenticated' });
+        }
+
+        let decoded;
+        try {
+            decoded = jwt.verify(token, process.env.JWT_SECRET);
+        } catch (err) {
+            return res.status(401).json({ ok: false, error: 'Invalid or expired token' });
+        }
+
+        const userId = decoded.userId;
+        if (!userId) {
+            return res.status(401).json({ ok: false, error: 'Invalid token payload' });
+        }
+
+        const { currentPassword, newPassword } = req.body;
+
+        if (!currentPassword || typeof currentPassword !== 'string') {
+            return res.status(400).json({ ok: false, error: 'Current password is required' });
+        }
+        if (!newPassword || typeof newPassword !== 'string') {
+            return res.status(400).json({ ok: false, error: 'New password is required' });
+        }
+        if (newPassword.length < 8) {
+            return res.status(400).json({ ok: false, error: 'New password must be at least 8 characters' });
+        }
+        if (currentPassword === newPassword) {
+            return res.status(400).json({ ok: false, error: 'New password must be different from current' });
+        }
+
+        // Fetch user WITH password hash (excluded by default)
+        const user = await User.findById(userId).select('+passwordHash');
+        if (!user) {
+            return res.status(404).json({ ok: false, error: 'User not found' });
+        }
+
+        // Google-only users have no password
+        if (!user.passwordHash) {
+            return res.status(400).json({ ok: false, error: 'This account has no password set (Google sign-in)' });
+        }
+
+        // Verify current password
+        const isMatch = await user.comparePassword(currentPassword);
+        if (!isMatch) {
+            return res.status(401).json({ ok: false, error: 'Current password is incorrect' });
+        }
+
+        // Hash and save new password
+        const salt = await bcrypt.genSalt(12);
+        user.passwordHash = await bcrypt.hash(newPassword, salt);
+        await user.save();
+
+        res.json({ ok: true, message: 'Password updated successfully' });
+    } catch (err) {
+        console.error('[auth /change-password] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to update password' });
     }
 });
 
