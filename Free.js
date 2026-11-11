@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (fires all stage events + saves Lead)
+// Free.js — Orchestrator (fires all stage events + saves Lead + history)
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -7,7 +7,8 @@ const seekerRequest = require('./Seeker');
 const finderRequest = require('./Finder');
 const contactPagesRequest = require('./ContactPages');
 const searchingRequest = require('./Searching');
-const Lead = require('./Lead');   // ✅ for persistence
+const Lead = require('./Lead');                     // ✅ for lead persistence
+const SearchHistory = require('./SearchHistory');   // ✅ for history tracking
 
 const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -225,6 +226,41 @@ async function saveLeadBeforeEmit(userId, query, companies, log) {
 }
 
 // ────────────────────────────────────────────────────────────────
+// HISTORY — record this search in the user's history (upsert by query)
+// Called at the START of the pipeline so even failures are logged.
+// ────────────────────────────────────────────────────────────────
+
+async function saveHistoryBeforePipeline(userId, query, log) {
+    if (!userId) {
+        log?.progress?.('history save SKIPPED — no userId');
+        return null;
+    }
+    const cleanQuery = (query || '').trim();
+    if (!cleanQuery) {
+        log?.progress?.('history save SKIPPED — empty query');
+        return null;
+    }
+    if (cleanQuery.length > 500) {
+        log?.progress?.('history save SKIPPED — query too long');
+        return null;
+    }
+
+    try {
+        const doc = await SearchHistory.findOneAndUpdate(
+            { userId, query: cleanQuery },
+            { $set: { createdAt: new Date() } },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+        log?.done?.('history save', { id: String(doc._id) });
+        return doc;
+    } catch (err) {
+        // Non-fatal — search should continue even if history logging fails
+        log?.fail?.('history save', err);
+        return null;
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
 // ORCHESTRATOR
 // ────────────────────────────────────────────────────────────────
 
@@ -246,6 +282,11 @@ async function generateFreeResponse(
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
     try {
+        // ✅ Log the search into the user's history FIRST (before s1).
+        // This ensures every search the user typed appears in history,
+        // even if the pipeline later fails.
+        await saveHistoryBeforePipeline(userId, leadQuery, log);
+
         // ── s1 — Understanding ──
         log.start('s1 understanding');
         emit(STAGE_IDS.UNDERSTANDING, { status: 'processing' });
