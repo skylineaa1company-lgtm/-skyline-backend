@@ -9,6 +9,7 @@ const locationRoutes = require('./locationRoutes');
 const industryRoutes = require('./industryRoutes');
 const searchRoutes = require('./searchRoutes');
 const leadRoutes = require('./leadRoutes');
+const historyRoutes = require('./historyRoutes'); // ✅ NEW
 
 const app = express();
 
@@ -38,7 +39,7 @@ app.use((req, res, next) => {
 
 // ✅ TEMP DEBUG: log cookie presence on every request that hits a search/lead route.
 // Remove once saving works.
-app.use(['/api/search', '/api/leads'], (req, res, next) => {
+app.use(['/api/search', '/api/leads', '/api/history'], (req, res, next) => {
   console.log(`[debug] ${req.method} ${req.originalUrl}`,
     '| cookie:', req.cookies.auth_token ? 'YES' : 'NO',
     '| auth-header:', req.headers.authorization ? 'YES' : 'NO',
@@ -57,6 +58,7 @@ app.use('/api/locations', locationRoutes);
 app.use('/api/industries', industryRoutes);
 app.use('/api/search', searchRoutes);
 app.use('/api/leads', leadRoutes);
+app.use('/api/history', historyRoutes); // ✅ NEW
 
 // Basic health check
 app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
