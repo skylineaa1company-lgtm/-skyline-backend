@@ -1,7 +1,7 @@
 // ============================================================
 // paddleWebhook.js
-// Skyline AA-1 — Paddle Webhook Handler
-// Verifies signature and updates user subscription tier
+// Handles Paddle webhooks — verifies signature, updates user
+// Adapted for skyline-backend (no nylasIntegration, no preset tier)
 // ============================================================
 
 const { Paddle, Environment, EventName } = require('@paddle/paddle-node-sdk');
@@ -16,11 +16,11 @@ const paddle = new Paddle(process.env.PADDLE_API_KEY, {
 
 /**
  * Paddle Webhook Handler
- * 
- * IMPORTANT: This route MUST use express.raw({ type: 'application/json' })
- * NOT express.json(). The signature verification needs the raw body.
+ *
+ * IMPORTANT: This route MUST use express.raw({ type: 'application/json' }),
+ * NOT express.json(), because signature verification needs the raw body.
  */
-const handlePaddleWebhook = async (req, res) => {
+async function handlePaddleWebhook(req, res) {
     const signature = req.headers['paddle-signature'];
     const secretKey = process.env.PADDLE_WEBHOOK_SECRET;
 
@@ -29,7 +29,6 @@ const handlePaddleWebhook = async (req, res) => {
         console.error('❌ [PADDLE] Missing paddle-signature header');
         return res.status(400).send('Missing signature');
     }
-
     if (!secretKey) {
         console.error('❌ [PADDLE] PADDLE_WEBHOOK_SECRET not configured');
         return res.status(500).send('Webhook secret not configured');
@@ -38,9 +37,8 @@ const handlePaddleWebhook = async (req, res) => {
     // ─── Verify signature and parse event ───
     let event;
     try {
-        // req.body is a Buffer (from express.raw) — must convert to string
-        const rawRequestBody = req.body.toString('utf8');
-        event = await paddle.webhooks.unmarshal(rawRequestBody, secretKey, signature);
+        const rawBody = req.body.toString('utf8');
+        event = await paddle.webhooks.unmarshal(rawBody, secretKey, signature);
         console.log(`✅ [PADDLE] Signature verified: ${event.eventType} (${event.eventId})`);
     } catch (err) {
         console.error('❌ [PADDLE] Signature verification failed:', err.message);
@@ -52,7 +50,7 @@ const handlePaddleWebhook = async (req, res) => {
         switch (event.eventType) {
 
             // ═══════════════════════════════════════════
-            // SUBSCRIPTION CREATED — user first subscribes
+            // SUBSCRIPTION CREATED — first successful payment
             // ═══════════════════════════════════════════
             case EventName.SubscriptionCreated: {
                 const data = event.data;
@@ -70,39 +68,44 @@ const handlePaddleWebhook = async (req, res) => {
                     break;
                 }
 
-                // Determine tier from customData or Paddle price ID
+                // Tier comes from customData (we pass it during checkout)
                 const newTier = customData.tier || 'go';
 
-                // Save Paddle IDs
-                user.paddleCustomerId = data.customerId;
-                user.paddleSubscriptionId = data.id;
+                // End date from billing period
+                const endDate = data.currentBillingPeriod?.endsAt
+                    ? new Date(data.currentBillingPeriod.endsAt)
+                    : null;
+
+                // Amount from first item's unit price
+                let amount = 0;
+                try {
+                    const unit = data.items?.[0]?.price?.unitPrice?.amount;
+                    if (unit) amount = parseFloat(unit) / 100;
+                } catch (_) { /* ignore */ }
+
+                // Update user
                 user.subscriptionTier = newTier;
+                user.subscriptionEndDate = endDate;
+                user.paddleCustomerId = data.customerId || null;
+                user.paddleSubscriptionId = data.id || null;
 
-                // Set end date from billing period
-                if (data.currentBillingPeriod && data.currentBillingPeriod.endsAt) {
-                    user.subscriptionEndDate = new Date(data.currentBillingPeriod.endsAt);
-                }
-
-                // Add to payment history (optional but useful)
-                if (!user.paymentHistory) user.paymentHistory = [];
+                if (!Array.isArray(user.paymentHistory)) user.paymentHistory = [];
                 user.paymentHistory.push({
                     txRef: data.id,
-                    amount: data.items?.[0]?.price?.unitPrice?.amount
-                        ? parseFloat(data.items[0].price.unitPrice.amount) / 100
-                        : 0,
+                    amount: amount,
                     currency: data.currencyCode || 'USD',
                     status: 'successful',
                     paidAt: new Date(),
-                    subscriptionEndDate: user.subscriptionEndDate
+                    subscriptionEndDate: endDate
                 });
 
                 await user.save();
-                console.log(`✅ [PADDLE] User ${user.email} → upgraded to ${newTier} (subId: ${data.id})`);
+                console.log(`✅ [PADDLE] User ${user.email} → ${newTier} (subId: ${data.id})`);
                 break;
             }
 
             // ═══════════════════════════════════════════
-            // SUBSCRIPTION UPDATED — renewal, upgrade, downgrade, cancel
+            // SUBSCRIPTION UPDATED — renewal, upgrade, downgrade, pause
             // ═══════════════════════════════════════════
             case EventName.SubscriptionUpdated: {
                 const data = event.data;
@@ -120,28 +123,26 @@ const handlePaddleWebhook = async (req, res) => {
                     break;
                 }
 
-                // ─── Handle different statuses ───
                 const status = data.status;
-                const isActive = ['active', 'trialing'].includes(status);
+                const isActive = status === 'active' || status === 'trialing';
 
                 if (isActive) {
-                    // Renewal or upgrade
+                    // Renewal / upgrade
                     const newTier = customData.tier || user.subscriptionTier || 'go';
                     user.subscriptionTier = newTier;
-                    user.paddleSubscriptionId = data.id;
-                    user.paddleCustomerId = data.customerId;
+                    user.paddleSubscriptionId = data.id || user.paddleSubscriptionId;
+                    user.paddleCustomerId = data.customerId || user.paddleCustomerId;
 
-                    if (data.currentBillingPeriod && data.currentBillingPeriod.endsAt) {
+                    if (data.currentBillingPeriod?.endsAt) {
                         user.subscriptionEndDate = new Date(data.currentBillingPeriod.endsAt);
                     }
 
                     console.log(`✅ [PADDLE] User ${user.email} renewed → ${newTier}`);
                 } else {
-                    // Canceled, past_due, paused → downgrade
+                    // Past due / paused / canceled → downgrade
                     user.subscriptionTier = 'free';
                     user.subscriptionEndDate = null;
-
-                    console.log(`⚠️ [PADDLE] User ${user.email} downgraded to free (status: ${status})`);
+                    console.log(`⚠️ [PADDLE] User ${user.email} downgraded (status: ${status})`);
                 }
 
                 await user.save();
@@ -149,18 +150,18 @@ const handlePaddleWebhook = async (req, res) => {
             }
 
             // ═══════════════════════════════════════════
-            // SUBSCRIPTION CANCELED — explicit cancel event
+            // SUBSCRIPTION CANCELED — explicit cancel
             // ═══════════════════════════════════════════
             case EventName.SubscriptionCanceled: {
                 const data = event.data;
                 const customData = data.customData || {};
                 const userId = customData.userId;
 
-                // Also try to find by subscription ID if userId missing
-                let user;
+                let user = null;
                 if (userId) {
                     user = await User.findById(userId);
                 } else {
+                    // Fallback: find by subscription id
                     user = await User.findOne({ paddleSubscriptionId: data.id });
                 }
 
@@ -179,41 +180,35 @@ const handlePaddleWebhook = async (req, res) => {
             }
 
             // ═══════════════════════════════════════════
-            // PAST DUE — payment failed, keep access but warn
+            // PAST DUE — payment failed, Paddle will retry
             // ═══════════════════════════════════════════
             case EventName.SubscriptionPastDue: {
                 const data = event.data;
                 const customData = data.customData || {};
                 const userId = customData.userId;
 
-                if (!userId) break;
-
-                const user = await User.findById(userId);
-                if (!user) break;
-
-                // Keep current tier for grace period (Paddle retries)
-                console.log(`⚠️ [PADDLE] User ${user.email} is past due — Paddle will retry`);
+                if (userId) {
+                    const user = await User.findById(userId);
+                    if (user) {
+                        console.log(`⚠️ [PADDLE] User ${user.email} is past due — Paddle will retry`);
+                    }
+                }
                 break;
             }
 
-            // ═══════════════════════════════════════════
-            // DEFAULT — log unhandled events
-            // ═══════════════════════════════════════════
             default:
                 console.log(`ℹ️ [PADDLE] Unhandled event type: ${event.eventType}`);
         }
 
-        // ─── Always return 200 to acknowledge receipt ───
+        // Always return 200 to acknowledge receipt (Paddle will retry on non-2xx)
         return res.status(200).send('OK');
 
     } catch (error) {
         console.error('❌ [PADDLE] Error processing webhook:', error.message);
         console.error('❌ [PADDLE] Stack:', error.stack);
-
-        // Still return 200 to prevent Paddle from retrying endlessly
-        // (the error is logged so you can investigate)
+        // Still 200 to avoid endless retries — the error is logged
         return res.status(200).send('OK');
     }
-};
+}
 
 module.exports = { handlePaddleWebhook };
