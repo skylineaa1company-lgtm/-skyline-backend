@@ -17,7 +17,7 @@ const subscriptionRoutes = require('./subscriptionRoutes');
 
 const app = express();
 
-// ✅ CORS: allow Vercel frontend + localhost dev, with credentials
+// ✅ CORS: allow Vercel frontend + localhost dev, with credentials + cookies
 app.use(cors({
   origin: [
     process.env.FRONTEND_URL || 'https://skylineai-app.vercel.app',
@@ -26,7 +26,7 @@ app.use(cors({
   ],
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie'] // ⭐ added Cookie
 }));
 
 // ═══════════════════════════════════════════
@@ -73,7 +73,7 @@ app.use('/api/industries', industryRoutes);
 app.use('/api/search', searchRoutes);
 app.use('/api/leads', leadRoutes);
 app.use('/api/history', historyRoutes);
-app.use('/api/subscription', subscriptionRoutes); // ⭐ NEW
+app.use('/api/subscription', subscriptionRoutes);
 
 // Basic health check
 app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
