@@ -244,6 +244,7 @@ router.get('/me', async (req, res) => {
         res.json({
             ok: true,
             user: {
+                _id: user._id,                            // ⭐ ADDED
                 fullName: user.fullName || null,
                 username: user.username || null,
                 email: user.email || null,
@@ -304,6 +305,7 @@ router.post('/username', async (req, res) => {
         res.json({
             ok: true,
             user: {
+                _id: updated._id,                          // ⭐ ADDED
                 fullName: updated.fullName || null,
                 username: updated.username || null,
                 email: updated.email || null,
@@ -408,6 +410,7 @@ router.post('/location', async (req, res) => {
 
         res.json({
             ok: true,
+            _id: updated._id,                              // ⭐ ADDED
             location: {
                 city:    updated.location?.city    || '',
                 state:   updated.location?.state   || '',
@@ -448,14 +451,11 @@ router.delete('/account', async (req, res) => {
             return res.status(400).json({ ok: false, error: 'Password is required to delete your account' });
         }
 
-        // Fetch user WITH password hash for verification
         const user = await User.findById(userId).select('+passwordHash');
         if (!user) {
             return res.status(404).json({ ok: false, error: 'User not found' });
         }
 
-        // Verify password — Google-only users have no password so they must
-        // re-authenticate via Google before deletion (return specific error).
         if (!user.passwordHash) {
             return res.status(400).json({
                 ok: false,
@@ -468,7 +468,6 @@ router.delete('/account', async (req, res) => {
             return res.status(401).json({ ok: false, error: 'Password is incorrect' });
         }
 
-        // Wipe all user data in parallel
         const [deletedUser, deletedSearches, deletedSaved, deletedLeads] = await Promise.all([
             User.findByIdAndDelete(userId),
             SearchHistory.deleteMany({ userId }),
@@ -478,7 +477,6 @@ router.delete('/account', async (req, res) => {
 
         console.log(`[auth /account] deleted user=${userId} searches=${deletedSearches.deletedCount} saved=${deletedSaved.deletedCount} leads=${deletedLeads.deletedCount}`);
 
-        // Clear the session cookie
         res.clearCookie('auth_token', {
             httpOnly: true,
             secure: true,
