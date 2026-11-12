@@ -43,6 +43,40 @@ const userSchema = new mongoose.Schema({
     state:   { type: String, default: '', trim: true, maxlength: 100 },
     country: { type: String, default: '', trim: true, maxlength: 100 },
   },
+
+  // ═══════════════════════════════════════════
+  // ✅ PADDLE SUBSCRIPTION FIELDS (NEW)
+  // ═══════════════════════════════════════════
+  subscriptionTier: {
+    type: String,
+    enum: ['free', 'go', 'pro'],
+    default: 'free',
+    index: true
+  },
+  subscriptionEndDate: {
+    type: Date,
+    default: null
+  },
+  paddleCustomerId: {
+    type: String,
+    default: null,
+    index: true
+  },
+  paddleSubscriptionId: {
+    type: String,
+    default: null,
+    index: true
+  },
+  paymentHistory: [{
+    txRef: { type: String, required: true },
+    amount: { type: Number, required: true },
+    currency: { type: String, default: 'USD' },
+    status: { type: String, enum: ['pending', 'successful', 'failed'], default: 'pending' },
+    paidAt: { type: Date, default: Date.now },
+    subscriptionEndDate: { type: Date }
+  }],
+  // ═══════════════════════════════════════════
+
   createdAt: {
     type: Date,
     default: Date.now
