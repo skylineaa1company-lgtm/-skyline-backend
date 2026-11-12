@@ -6,6 +6,7 @@ const bcrypt = require('bcryptjs');
 const User = require('./User');
 const SearchHistory = require('./SearchHistory');
 const SavedCompany = require('./SavedCompany');
+const Lead = require('./Lead');
 
 const router = express.Router();
 
@@ -17,7 +18,6 @@ const COOKIE_OPTS = {
 };
 
 // Helper: extract user id from JWT in cookie or header.
-// Returns the userId string or null. Does NOT touch the database.
 function extractUserId(req) {
   const token =
     req.cookies?.auth_token ||
@@ -417,6 +417,87 @@ router.post('/location', async (req, res) => {
     } catch (err) {
         console.error('[auth /location] error:', err?.message || err);
         res.status(500).json({ ok: false, error: 'Failed to update location' });
+    }
+});
+
+// POST /api/auth/logout — clear the auth cookie on this device
+router.post('/logout', (req, res) => {
+    try {
+        res.clearCookie('auth_token', {
+            httpOnly: true,
+            secure: true,
+            sameSite: 'none',
+        });
+        res.json({ ok: true, message: 'Logged out' });
+    } catch (err) {
+        console.error('[auth /logout] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to log out' });
+    }
+});
+
+// DELETE /api/auth/account — verify password, then delete the user + all their data
+router.delete('/account', async (req, res) => {
+    try {
+        const userId = extractUserId(req);
+        if (!userId) {
+            return res.status(401).json({ ok: false, error: 'Not authenticated' });
+        }
+
+        const { password } = req.body || {};
+        if (!password || typeof password !== 'string') {
+            return res.status(400).json({ ok: false, error: 'Password is required to delete your account' });
+        }
+
+        // Fetch user WITH password hash for verification
+        const user = await User.findById(userId).select('+passwordHash');
+        if (!user) {
+            return res.status(404).json({ ok: false, error: 'User not found' });
+        }
+
+        // Verify password — Google-only users have no password so they must
+        // re-authenticate via Google before deletion (return specific error).
+        if (!user.passwordHash) {
+            return res.status(400).json({
+                ok: false,
+                error: 'This account uses Google sign-in. Please contact support to delete your account.'
+            });
+        }
+
+        const isMatch = await user.comparePassword(password);
+        if (!isMatch) {
+            return res.status(401).json({ ok: false, error: 'Password is incorrect' });
+        }
+
+        // Wipe all user data in parallel
+        const [deletedUser, deletedSearches, deletedSaved, deletedLeads] = await Promise.all([
+            User.findByIdAndDelete(userId),
+            SearchHistory.deleteMany({ userId }),
+            SavedCompany.deleteMany({ userId }),
+            Lead.deleteMany({ userId }),
+        ]);
+
+        console.log(`[auth /account] deleted user=${userId} searches=${deletedSearches.deletedCount} saved=${deletedSaved.deletedCount} leads=${deletedLeads.deletedCount}`);
+
+        // Clear the session cookie
+        res.clearCookie('auth_token', {
+            httpOnly: true,
+            secure: true,
+            sameSite: 'none',
+        });
+
+        res.json({
+            ok: true,
+            message: 'Account and all associated data deleted',
+            deleted: {
+                user: Boolean(deletedUser),
+                searches: deletedSearches.deletedCount,
+                savedCompanies: deletedSaved.deletedCount,
+                leads: deletedLeads.deletedCount,
+            },
+        });
+    } catch (err) {
+        console.error('[auth /account] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to delete account' });
     }
 });
 
