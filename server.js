@@ -9,7 +9,11 @@ const locationRoutes = require('./locationRoutes');
 const industryRoutes = require('./industryRoutes');
 const searchRoutes = require('./searchRoutes');
 const leadRoutes = require('./leadRoutes');
-const historyRoutes = require('./historyRoutes'); // ✅ NEW
+const historyRoutes = require('./historyRoutes');
+
+// ⭐ Paddle imports
+const { handlePaddleWebhook } = require('./paddleWebhook');
+const subscriptionRoutes = require('./subscriptionRoutes');
 
 const app = express();
 
@@ -18,13 +22,24 @@ app.use(cors({
   origin: [
     process.env.FRONTEND_URL || 'https://skylineai-app.vercel.app',
     'http://localhost:3000',
-    'http://localhost:5500',   // common VS Code Live Server port
+    'http://localhost:5500',
   ],
   credentials: true,
-  methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
+// ═══════════════════════════════════════════
+// ⚠️ CRITICAL ORDER: Paddle webhook MUST be registered BEFORE express.json()
+// Because signature verification needs the RAW body, not parsed JSON.
+// ═══════════════════════════════════════════
+app.post(
+  '/api/webhooks/paddle',
+  express.raw({ type: 'application/json' }),
+  handlePaddleWebhook
+);
+
+// ─── JSON parser (after webhook) ───
 app.use(express.json());
 app.use(cookieParser());
 app.use(passport.initialize());
@@ -37,8 +52,7 @@ app.use((req, res, next) => {
   next();
 });
 
-// ✅ TEMP DEBUG: log cookie presence on every request that hits a search/lead route.
-// Remove once saving works.
+// ✅ TEMP DEBUG
 app.use(['/api/search', '/api/leads', '/api/history'], (req, res, next) => {
   console.log(`[debug] ${req.method} ${req.originalUrl}`,
     '| cookie:', req.cookies.auth_token ? 'YES' : 'NO',
@@ -58,7 +72,8 @@ app.use('/api/locations', locationRoutes);
 app.use('/api/industries', industryRoutes);
 app.use('/api/search', searchRoutes);
 app.use('/api/leads', leadRoutes);
-app.use('/api/history', historyRoutes); // ✅ NEW
+app.use('/api/history', historyRoutes);
+app.use('/api/subscription', subscriptionRoutes); // ⭐ NEW
 
 // Basic health check
 app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
