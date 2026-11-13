@@ -16,8 +16,7 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// 5 queries per request. More queries = more raw pages =
-// more candidates for CandidateBuilder to extract from.
+// 5 queries per request.
 const QUERY_COUNT = 5;
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
@@ -26,7 +25,7 @@ const TAVILY_PARAMS = {
     max_results: 20,
     topic: 'general',
     include_answer: false,
-    include_raw_content: false,
+    include_raw_content: true,       // ← CHANGED: was false
     include_favicon: false,
 };
 
