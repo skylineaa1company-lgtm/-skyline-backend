@@ -35,7 +35,9 @@ function extractUserId(req) {
   }
 }
 
-// Configure Google OAuth Strategy
+// ═══════════════════════════════════════════════════════════════
+// ⭐ GOOGLE OAUTH STRATEGY — Now creates new accounts
+// ═══════════════════════════════════════════════════════════════
 passport.use(new GoogleStrategy({
     clientID: process.env.GOOGLE_CLIENT_ID,
     clientSecret: process.env.GOOGLE_CLIENT_SECRET,
@@ -44,12 +46,60 @@ passport.use(new GoogleStrategy({
   },
   async (accessToken, refreshToken, profile, done) => {
     try {
+      // ─── Find existing user by googleId ───
       let user = await User.findOne({ googleId: profile.id });
-      if (!user) {
-        return done(null, false, { message: 'no_account' });
+
+      if (user) {
+        console.log(`[Google OAuth] Existing user found: ${user.email}`);
+        return done(null, user);
       }
-      return done(null, user);
+
+      // ─── No user found by googleId → check email conflict ───
+      const email = profile.emails?.[0]?.value?.toLowerCase();
+      if (!email) {
+        console.error('[Google OAuth] No email from Google profile');
+        return done(null, false, { message: 'no_email' });
+      }
+
+      const existingByEmail = await User.findOne({ email });
+
+      if (existingByEmail) {
+        // ─── Email exists but not linked to Google → link it ───
+        console.log(`[Google OAuth] Linking Google to existing account: ${email}`);
+        existingByEmail.googleId = profile.id;
+        // Keep existing passwordHash if present
+        await existingByEmail.save();
+        return done(null, existingByEmail);
+      }
+
+      // ═══════════════════════════════════════════════════════════
+      // ⭐ NEW USER — Create account with Google credentials
+      // ═══════════════════════════════════════════════════════════
+      console.log(`[Google OAuth] Creating new account for: ${email}`);
+
+      // Generate a unique username from email
+      const baseUsername = email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_').substring(0, 25);
+      let username = baseUsername;
+      let suffix = 1;
+      while (await User.findOne({ username })) {
+        username = `${baseUsername}${suffix}`;
+        suffix++;
+      }
+
+      const newUser = await User.create({
+        fullName: profile.displayName || baseUsername,
+        username,
+        email,
+        googleId: profile.id,
+        passwordHash: null,   // ⭐ No password for Google users
+        location: { city: '', state: '', country: '' }
+      });
+
+      console.log(`[Google OAuth] ✅ New account created: ${newUser._id} | ${email}`);
+      return done(null, newUser);
+
     } catch (err) {
+      console.error('[Google OAuth] Strategy error:', err);
       return done(err, null);
     }
   }
@@ -180,8 +230,16 @@ router.post('/login', async (req, res) => {
       ]
     }).select('+passwordHash');
 
-    if (!user || !user.passwordHash) {
+    if (!user) {
       return res.status(401).json({ message: 'Invalid credentials' });
+    }
+
+    // ⭐ Specific error for Google-only accounts
+    if (!user.passwordHash) {
+      return res.status(401).json({
+        message: 'This account was created with Google. Please click "Continue with Google" below to sign in.',
+        errorCode: 'GOOGLE_ACCOUNT'
+      });
     }
 
     const isMatch = await user.comparePassword(password);
@@ -244,7 +302,7 @@ router.get('/me', async (req, res) => {
         res.json({
             ok: true,
             user: {
-                _id: user._id,                            // ⭐ ADDED
+                _id: user._id,
                 fullName: user.fullName || null,
                 username: user.username || null,
                 email: user.email || null,
@@ -305,7 +363,7 @@ router.post('/username', async (req, res) => {
         res.json({
             ok: true,
             user: {
-                _id: updated._id,                          // ⭐ ADDED
+                _id: updated._id,
                 fullName: updated.fullName || null,
                 username: updated.username || null,
                 email: updated.email || null,
@@ -410,7 +468,7 @@ router.post('/location', async (req, res) => {
 
         res.json({
             ok: true,
-            _id: updated._id,                              // ⭐ ADDED
+            _id: updated._id,
             location: {
                 city:    updated.location?.city    || '',
                 state:   updated.location?.state   || '',
