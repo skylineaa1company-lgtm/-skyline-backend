@@ -25,8 +25,31 @@ const MAX_URLS_PER_BATCH = 20;
 const MAX_CONCURRENT_BATCHES = 4;
 
 // Maximum characters of extracted content kept per company.
-// Guards against a single giant page dominating the AI prompt.
 const MAX_CONTENT_PER_COMPANY = 120000;
+
+// ────────────────────────────────────────────────────────────────
+// URL PRIORITIZATION
+// ────────────────────────────────────────────────────────────────
+
+// Ranks a URL by how likely it is to contain contact data.
+// Lower number = higher priority. Contact pages come first.
+function urlPriority(url) {
+    if (typeof url !== 'string') return 100;
+    const lower = url.toLowerCase();
+
+    if (lower.includes('/contact'))   return 1;
+    if (lower.includes('/about'))     return 2;
+
+    // Empty path (homepage) — footer often has contact
+    try {
+        const parsed = new URL(lower);
+        if (parsed.pathname === '/' || parsed.pathname === '') return 3;
+    } catch (_) {
+        return 50;
+    }
+
+    return 10;
+}
 
 // ────────────────────────────────────────────────────────────────
 // TAVILY EXTRACT — SINGLE BATCH
@@ -106,11 +129,9 @@ async function batchExtractRequest(contactFinderOutput) {
         return { companies: [] };
     }
 
-    // ── Step 1: Build URL → company mapping ──
-    // Multiple companies can contribute URLs; each URL belongs to
-    // exactly one company (the one that produced it in ContactFinder).
+    // ── Step 1: Build URL → company mapping with priority ordering ──
     const urlToCompany = new Map();
-    const allUrls = [];
+    const urlPriorityMap = new Map();
 
     for (const company of companies) {
         if (!Array.isArray(company.contactUrls)) continue;
@@ -122,17 +143,25 @@ async function batchExtractRequest(contactFinderOutput) {
 
             if (!urlToCompany.has(clean)) {
                 urlToCompany.set(clean, company);
-                allUrls.push(clean);
+                urlPriorityMap.set(clean, urlPriority(clean));
             }
         }
     }
+
+    // ── Step 2: Sort URLs globally by priority ──
+    // Contact URLs first, then /about, then homepages, then everything else.
+    // This ensures the highest-value URLs land in the earliest batches,
+    // so even if Tavily hits a limit mid-run, we already have what matters.
+    const allUrls = Array.from(urlToCompany.keys()).sort((a, b) => {
+        return (urlPriorityMap.get(a) || 50) - (urlPriorityMap.get(b) || 50);
+    });
 
     if (allUrls.length === 0) {
         console.warn('[BatchExtract] No URLs to extract.');
         return { companies: [] };
     }
 
-    // ── Step 2: Chunk URLs into batches of 20 ──
+    // ── Step 3: Chunk into batches of 20 ──
     const batches = [];
     for (let i = 0; i < allUrls.length; i += MAX_URLS_PER_BATCH) {
         batches.push(allUrls.slice(i, i + MAX_URLS_PER_BATCH));
@@ -142,7 +171,7 @@ async function batchExtractRequest(contactFinderOutput) {
         `[BatchExtract] ${allUrls.length} URLs across ${companies.length} companies → ${batches.length} batch(es)`
     );
 
-    // ── Step 3: Run batches in parallel groups ──
+    // ── Step 4: Run batches in parallel groups ──
     const extractedByCompany = new Map();
     let successfulBatches = 0;
     let failedBatches = 0;
@@ -203,7 +232,6 @@ async function batchExtractRequest(contactFinderOutput) {
 
                 const entry = extractedByCompany.get(company.name);
 
-                // Guard against runaway content size per company.
                 const remainingSpace =
                     MAX_CONTENT_PER_COMPANY - entry.content.length;
 
@@ -220,7 +248,7 @@ async function batchExtractRequest(contactFinderOutput) {
         }
     }
 
-    // ── Step 4: Convert map to array ──
+    // ── Step 5: Convert map to array ──
     const extracted = Array.from(extractedByCompany.values());
 
     const elapsed = Date.now() - startedAt;
@@ -232,7 +260,6 @@ async function batchExtractRequest(contactFinderOutput) {
         `(${successfulBatches} batch(es) ok, ${failedBatches} failed)`
     );
 
-    // ── Step 5: If nothing extracted, return fallback ──
     if (extracted.length === 0) {
         console.warn('[BatchExtract] No content extracted from any company.');
 
