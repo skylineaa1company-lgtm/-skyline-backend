@@ -16,22 +16,20 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// Number of companies parsed per AI call.
+// Number of companies parsed per AI call. Small enough that the AI
+// reads the full prompt carefully.
 const COMPANIES_PER_AI_CALL = 5;
 
 // Maximum parallel AI calls.
 const MAX_CONCURRENT_AI_CALLS = 4;
 
-// Maximum content size sent per company.
+// Maximum content size sent per company — keeps the prompt manageable.
 const MAX_CONTENT_PER_COMPANY = 40000;
 
-// Valid lead rule — relaxed:
-//   Domain is still required.
-//   Contact is satisfied by (email OR phone OR a non-trivial description).
-//   A company with a domain + a real description is a useful lead,
-//   even when direct contact info is missing.
+// Valid lead rule: a company is only "complete" if it has a domain
+// AND at least one of email or phone.
 const REQUIRE_DOMAIN = true;
-const MIN_COMPANY_INFORMATION_LENGTH = 10;
+const REQUIRE_CONTACT = true;
 
 const FALLBACK_MESSAGE =
     'Our server is currently experiencing high traffic. Please try again shortly.';
@@ -66,6 +64,7 @@ function scanContactCandidates(content) {
     const emailSet = new Set();
     const phoneSet = new Set();
 
+    // Emails
     EMAIL_REGEX.lastIndex = 0;
     const emailMatches = content.match(EMAIL_REGEX) || [];
 
@@ -79,6 +78,7 @@ function scanContactCandidates(content) {
         if (emailSet.size >= 15) break;
     }
 
+    // Phones
     for (const regex of PHONE_REGEXES) {
         regex.lastIndex = 0;
         const matches = content.match(regex) || [];
@@ -144,9 +144,7 @@ Rules:
 - industry and location: short, clear labels. Do not invent a city
   if none is stated. Prefer "Not confirmed." if unclear.
 - companyInformation: use content only. If insufficient, set
-  informationStatus to "estimated". Try to produce at least one
-  meaningful sentence — a company with a description is a useful lead
-  even without direct contact info.
+  informationStatus to "estimated".
 - whyMatched: 1 sentence describing the match.
 - sourceUrls: the URLs provided in the content block.
 
@@ -266,6 +264,7 @@ async function parseBatch(batch, userMessage) {
         );
 
         try {
+            // Prepare the payload for the AI.
             const payload = batch.map(({ company, content }) => {
                 const candidates = scanContactCandidates(content);
 
@@ -314,10 +313,13 @@ async function parseBatch(batch, userMessage) {
                 continue;
             }
 
+            // Align returned companies with originals by index.
+            // If AI returned fewer, fill missing slots with unverified.
             const normalized = batch.map((entry, i) => {
                 const raw = rawCompanies[i];
 
                 if (!raw || typeof raw !== 'object') {
+                    // AI skipped this company — return a placeholder.
                     return normalizeCompany({}, entry.company);
                 }
 
@@ -339,32 +341,8 @@ async function parseBatch(batch, userMessage) {
 
     console.warn('[FieldParser] All AI attempts failed for this batch');
 
+    // Return unverified placeholders so downstream still gets data.
     return batch.map(({ company }) => normalizeCompany({}, company));
-}
-
-// ────────────────────────────────────────────────────────────────
-// VALID LEAD CHECK
-// ────────────────────────────────────────────────────────────────
-
-// A company is valid if it has a domain AND at least one of:
-//   - a verified email
-//   - a phone number
-//   - a real description (non-trivial length)
-function isValidLead(c) {
-    const hasDomain = !REQUIRE_DOMAIN || !!c.officialWebsite;
-    if (!hasDomain) return false;
-
-    const hasEmail = !!c.email;
-    const hasPhone = !!c.phoneNumber;
-
-    const infoLength =
-        typeof c.companyInformation === 'string'
-            ? c.companyInformation.trim().length
-            : 0;
-    const hasMeaningfulDescription =
-        infoLength >= MIN_COMPANY_INFORMATION_LENGTH;
-
-    return hasEmail || hasPhone || hasMeaningfulDescription;
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -375,6 +353,7 @@ async function fieldParserRequest(extractOutput, message) {
     const startedAt = Date.now();
     console.log('[FieldParser] Started');
 
+    // ── Guard: extract output must exist ──
     if (
         !extractOutput ||
         typeof extractOutput !== 'object' ||
@@ -403,7 +382,7 @@ async function fieldParserRequest(extractOutput, message) {
         `[FieldParser] Parsing ${companies.length} companies in batches of ${COMPANIES_PER_AI_CALL}`
     );
 
-    // ── Chunk into batches ──
+    // ── Step 1: Chunk companies into batches ──
     const batches = [];
     for (let i = 0; i < companies.length; i += COMPANIES_PER_AI_CALL) {
         batches.push(
@@ -416,7 +395,7 @@ async function fieldParserRequest(extractOutput, message) {
         );
     }
 
-    // ── Run batches in parallel groups ──
+    // ── Step 2: Run batches in parallel groups ──
     const allParsed = [];
 
     for (let i = 0; i < batches.length; i += MAX_CONCURRENT_AI_CALLS) {
@@ -431,8 +410,14 @@ async function fieldParserRequest(extractOutput, message) {
         }
     }
 
-    // ── Filter to valid leads using relaxed rule ──
-    const validCompanies = allParsed.filter(isValidLead);
+    // ── Step 3: Filter to valid leads ──
+    const validCompanies = allParsed.filter((c) => {
+        const hasDomain = !REQUIRE_DOMAIN || !!c.officialWebsite;
+        const hasContact =
+            !REQUIRE_CONTACT || !!(c.email || c.phoneNumber);
+
+        return hasDomain && hasContact;
+    });
 
     const elapsed = Date.now() - startedAt;
 
@@ -441,6 +426,8 @@ async function fieldParserRequest(extractOutput, message) {
         `${allParsed.length} companies parsed, ${validCompanies.length} valid leads`
     );
 
+    // ── Step 4: If no valid leads, still return parsed companies ──
+    // (The next stage can decide whether to accept incomplete records.)
     return {
         companies: validCompanies.length > 0 ? validCompanies : allParsed,
     };
