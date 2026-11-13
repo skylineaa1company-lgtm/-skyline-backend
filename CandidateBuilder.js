@@ -16,17 +16,9 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// Target number of candidates.
+// Target number of candidates. Higher than the final 20 so that
+// downstream stages can drop companies that fail enrichment.
 const TARGET_CANDIDATES = 30;
-
-// ── Prompt size control ──
-// Only top N results per search sent to the AI.
-const MAX_RESULTS_PER_SEARCH = 10;
-
-// Content size per result sent to the AI.
-// Uses raw_content when available (real page text), falls back to
-// snippet content when raw_content is missing.
-const MAX_CONTENT_CHARS = 500;
 
 const FALLBACK_MESSAGE =
     'Our server is currently experiencing high traffic. Please try again shortly.';
@@ -35,6 +27,9 @@ const FALLBACK_MESSAGE =
 // BLOCKED DOMAINS
 // ────────────────────────────────────────────────────────────────
 
+// Domains that never belong to a company itself. If a candidate's
+// likelyDomain points here, we null it out — the company's real site
+// must be found later by the Resolver.
 const BLOCKED_DOMAINS = [
     'linkedin.com',
     'lnkd.in',
@@ -180,33 +175,19 @@ async function extractCompanies(seekerOutput, message) {
         console.log(`[CandidateBuilder] AI attempt ${attempt}/${MAX_ATTEMPTS}`);
 
         try {
-            // ── Build compact payload ──
-            // Prefer raw_content (real page text) over snippet content.
-            // raw_content is only present because Seeker now sets
-            // include_raw_content: true.
+            // Build a compact payload of raw results for the AI.
+            // We truncate content to keep the prompt manageable.
             const rawResults = {
                 searches: seekerOutput.searches || [],
                 results: (seekerOutput.results || []).map((entry) => ({
                     search: entry.search,
-                    results: (entry.response?.results || [])
-                        .slice(0, MAX_RESULTS_PER_SEARCH)
-                        .map((r) => ({
-                            title: r.title || '',
-                            url: r.url || '',
-                            content: (
-                                r.raw_content ||
-                                r.content ||
-                                ''
-                            ).slice(0, MAX_CONTENT_CHARS),
-                        })),
+                    results: (entry.response?.results || []).map((r) => ({
+                        title: r.title || '',
+                        url: r.url || '',
+                        content: (r.content || '').slice(0, 400),
+                    })),
                 })),
             };
-
-            const promptJson = JSON.stringify(rawResults, null, 2);
-
-            console.log(
-                `[CandidateBuilder] Prompt size: ${promptJson.length} chars`
-            );
 
             const completion = await openai.chat.completions.create({
                 model: MODEL,
@@ -216,7 +197,7 @@ async function extractCompanies(seekerOutput, message) {
                     { role: 'system', content: SYSTEM_INSTRUCTIONS },
                     {
                         role: 'user',
-                        content: `User request:\n${message}\n\nRaw search results:\n${promptJson}`,
+                        content: `User request:\n${message}\n\nRaw search results:\n${JSON.stringify(rawResults, null, 2)}`,
                     },
                 ],
             });
