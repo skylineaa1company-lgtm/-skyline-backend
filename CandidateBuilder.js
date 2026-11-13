@@ -16,9 +16,9 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// Target number of candidates. Higher than the final 20 so that
-// downstream stages can drop companies that fail enrichment.
-const TARGET_CANDIDATES = 30;
+// Target number of candidates — optimised for 10-company output.
+// Higher than 10 so downstream stages have room to drop weak ones.
+const TARGET_CANDIDATES = 20;
 
 const FALLBACK_MESSAGE =
     'Our server is currently experiencing high traffic. Please try again shortly.';
@@ -27,9 +27,6 @@ const FALLBACK_MESSAGE =
 // BLOCKED DOMAINS
 // ────────────────────────────────────────────────────────────────
 
-// Domains that never belong to a company itself. If a candidate's
-// likelyDomain points here, we null it out — the company's real site
-// must be found later by the Resolver.
 const BLOCKED_DOMAINS = [
     'linkedin.com',
     'lnkd.in',
@@ -91,8 +88,8 @@ function normalizeDomain(rawUrl) {
 // ────────────────────────────────────────────────────────────────
 
 const SYSTEM_INSTRUCTIONS = `
-You are given the raw search results from multiple search queries,
-plus the original user request.
+You are given the raw search results from ONE search query, plus
+the original user request.
 
 Your task is to extract a clean list of real companies that could match
 the user's request. These are "candidates" — not verified leads.
@@ -140,10 +137,9 @@ For each real company you extract, return:
 Rules:
 
 - Do NOT invent companies. Only use names that appear in the results.
-- Do NOT extract the same company twice. If the same company appears
-  in multiple results, keep only the entry with the highest score.
+- Do NOT extract the same company twice.
 - Be strict about what counts as a company. It is better to return
-  15 real companies than 30 mixed entities.
+  10 real companies than 20 mixed entities.
 - Return up to ${TARGET_CANDIDATES} companies, sorted by score
   descending.
 
@@ -167,25 +163,28 @@ Do not remove any fields.
 `;
 
 // ────────────────────────────────────────────────────────────────
-// AI COMPANY EXTRACTION — WITH RETRIES
+// AI EXTRACTION — SINGLE SEARCH BATCH
 // ────────────────────────────────────────────────────────────────
 
-async function extractCompanies(seekerOutput, message) {
+// Extracts companies from one search's raw results.
+// Returns a normalized array, or [] on failure.
+
+async function extractFromOneSearch(searchEntry, message, searchIndex) {
+    const label = `search-${searchIndex + 1}`;
+
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        console.log(`[CandidateBuilder] AI attempt ${attempt}/${MAX_ATTEMPTS}`);
+        console.log(
+            `[CandidateBuilder] ${label} AI attempt ${attempt}/${MAX_ATTEMPTS}`
+        );
 
         try {
-            // Build a compact payload of raw results for the AI.
-            // We truncate content to keep the prompt manageable.
+            // Compact payload — one search's results only.
             const rawResults = {
-                searches: seekerOutput.searches || [],
-                results: (seekerOutput.results || []).map((entry) => ({
-                    search: entry.search,
-                    results: (entry.response?.results || []).map((r) => ({
-                        title: r.title || '',
-                        url: r.url || '',
-                        content: (r.content || '').slice(0, 400),
-                    })),
+                search: searchEntry.search,
+                results: (searchEntry.response?.results || []).map((r) => ({
+                    title: r.title || '',
+                    url: r.url || '',
+                    content: (r.content || '').slice(0, 400),
                 })),
             };
 
@@ -197,17 +196,17 @@ async function extractCompanies(seekerOutput, message) {
                     { role: 'system', content: SYSTEM_INSTRUCTIONS },
                     {
                         role: 'user',
-                        content: `User request:\n${message}\n\nRaw search results:\n${JSON.stringify(rawResults, null, 2)}`,
+                        content: `User request:\n${message}\n\nRaw search results (from search: "${searchEntry.search}"):\n${JSON.stringify(rawResults, null, 2)}`,
                     },
                 ],
             });
 
             const content = completion.choices?.[0]?.message?.content;
 
-            console.log('[CandidateBuilder] AI raw response:', content);
+            console.log(`[CandidateBuilder] ${label} raw response length:`, content ? content.length : 0);
 
             if (!content) {
-                console.error('[CandidateBuilder] AI returned empty content');
+                console.error(`[CandidateBuilder] ${label} empty content`);
                 continue;
             }
 
@@ -215,13 +214,11 @@ async function extractCompanies(seekerOutput, message) {
             const rawCompanies = parsed?.companies;
 
             if (!Array.isArray(rawCompanies)) {
-                console.warn(
-                    '[CandidateBuilder] AI did not return a companies array'
-                );
+                console.warn(`[CandidateBuilder] ${label} no companies array`);
                 continue;
             }
 
-            // ── Normalize + validate each candidate ──
+            // Normalize each company from this search.
             const normalized = rawCompanies
                 .filter(
                     (c) =>
@@ -259,51 +256,45 @@ async function extractCompanies(seekerOutput, message) {
                                 ? c.score
                                 : 5,
                     };
-                })
-                // ── Dedupe by lowercase name ──
-                .reduce((acc, cur) => {
-                    const key = cur.name.toLowerCase();
-                    const existing = acc.get(key);
-
-                    if (!existing || cur.score > existing.score) {
-                        acc.set(key, cur);
-                    }
-
-                    return acc;
-                }, new Map())
-                .values();
-
-            // ── Sort by score descending, take top TARGET_CANDIDATES ──
-            const candidates = Array.from(normalized)
-                .sort((a, b) => b.score - a.score)
-                .slice(0, TARGET_CANDIDATES);
-
-            if (candidates.length === 0) {
-                console.warn(
-                    '[CandidateBuilder] AI returned 0 valid companies'
-                );
-                continue;
-            }
-
-            const withDomain = candidates.filter((c) => c.likelyDomain).length;
-            const withoutDomain = candidates.length - withDomain;
+                });
 
             console.log(
-                `[CandidateBuilder] Extracted ${candidates.length} candidates ` +
-                `(${withDomain} with domain, ${withoutDomain} without)`
+                `[CandidateBuilder] ${label} extracted ${normalized.length} companies`
             );
 
-            return candidates;
+            return normalized;
         } catch (error) {
             console.error(
-                `[CandidateBuilder] AI attempt ${attempt} failed:`,
+                `[CandidateBuilder] ${label} attempt ${attempt} failed:`,
                 error && error.message ? error.message : error
             );
         }
     }
 
-    console.warn('[CandidateBuilder] All AI attempts failed');
-    return null;
+    console.warn(`[CandidateBuilder] ${label} all attempts failed`);
+    return [];
+}
+
+// ────────────────────────────────────────────────────────────────
+// MERGE + DEDUPE + SORT
+// ────────────────────────────────────────────────────────────────
+
+function mergeAndDedupe(allCompanies) {
+    const byName = new Map();
+
+    for (const c of allCompanies) {
+        const key = c.name.toLowerCase();
+        const existing = byName.get(key);
+
+        // Keep the higher-scored version if a company appears twice.
+        if (!existing || c.score > existing.score) {
+            byName.set(key, c);
+        }
+    }
+
+    return Array.from(byName.values())
+        .sort((a, b) => b.score - a.score)
+        .slice(0, TARGET_CANDIDATES);
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -350,30 +341,51 @@ async function candidateBuilderRequest(seekerOutput, message) {
         return { message: FALLBACK_MESSAGE };
     }
 
-    // ── Step 1: AI extracts + dedupes + scores ──
-    const candidates = await extractCompanies(seekerOutput, message);
+    // ── Step 1: Run AI extraction on ALL search batches IN PARALLEL ──
+    const searchesStart = Date.now();
 
-    if (!candidates) {
+    const batchPromises = results.map((searchEntry, index) =>
+        extractFromOneSearch(searchEntry, message, index)
+    );
+
+    const batchResults = await Promise.all(batchPromises);
+
+    const searchesMs = Date.now() - searchesStart;
+
+    // ── Step 2: Flatten all companies from all batches ──
+    const allCompanies = batchResults.flat();
+
+    console.log(
+        `[CandidateBuilder] All batches done in ${searchesMs}ms — ${allCompanies.length} raw companies total`
+    );
+
+    // ── Step 3: Dedupe + sort + cap ──
+    const candidates = mergeAndDedupe(allCompanies);
+
+    if (candidates.length === 0) {
         const elapsed = Date.now() - startedAt;
         console.warn(
-            `[CandidateBuilder] Extraction failed — returning fallback message (${elapsed}ms)`
+            `[CandidateBuilder] No valid companies after dedupe (${elapsed}ms)`
         );
 
         return { message: FALLBACK_MESSAGE };
     }
 
-    // ── Step 2: Return ──
+    // ── Step 4: Log breakdown ──
+    const withDomain = candidates.filter((c) => c.likelyDomain).length;
+    const withoutDomain = candidates.length - withDomain;
+
     const elapsed = Date.now() - startedAt;
 
-    const output = {
-        companies: candidates,
-    };
-
     console.log(
-        `[CandidateBuilder] Finished — ${candidates.length} candidates in ${elapsed}ms`
+        `[CandidateBuilder] Finished — ${candidates.length} candidates ` +
+        `(${withDomain} with domain, ${withoutDomain} without) in ${elapsed}ms ` +
+        `(parallel batches: ${searchesMs}ms)`
     );
 
-    return output;
+    return {
+        companies: candidates,
+    };
 }
 
 // ────────────────────────────────────────────────────────────────
