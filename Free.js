@@ -6,6 +6,7 @@
 const seekerRequest           = require('./Seeker');
 const candidateBuilderRequest = require('./CandidateBuilder');
 const resolverRequest         = require('./Resolver');
+const contactFinderRequest    = require('./ContactFinder');
 const batchExtractRequest     = require('./BatchExtract');
 const fieldParserRequest      = require('./FieldParser');
 const Lead                    = require('./Lead');
@@ -19,7 +20,7 @@ const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 //
 //  s1 — Understanding       → Seeker
 //  s2 — Applying filters    → CandidateBuilder
-//  s3 — Discovering cos.    → Resolver
+//  s3 — Discovering cos.    → Resolver + ContactFinder
 //  s4 — Checking info       → BatchExtract
 //  s5 — Preparing results   → FieldParser
 
@@ -61,6 +62,11 @@ function makeLogger(context) {
 // CITY EXTRACTION
 // ────────────────────────────────────────────────────────────────
 
+// Best-effort extraction of a city from the natural-language query.
+// Handles patterns like:
+//   "... in London"
+//   "... in London, UK"
+//   "... located in London."
 function extractCity(message) {
     if (typeof message !== 'string') return '';
 
@@ -74,6 +80,8 @@ function extractCity(message) {
 // ────────────────────────────────────────────────────────────────
 // FORMAT REPLY
 // ────────────────────────────────────────────────────────────────
+//
+// Renders 11 fields per company from the FieldParser output.
 
 function formatReply(fieldParserOutput) {
     if (
@@ -192,7 +200,7 @@ function formatReply(fieldParserOutput) {
 }
 
 // ────────────────────────────────────────────────────────────────
-// PERSISTENCE
+// PERSISTENCE — save the Lead doc BEFORE emitting s5 to the frontend
 // ────────────────────────────────────────────────────────────────
 
 async function saveLeadBeforeEmit(userId, query, companies, log) {
@@ -222,6 +230,10 @@ async function saveLeadBeforeEmit(userId, query, companies, log) {
         return null;
     }
 }
+
+// ────────────────────────────────────────────────────────────────
+// HISTORY — record this search in the user's history (upsert by query)
+// ────────────────────────────────────────────────────────────────
 
 async function saveHistoryBeforePipeline(userId, query, log) {
     if (!userId) {
@@ -275,11 +287,11 @@ async function generateFreeResponse(
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
     try {
-        // ── History save — BEFORE s1 ──
+        // ── History save — BEFORE s1 (failures still get logged) ──
         await saveHistoryBeforePipeline(userId, leadQuery, log);
 
         // ══════════════════════════════════════════════════════════════
-        // s1 — Seeker
+        // s1 — Seeker (Understanding + Search Generation + Execution)
         // ══════════════════════════════════════════════════════════════
         log.start('s1 understanding');
         emit(STAGE_IDS.UNDERSTANDING, { status: 'processing' });
@@ -297,7 +309,7 @@ async function generateFreeResponse(
         emit(STAGE_IDS.UNDERSTANDING, { status: 'completed', data: { message } });
 
         // ══════════════════════════════════════════════════════════════
-        // s2 — CandidateBuilder
+        // s2 — CandidateBuilder (extract + dedupe + score companies)
         // ══════════════════════════════════════════════════════════════
         log.start('s2 candidates');
         emit(STAGE_IDS.DISCOVERY, { status: 'processing' });
@@ -320,39 +332,51 @@ async function generateFreeResponse(
         });
 
         // ══════════════════════════════════════════════════════════════
-        // s3 — Resolver (domain resolution only — no ContactFinder)
+        // s3 — Resolver + ContactFinder (domains + contact page URLs)
         // ══════════════════════════════════════════════════════════════
-        log.start('s3 resolver');
+        log.start('s3 resolver+contacts');
         emit(STAGE_IDS.DOMAIN, { status: 'processing' });
 
         let resolverOutput = null;
         try {
             resolverOutput = await resolverRequest(candidateOutput, city);
-            log.done('s3 resolver', {
+            log.done('s3a resolver', {
                 resolved: Array.isArray(resolverOutput?.companies) ? resolverOutput.companies.length : 0,
                 unresolved: Array.isArray(resolverOutput?.unresolved) ? resolverOutput.unresolved.length : 0,
             });
         } catch (err) {
-            log.fail('s3 resolver', err);
+            log.fail('s3a resolver', err);
             resolverOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
+        }
+
+        let contactOutput = null;
+        try {
+            contactOutput = await contactFinderRequest(resolverOutput);
+            log.done('s3b contacts', {
+                withUrls: Array.isArray(contactOutput?.companies) ? contactOutput.companies.length : 0,
+            });
+        } catch (err) {
+            log.fail('s3b contacts', err);
+            contactOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
 
         emit(STAGE_IDS.DOMAIN, {
             status: 'completed',
             data: {
                 resolved: Array.isArray(resolverOutput?.companies) ? resolverOutput.companies.length : 0,
+                withUrls: Array.isArray(contactOutput?.companies) ? contactOutput.companies.length : 0,
             },
         });
 
         // ══════════════════════════════════════════════════════════════
-        // s4 — BatchExtract (homepage-only extraction)
+        // s4 — BatchExtract (batched page-content extraction)
         // ══════════════════════════════════════════════════════════════
         log.start('s4 extract');
         emit(STAGE_IDS.CONTACT_PAGES, { status: 'processing' });
 
         let extractOutput = null;
         try {
-            extractOutput = await batchExtractRequest(resolverOutput);
+            extractOutput = await batchExtractRequest(contactOutput);
             log.done('s4 extract', {
                 extracted: Array.isArray(extractOutput?.companies) ? extractOutput.companies.length : 0,
             });
@@ -368,7 +392,7 @@ async function generateFreeResponse(
         });
 
         // ══════════════════════════════════════════════════════════════
-        // s5 — FieldParser
+        // s5 — FieldParser (batched AI parse of 13 fields per company)
         // ══════════════════════════════════════════════════════════════
         log.start('s5 parser');
         emit(STAGE_IDS.COMPANY_DATA, { status: 'processing' });
@@ -386,7 +410,7 @@ async function generateFreeResponse(
 
         const finalCompanies = Array.isArray(parserOutput?.companies) ? parserOutput.companies : [];
 
-        // ── Save BEFORE emit ──
+        // ── Save BEFORE emit — DB has it before frontend sees it ──
         await saveLeadBeforeEmit(userId, leadQuery, finalCompanies, log);
 
         emit(STAGE_IDS.COMPANY_DATA, {
