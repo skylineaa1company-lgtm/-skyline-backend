@@ -7,9 +7,11 @@
 // CONFIGURATION
 // ────────────────────────────────────────────────────────────────
 
+const TAVILY_MAP_ENDPOINT = 'https://api.tavily.com/map';
+
 // Deterministic contact-related paths that exist on the vast majority
-// of company websites. Map is no longer called — these are the only
-// URLs used. Fast and deterministic.
+// of company websites. These are ALWAYS tried first — Map is only
+// run to discover deeper pages.
 const DETERMINISTIC_PATHS = [
     '',
     '/contact',
@@ -23,9 +25,20 @@ const DETERMINISTIC_PATHS = [
     '/terms',
 ];
 
+const MAP_PARAMS = {
+    max_depth: 2,
+    max_breadth: 5,
+    limit: 25,
+    timeout: 25,
+    allow_external: false,
+};
+
 // Cap on URLs sent forward per company. Tavily Extract accepts up
 // to 20 URLs per batch — this matches that limit.
 const MAX_URLS_PER_COMPANY = 20;
+
+// Maximum number of parallel Map calls at any moment.
+const MAX_CONCURRENT = 5;
 
 // ────────────────────────────────────────────────────────────────
 // DETERMINISTIC URL BUILDER
@@ -39,23 +52,70 @@ function buildDeterministicUrls(domain) {
 }
 
 // ────────────────────────────────────────────────────────────────
+// TAVILY MAP — SINGLE DOMAIN
+// ────────────────────────────────────────────────────────────────
+
+async function runTavilyMap(domain) {
+    const apiKey = process.env.TAVILY_API_KEY;
+
+    if (!apiKey) {
+        console.error('[ContactFinder] TAVILY_API_KEY is not set');
+        return null;
+    }
+
+    try {
+        const response = await fetch(TAVILY_MAP_ENDPOINT, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({
+                url: domain,
+                ...MAP_PARAMS,
+            }),
+        });
+
+        if (!response.ok) {
+            const errorBody = await response.text().catch(() => '');
+            console.error(
+                `[ContactFinder] Map failed with status ${response.status}: ${errorBody}`
+            );
+            return null;
+        }
+
+        return await response.json();
+    } catch (error) {
+        console.error('[ContactFinder] Map network error:', error.message);
+        return null;
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
 // FIND CONTACT URLS FOR A SINGLE COMPANY
 // ────────────────────────────────────────────────────────────────
 
-// No Map call. Deterministic URLs only. Fast, cheap, and covers
-// the vast majority of company websites.
-function findContactUrlsForCompany(company) {
+async function findContactUrlsForCompany(company) {
+    // Guard: no domain → nothing to do.
     if (!company.domain) {
         return { ...company, contactUrls: [] };
     }
 
-    const urls = buildDeterministicUrls(company.domain);
+    // Step 1: deterministic URLs (always included)
+    const deterministic = buildDeterministicUrls(company.domain);
 
-    // Dedupe (defensive — should never have duplicates from a single domain)
+    // Step 2: run Map for deeper discovery
+    const mapResult = await runTavilyMap(company.domain);
+
+    const mapUrls = Array.isArray(mapResult?.results)
+        ? mapResult.results.filter((u) => typeof u === 'string')
+        : [];
+
+    // Step 3: merge — deterministic first, then Map, dedupe, cap at 20
     const seen = new Set();
     const merged = [];
 
-    for (const url of urls) {
+    for (const url of [...deterministic, ...mapUrls]) {
         if (merged.length >= MAX_URLS_PER_COMPANY) break;
 
         const trimmed = typeof url === 'string' ? url.trim() : '';
@@ -71,6 +131,22 @@ function findContactUrlsForCompany(company) {
         ...company,
         contactUrls: merged,
     };
+}
+
+// ────────────────────────────────────────────────────────────────
+// PARALLEL BATCHING
+// ────────────────────────────────────────────────────────────────
+
+async function batchParallel(items, batchSize, fn) {
+    const results = [];
+
+    for (let i = 0; i < items.length; i += batchSize) {
+        const batch = items.slice(i, i + batchSize);
+        const batchResults = await Promise.all(batch.map(fn));
+        results.push(...batchResults);
+    }
+
+    return results;
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -108,11 +184,13 @@ async function contactFinderRequest(resolverOutput) {
     }
 
     console.log(
-        `[ContactFinder] Building deterministic URLs for ${companies.length} companies (no Map calls)`
+        `[ContactFinder] Processing ${companies.length} companies`
     );
 
-    // ── Build URLs synchronously — no Tavily calls at all ──
-    const enriched = companies.map((c) => findContactUrlsForCompany(c));
+    // ── Run Map calls in parallel batches ──
+    const enriched = await batchParallel(companies, MAX_CONCURRENT, (c) =>
+        findContactUrlsForCompany(c)
+    );
 
     // ── Keep only companies with at least one URL ──
     const withUrls = enriched.filter(
