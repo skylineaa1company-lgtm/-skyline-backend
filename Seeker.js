@@ -16,9 +16,8 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// 2 → 4 queries per request. More queries = more raw pages =
-// more candidates for CandidateBuilder to extract from.
-const QUERY_COUNT = 4;
+// 2 queries per request — optimised for 10-company target.
+const QUERY_COUNT = 2;
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
 const TAVILY_PARAMS = {
@@ -56,7 +55,7 @@ any other requirement. Then write ${QUERY_COUNT} search queries.
 Query rules:
 
 1. Generate exactly ${QUERY_COUNT} search queries. Never more, never fewer.
-2. All queries must be relevant to the target, location, and
+2. Both queries must be relevant to the target, location, and
    requirements.
 3. Give the ${QUERY_COUNT} queries DIFFERENT but complementary angles.
 4. Use observable information that can be found online. Do not search
@@ -74,7 +73,6 @@ Angle suggestions — aim for diversity across the ${QUERY_COUNT} queries:
 - Database angle: "site:crunchbase.com {target} {location}"
 - List angle: "list of {target} {location}"
 - News angle: "{target} {location} news"
-- Contact angle: "{target} {location} contact"
 
 A high-yield search hits pages where many companies are listed or
 mentioned at once.
@@ -110,22 +108,18 @@ Preferred phrasing — use these where they fit:
 
 Example:
 
-If the request is for fintech companies in London, a suitable set of
-${QUERY_COUNT} searches would be:
+If the request is for fintech companies in London, a suitable pair of
+searches would be:
 
-1. "fintech companies London"
-2. "fintech companies London directory"
-3. "site:crunchbase.com fintech companies London"
-4. "list of fintech companies London"
+1. "fintech companies London directory"
+2. "list of fintech companies London"
 
 Return only valid JSON using exactly this format:
 
 {
   "searches": [
     "the first search query",
-    "the second search query",
-    "the third search query",
-    "the fourth search query"
+    "the second search query"
   ]
 }
 
@@ -296,8 +290,7 @@ async function seekerRequest(message) {
     console.log('[Seeker] Using queries:', searches);
 
     // ── Step 2: Run ALL searches in PARALLEL ──
-    // Was: sequential for-loop, 1 call after another.
-    // Now: Promise.all — all ${QUERY_COUNT} queries fire at once.
+    // Promise.all — all ${QUERY_COUNT} queries fire at once.
     const searchesStart = Date.now();
 
     const responses = await Promise.all(
