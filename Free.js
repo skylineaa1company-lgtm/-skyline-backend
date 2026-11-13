@@ -3,18 +3,26 @@
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
-const seekerRequest = require('./Seeker');
-const finderRequest = require('./Finder');
-const contactPagesRequest = require('./ContactPages');
-const searchingRequest = require('./Searching');
-const Lead = require('./Lead');                     // ✅ for lead persistence
-const SearchHistory = require('./SearchHistory');   // ✅ for history tracking
+const seekerRequest           = require('./Seeker');
+const candidateBuilderRequest = require('./CandidateBuilder');
+const resolverRequest         = require('./Resolver');
+const contactFinderRequest    = require('./ContactFinder');
+const batchExtractRequest     = require('./BatchExtract');
+const fieldParserRequest      = require('./FieldParser');
+const Lead                    = require('./Lead');
+const SearchHistory           = require('./SearchHistory');
 
 const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 // ────────────────────────────────────────────────────────────────
 // STAGE IDs
 // ────────────────────────────────────────────────────────────────
+//
+//  s1 — Understanding       → Seeker
+//  s2 — Applying filters    → CandidateBuilder
+//  s3 — Discovering cos.    → Resolver + ContactFinder
+//  s4 — Checking info       → BatchExtract
+//  s5 — Preparing results   → FieldParser
 
 const STAGE_IDS = {
     UNDERSTANDING:  's1',
@@ -51,33 +59,41 @@ function makeLogger(context) {
 }
 
 // ────────────────────────────────────────────────────────────────
+// CITY EXTRACTION
+// ────────────────────────────────────────────────────────────────
+
+// Best-effort extraction of a city from the natural-language query.
+// Handles patterns like:
+//   "... in London"
+//   "... in London, UK"
+//   "... located in London."
+function extractCity(message) {
+    if (typeof message !== 'string') return '';
+
+    const match = message.match(
+        /\b(?:in|at|near)\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)*)/
+    );
+
+    return match ? match[1].trim() : '';
+}
+
+// ────────────────────────────────────────────────────────────────
 // FORMAT REPLY
 // ────────────────────────────────────────────────────────────────
 //
-// Renders 11 fields per company:
-//   1.  Company name
-//   2.  Official website
-//   3.  Industry
-//   4.  Location
-//   5.  Company size
-//   6.  Company email
-//   7.  Company phone number
-//   8.  Company information
-//   9.  Why it matched
-//   10. Source URL(s)
-//   11. Last verified
+// Renders 11 fields per company from the FieldParser output.
 
-function formatReply(searchingOutput) {
+function formatReply(fieldParserOutput) {
     if (
-        searchingOutput &&
-        typeof searchingOutput.message === 'string' &&
-        searchingOutput.message.trim().length > 0
+        fieldParserOutput &&
+        typeof fieldParserOutput.message === 'string' &&
+        fieldParserOutput.message.trim().length > 0
     ) {
-        return `💬 ${searchingOutput.message}`;
+        return `💬 ${fieldParserOutput.message}`;
     }
 
-    const companies = Array.isArray(searchingOutput?.companies)
-        ? searchingOutput.companies
+    const companies = Array.isArray(fieldParserOutput?.companies)
+        ? fieldParserOutput.companies
         : [];
 
     if (companies.length === 0) {
@@ -94,31 +110,26 @@ function formatReply(searchingOutput) {
                 ? c.companyName.trim()
                 : `Company ${i + 1}`;
 
-        // ── Official website ──
         const websiteDisplay =
             typeof c.officialWebsite === 'string' && c.officialWebsite.trim()
                 ? c.officialWebsite.trim()
                 : 'Not confirmed.';
 
-        // ── Industry ──
         const industryDisplay =
             typeof c.industry === 'string' && c.industry.trim()
                 ? c.industry.trim()
                 : 'Not confirmed.';
 
-        // ── Location ──
         const locationDisplay =
             typeof c.location === 'string' && c.location.trim()
                 ? c.location.trim()
                 : 'Not confirmed.';
 
-        // ── Company size ──
         const companySizeDisplay =
             typeof c.companySize === 'string' && c.companySize.trim()
                 ? c.companySize.trim()
                 : 'Not confirmed.';
 
-        // ── Email ──
         let emailDisplay = 'Not found';
         if (c.email) {
             if (c.emailStatus === 'predicted') {
@@ -128,7 +139,6 @@ function formatReply(searchingOutput) {
             }
         }
 
-        // ── Company information ──
         let infoDisplay = 'Not available';
         if (typeof c.companyInformation === 'string' && c.companyInformation.trim()) {
             infoDisplay =
@@ -137,19 +147,16 @@ function formatReply(searchingOutput) {
                     : c.companyInformation.trim();
         }
 
-        // ── Phone ──
         const phoneDisplay =
             typeof c.phoneNumber === 'string' && c.phoneNumber.trim()
                 ? c.phoneNumber.trim()
                 : 'Not found';
 
-        // ── Why it matched ──
         const whyMatchedDisplay =
             typeof c.whyMatched === 'string' && c.whyMatched.trim()
                 ? c.whyMatched.trim()
                 : 'No explanation was provided.';
 
-        // ── Source URL(s) ──
         let sourceUrlsDisplay = 'No sources recorded.';
         if (Array.isArray(c.sourceUrls) && c.sourceUrls.length > 0) {
             sourceUrlsDisplay = c.sourceUrls
@@ -158,7 +165,6 @@ function formatReply(searchingOutput) {
                 .join('\n');
         }
 
-        // ── Last verified ──
         let lastVerifiedDisplay = 'Not recorded.';
         if (typeof c.lastVerified === 'string' && c.lastVerified.trim().length > 0) {
             try {
@@ -227,7 +233,6 @@ async function saveLeadBeforeEmit(userId, query, companies, log) {
 
 // ────────────────────────────────────────────────────────────────
 // HISTORY — record this search in the user's history (upsert by query)
-// Called at the START of the pipeline so even failures are logged.
 // ────────────────────────────────────────────────────────────────
 
 async function saveHistoryBeforePipeline(userId, query, log) {
@@ -254,7 +259,6 @@ async function saveHistoryBeforePipeline(userId, query, log) {
         log?.done?.('history save', { id: String(doc._id) });
         return doc;
     } catch (err) {
-        // Non-fatal — search should continue even if history logging fails
         log?.fail?.('history save', err);
         return null;
     }
@@ -277,19 +281,21 @@ async function generateFreeResponse(
     const searchId = Math.random().toString(36).slice(2, 10);
     const log = makeLogger(`search:${searchId}`);
     const leadQuery = (query || message || '').trim();
+    const city = extractCity(message);
 
-    log.start('request', { message, userId: userId || 'anonymous' });
+    log.start('request', { message, userId: userId || 'anonymous', city });
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
     try {
-        // ✅ Log the search into the user's history FIRST (before s1).
-        // This ensures every search the user typed appears in history,
-        // even if the pipeline later fails.
+        // ── History save — BEFORE s1 (failures still get logged) ──
         await saveHistoryBeforePipeline(userId, leadQuery, log);
 
-        // ── s1 — Understanding ──
+        // ══════════════════════════════════════════════════════════════
+        // s1 — Seeker (Understanding + Search Generation + Execution)
+        // ══════════════════════════════════════════════════════════════
         log.start('s1 understanding');
         emit(STAGE_IDS.UNDERSTANDING, { status: 'processing' });
+
         let seekerOutput = null;
         try {
             seekerOutput = await seekerRequest(message);
@@ -302,89 +308,121 @@ async function generateFreeResponse(
         }
         emit(STAGE_IDS.UNDERSTANDING, { status: 'completed', data: { message } });
 
-        // ── s2 — Discovery ──
-        log.start('s2 discovery');
+        // ══════════════════════════════════════════════════════════════
+        // s2 — CandidateBuilder (extract + dedupe + score companies)
+        // ══════════════════════════════════════════════════════════════
+        log.start('s2 candidates');
         emit(STAGE_IDS.DISCOVERY, { status: 'processing' });
+
+        let candidateOutput = null;
+        try {
+            candidateOutput = await candidateBuilderRequest(seekerOutput, message);
+            log.done('s2 candidates', {
+                count: Array.isArray(candidateOutput?.companies) ? candidateOutput.companies.length : 0,
+            });
+        } catch (err) {
+            log.fail('s2 candidates', err);
+            candidateOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
+        }
         emit(STAGE_IDS.DISCOVERY, {
             status: 'completed',
             data: {
-                searches: Array.isArray(seekerOutput?.searches) ? seekerOutput.searches : [],
-                results:  Array.isArray(seekerOutput?.results)  ? seekerOutput.results  : [],
+                count: Array.isArray(candidateOutput?.companies) ? candidateOutput.companies.length : 0,
             },
         });
-        log.done('s2 discovery');
 
-        // ── s3 — Domain Finder ──
-        log.start('s3 domain');
+        // ══════════════════════════════════════════════════════════════
+        // s3 — Resolver + ContactFinder (domains + contact page URLs)
+        // ══════════════════════════════════════════════════════════════
+        log.start('s3 resolver+contacts');
         emit(STAGE_IDS.DOMAIN, { status: 'processing' });
-        let finderOutput = null;
+
+        let resolverOutput = null;
         try {
-            finderOutput = await finderRequest(seekerOutput, message);
-            log.done('s3 domain', {
-                companies: Array.isArray(finderOutput?.companies) ? finderOutput.companies.length : 0,
+            resolverOutput = await resolverRequest(candidateOutput, city);
+            log.done('s3a resolver', {
+                resolved: Array.isArray(resolverOutput?.companies) ? resolverOutput.companies.length : 0,
+                unresolved: Array.isArray(resolverOutput?.unresolved) ? resolverOutput.unresolved.length : 0,
             });
         } catch (err) {
-            log.fail('s3 domain', err);
-            finderOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
+            log.fail('s3a resolver', err);
+            resolverOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
+
+        let contactOutput = null;
+        try {
+            contactOutput = await contactFinderRequest(resolverOutput);
+            log.done('s3b contacts', {
+                withUrls: Array.isArray(contactOutput?.companies) ? contactOutput.companies.length : 0,
+            });
+        } catch (err) {
+            log.fail('s3b contacts', err);
+            contactOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
+        }
+
         emit(STAGE_IDS.DOMAIN, {
             status: 'completed',
             data: {
-                companies: Array.isArray(finderOutput?.companies) ? finderOutput.companies : [],
-                message: typeof finderOutput?.message === 'string' ? finderOutput.message : null,
+                resolved: Array.isArray(resolverOutput?.companies) ? resolverOutput.companies.length : 0,
+                withUrls: Array.isArray(contactOutput?.companies) ? contactOutput.companies.length : 0,
             },
         });
 
-        // ── s4 — Contact Pages ──
-        log.start('s4 contactPages');
+        // ══════════════════════════════════════════════════════════════
+        // s4 — BatchExtract (batched page-content extraction)
+        // ══════════════════════════════════════════════════════════════
+        log.start('s4 extract');
         emit(STAGE_IDS.CONTACT_PAGES, { status: 'processing' });
-        let contactPagesOutput = null;
+
+        let extractOutput = null;
         try {
-            contactPagesOutput = await contactPagesRequest(finderOutput);
-            log.done('s4 contactPages', {
-                pages: Array.isArray(contactPagesOutput?.pages) ? contactPagesOutput.pages.length : 0,
+            extractOutput = await batchExtractRequest(contactOutput);
+            log.done('s4 extract', {
+                extracted: Array.isArray(extractOutput?.companies) ? extractOutput.companies.length : 0,
             });
         } catch (err) {
-            log.fail('s4 contactPages', err);
-            contactPagesOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
+            log.fail('s4 extract', err);
+            extractOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
         emit(STAGE_IDS.CONTACT_PAGES, {
             status: 'completed',
             data: {
-                pages: Array.isArray(contactPagesOutput?.pages) ? contactPagesOutput.pages : [],
-                message: typeof contactPagesOutput?.message === 'string' ? contactPagesOutput.message : null,
+                extracted: Array.isArray(extractOutput?.companies) ? extractOutput.companies.length : 0,
             },
         });
 
-        // ── s5 — Company Data ──
-        log.start('s5 companyData');
+        // ══════════════════════════════════════════════════════════════
+        // s5 — FieldParser (batched AI parse of 13 fields per company)
+        // ══════════════════════════════════════════════════════════════
+        log.start('s5 parser');
         emit(STAGE_IDS.COMPANY_DATA, { status: 'processing' });
-        let searchingOutput = null;
+
+        let parserOutput = null;
         try {
-            searchingOutput = await searchingRequest(contactPagesOutput);
-            log.done('s5 companyData', {
-                companies: Array.isArray(searchingOutput?.companies) ? searchingOutput.companies.length : 0,
+            parserOutput = await fieldParserRequest(extractOutput, message);
+            log.done('s5 parser', {
+                companies: Array.isArray(parserOutput?.companies) ? parserOutput.companies.length : 0,
             });
         } catch (err) {
-            log.fail('s5 companyData', err);
-            searchingOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
+            log.fail('s5 parser', err);
+            parserOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
 
-        const finalCompanies = Array.isArray(searchingOutput?.companies) ? searchingOutput.companies : [];
+        const finalCompanies = Array.isArray(parserOutput?.companies) ? parserOutput.companies : [];
 
-        // ✅ SAVE BEFORE EMIT — guarantee: if the frontend sees it, the DB has it
+        // ── Save BEFORE emit — DB has it before frontend sees it ──
         await saveLeadBeforeEmit(userId, leadQuery, finalCompanies, log);
 
         emit(STAGE_IDS.COMPANY_DATA, {
             status: 'completed',
             data: {
                 companies: finalCompanies,
-                message: typeof searchingOutput?.message === 'string' ? searchingOutput.message : null,
+                message: typeof parserOutput?.message === 'string' ? parserOutput.message : null,
             },
         });
 
         // ── Build reply + meta ──
-        const reply = formatReply(searchingOutput);
+        const reply = formatReply(parserOutput);
         const meta = { companies: finalCompanies };
 
         emit(STAGE_IDS.DONE, { completed: true });
