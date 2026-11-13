@@ -20,6 +20,15 @@ const MAX_ATTEMPTS = 4;
 // downstream stages can drop companies that fail enrichment.
 const TARGET_CANDIDATES = 30;
 
+// ── Prompt size control ──
+// Only the top N results per search are sent to the AI. Directory
+// pages put company names in the title/short snippet, so the top
+// results carry most of the signal.
+const MAX_RESULTS_PER_SEARCH = 10;
+
+// Content truncated to this many characters per result.
+const MAX_CONTENT_CHARS = 150;
+
 const FALLBACK_MESSAGE =
     'Our server is currently experiencing high traffic. Please try again shortly.';
 
@@ -27,9 +36,6 @@ const FALLBACK_MESSAGE =
 // BLOCKED DOMAINS
 // ────────────────────────────────────────────────────────────────
 
-// Domains that never belong to a company itself. If a candidate's
-// likelyDomain points here, we null it out — the company's real site
-// must be found later by the Resolver.
 const BLOCKED_DOMAINS = [
     'linkedin.com',
     'lnkd.in',
@@ -175,19 +181,27 @@ async function extractCompanies(seekerOutput, message) {
         console.log(`[CandidateBuilder] AI attempt ${attempt}/${MAX_ATTEMPTS}`);
 
         try {
-            // Build a compact payload of raw results for the AI.
-            // We truncate content to keep the prompt manageable.
+            // ── Compact payload — top N results per search,
+            //    content truncated to MAX_CONTENT_CHARS ──
             const rawResults = {
                 searches: seekerOutput.searches || [],
                 results: (seekerOutput.results || []).map((entry) => ({
                     search: entry.search,
-                    results: (entry.response?.results || []).map((r) => ({
-                        title: r.title || '',
-                        url: r.url || '',
-                        content: (r.content || '').slice(0, 400),
-                    })),
+                    results: (entry.response?.results || [])
+                        .slice(0, MAX_RESULTS_PER_SEARCH)
+                        .map((r) => ({
+                            title: r.title || '',
+                            url: r.url || '',
+                            content: (r.content || '').slice(0, MAX_CONTENT_CHARS),
+                        })),
                 })),
             };
+
+            const promptJson = JSON.stringify(rawResults, null, 2);
+
+            console.log(
+                `[CandidateBuilder] Prompt size: ${promptJson.length} chars`
+            );
 
             const completion = await openai.chat.completions.create({
                 model: MODEL,
@@ -197,7 +211,7 @@ async function extractCompanies(seekerOutput, message) {
                     { role: 'system', content: SYSTEM_INSTRUCTIONS },
                     {
                         role: 'user',
-                        content: `User request:\n${message}\n\nRaw search results:\n${JSON.stringify(rawResults, null, 2)}`,
+                        content: `User request:\n${message}\n\nRaw search results:\n${promptJson}`,
                     },
                 ],
             });
