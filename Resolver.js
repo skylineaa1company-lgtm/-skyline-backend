@@ -18,16 +18,12 @@ const TAVILY_PARAMS = {
     include_favicon: false,
 };
 
-// Maximum number of parallel Tavily searches at any moment.
-// Keep this at or below the Tavily plan's rate limit.
 const MAX_CONCURRENT = 5;
 
 // ────────────────────────────────────────────────────────────────
 // BLOCKED DOMAINS
 // ────────────────────────────────────────────────────────────────
 
-// Domains that never belong to a company itself. If a search result
-// points here, it is not a valid official-website candidate.
 const BLOCKED_DOMAINS = [
     'linkedin.com',
     'lnkd.in',
@@ -56,9 +52,7 @@ const BLOCKED_DOMAINS = [
 // ────────────────────────────────────────────────────────────────
 
 function isBlockedHostname(hostname) {
-    if (typeof hostname !== 'string' || hostname.length === 0) {
-        return true;
-    }
+    if (typeof hostname !== 'string' || hostname.length === 0) return true;
 
     const lower = hostname.toLowerCase();
 
@@ -67,9 +61,38 @@ function isBlockedHostname(hostname) {
     );
 }
 
-// Tries to find a likely official domain in the top search results.
-// Returns a normalized domain string, or null.
-function findDomainInResults(results) {
+// FIX 2: verify that a candidate domain actually matches the company.
+// Guards against Resolver accepting the wrong site from search results.
+function doesDomainMatchCompany(hostname, companyName) {
+    if (typeof hostname !== 'string' || typeof companyName !== 'string') {
+        return false;
+    }
+
+    // Strip TLD and www
+    const hostBase = hostname
+        .toLowerCase()
+        .replace(/^www\./, '')
+        .split('.')[0]
+        .replace(/[^a-z0-9]/g, '');
+
+    const nameBase = companyName
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+
+    if (hostBase.length < 3 || nameBase.length < 3) {
+        return false;
+    }
+
+    // Accept if either contains the other, or first 5 chars match
+    return (
+        nameBase.includes(hostBase) ||
+        hostBase.includes(nameBase) ||
+        nameBase.slice(0, 5) === hostBase.slice(0, 5)
+    );
+}
+
+// Finds the first result whose hostname passes the company-name check.
+function findDomainInResults(results, companyName) {
     if (!Array.isArray(results)) return null;
 
     for (const r of results) {
@@ -80,6 +103,7 @@ function findDomainInResults(results) {
             const hostname = parsed.hostname.replace(/^www\./i, '');
 
             if (isBlockedHostname(hostname)) continue;
+            if (!doesDomainMatchCompany(hostname, companyName)) continue;
 
             return `${parsed.protocol}//${hostname}`;
         } catch (_) {
@@ -135,24 +159,40 @@ async function runTavilySearch(query) {
 // ────────────────────────────────────────────────────────────────
 
 async function resolveOne(company, city) {
-    // If CandidateBuilder already found a domain, use it — no search.
+    // If CandidateBuilder already found a domain, use it — but only
+    // if it passes the match check.
     if (company.likelyDomain) {
-        return {
-            name: company.name,
-            snippet: company.snippet || '',
-            sourceUrl: company.sourceUrl || '',
-            score: company.score || 5,
-            domain: company.likelyDomain,
-            resolved: true,
-            resolutionMethod: 'candidate',
-        };
+        let hostname = '';
+        try {
+            hostname = new URL(company.likelyDomain).hostname;
+        } catch (_) {}
+
+        const matches = doesDomainMatchCompany(hostname, company.name);
+
+        if (matches) {
+            return {
+                name: company.name,
+                snippet: company.snippet || '',
+                sourceUrl: company.sourceUrl || '',
+                score: company.score || 5,
+                domain: company.likelyDomain,
+                resolved: true,
+                resolutionMethod: 'candidate',
+            };
+        }
+
+        // Domain from candidate doesn't match the company name —
+        // ignore it and search instead.
+        console.warn(
+            `[Resolver] Candidate domain rejected for ${company.name}: ${company.likelyDomain}`
+        );
     }
 
-    // Otherwise, search for the official website.
+    // Search for the official website.
     const query = `"${company.name}" ${city} official website`.trim();
 
     const result = await runTavilySearch(query);
-    const domain = findDomainInResults(result?.results || []);
+    const domain = findDomainInResults(result?.results || [], company.name);
 
     return {
         name: company.name,
@@ -189,7 +229,7 @@ async function resolverRequest(candidateOutput, city) {
     const startedAt = Date.now();
     console.log('[Resolver] Started');
 
-    // ── Guard: candidate output must exist ──
+    // ── Guard ──
     if (
         !candidateOutput ||
         typeof candidateOutput !== 'object' ||
@@ -233,7 +273,6 @@ async function resolverRequest(candidateOutput, city) {
     const withDomain = resolved.filter((c) => c.domain);
     const withoutDomain = resolved.filter((c) => !c.domain);
 
-    // ── Log breakdown by resolution method ──
     const byCandidate = withDomain.filter(
         (c) => c.resolutionMethod === 'candidate'
     ).length;
