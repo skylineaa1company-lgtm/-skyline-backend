@@ -26,10 +26,15 @@ const MAX_CONCURRENT_AI_CALLS = 4;
 // Maximum content size sent per company — keeps the prompt manageable.
 const MAX_CONTENT_PER_COMPANY = 40000;
 
-// Valid lead rule: a company is only "complete" if it has a domain
-// AND at least one of email or phone.
+// Valid lead rule:
+//   - REQUIRE_DOMAIN = true   → company must have an officialWebsite
+//   - REQUIRE_CONTACT = false → company does NOT need email or phone
+//
+// A real company with a domain, industry, location, and description
+// is a useful lead even without email or phone. The frontend already
+// renders "Not found" for missing contact info.
 const REQUIRE_DOMAIN = true;
-const REQUIRE_CONTACT = true;
+const REQUIRE_CONTACT = false;
 
 const FALLBACK_MESSAGE =
     'Our server is currently experiencing high traffic. Please try again shortly.';
@@ -264,7 +269,6 @@ async function parseBatch(batch, userMessage) {
         );
 
         try {
-            // Prepare the payload for the AI.
             const payload = batch.map(({ company, content }) => {
                 const candidates = scanContactCandidates(content);
 
@@ -313,13 +317,10 @@ async function parseBatch(batch, userMessage) {
                 continue;
             }
 
-            // Align returned companies with originals by index.
-            // If AI returned fewer, fill missing slots with unverified.
             const normalized = batch.map((entry, i) => {
                 const raw = rawCompanies[i];
 
                 if (!raw || typeof raw !== 'object') {
-                    // AI skipped this company — return a placeholder.
                     return normalizeCompany({}, entry.company);
                 }
 
@@ -341,7 +342,6 @@ async function parseBatch(batch, userMessage) {
 
     console.warn('[FieldParser] All AI attempts failed for this batch');
 
-    // Return unverified placeholders so downstream still gets data.
     return batch.map(({ company }) => normalizeCompany({}, company));
 }
 
@@ -353,7 +353,6 @@ async function fieldParserRequest(extractOutput, message) {
     const startedAt = Date.now();
     console.log('[FieldParser] Started');
 
-    // ── Guard: extract output must exist ──
     if (
         !extractOutput ||
         typeof extractOutput !== 'object' ||
@@ -382,7 +381,6 @@ async function fieldParserRequest(extractOutput, message) {
         `[FieldParser] Parsing ${companies.length} companies in batches of ${COMPANIES_PER_AI_CALL}`
     );
 
-    // ── Step 1: Chunk companies into batches ──
     const batches = [];
     for (let i = 0; i < companies.length; i += COMPANIES_PER_AI_CALL) {
         batches.push(
@@ -395,7 +393,6 @@ async function fieldParserRequest(extractOutput, message) {
         );
     }
 
-    // ── Step 2: Run batches in parallel groups ──
     const allParsed = [];
 
     for (let i = 0; i < batches.length; i += MAX_CONCURRENT_AI_CALLS) {
@@ -410,7 +407,6 @@ async function fieldParserRequest(extractOutput, message) {
         }
     }
 
-    // ── Step 3: Filter to valid leads ──
     const validCompanies = allParsed.filter((c) => {
         const hasDomain = !REQUIRE_DOMAIN || !!c.officialWebsite;
         const hasContact =
@@ -426,8 +422,6 @@ async function fieldParserRequest(extractOutput, message) {
         `${allParsed.length} companies parsed, ${validCompanies.length} valid leads`
     );
 
-    // ── Step 4: If no valid leads, still return parsed companies ──
-    // (The next stage can decide whether to accept incomplete records.)
     return {
         companies: validCompanies.length > 0 ? validCompanies : allParsed,
     };
