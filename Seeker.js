@@ -16,6 +16,10 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
+// 2 → 4 queries per request. More queries = more raw pages =
+// more candidates for CandidateBuilder to extract from.
+const QUERY_COUNT = 4;
+
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
 const TAVILY_PARAMS = {
     search_depth: 'basic',
@@ -39,38 +43,41 @@ const FORBIDDEN_WORDS = ['linkedin'];
 const SYSTEM_INSTRUCTIONS = `
 You are given a raw user request.
 
-Your only task is to generate EXACTLY 2 search queries.
+Your only task is to generate EXACTLY ${QUERY_COUNT} search queries.
 
-The 2 search queries will be sent to a real search engine to find as
-many matching companies as possible. Because only 2 searches are
+The ${QUERY_COUNT} search queries will be sent to a real search engine to find as
+many matching companies as possible. Because only ${QUERY_COUNT} searches are
 available, each search must be very wide and high-yield.
 
 First, understand the complete request. Identify the target entity,
 location, need, signal, qualification, exclusions, constraints, and
-any other requirement. Then write 2 search queries.
+any other requirement. Then write ${QUERY_COUNT} search queries.
 
 Query rules:
 
-1. Generate exactly 2 search queries. Never more, never fewer.
-2. Both queries must be relevant to the target, location, and
+1. Generate exactly ${QUERY_COUNT} search queries. Never more, never fewer.
+2. All queries must be relevant to the target, location, and
    requirements.
-3. Give the 2 queries different but complementary angles.
+3. Give the ${QUERY_COUNT} queries DIFFERENT but complementary angles.
 4. Use observable information that can be found online. Do not search
    for an unobservable assumption about a company's needs.
-5. Do not generate 2 queries that are essentially identical.
+5. Do not generate queries that are essentially identical.
 6. Do not use generic queries when more specific queries can produce
    better results.
 7. Each query must be phrased so that a real web page could contain
    that phrase.
 
-A high-yield search hits pages where many companies are listed or
-mentioned at once, such as:
+Angle suggestions — aim for diversity across the ${QUERY_COUNT} queries:
 
-- Business directories (e.g., "fintech companies London directory")
-- Company databases (e.g., "site:crunchbase.com fintech companies London")
-- Broad discovery searches (e.g., "fintech companies London")
-- Industry listings (e.g., "list of fintech companies London")
-- News and reports that mention many companies
+- Broad discovery: "{target} {location}"
+- Directory angle: "{target} {location} directory"
+- Database angle: "site:crunchbase.com {target} {location}"
+- List angle: "list of {target} {location}"
+- News angle: "{target} {location} news"
+- Contact angle: "{target} {location} contact"
+
+A high-yield search hits pages where many companies are listed or
+mentioned at once.
 
 Forbidden phrasing — never use these:
 
@@ -103,22 +110,26 @@ Preferred phrasing — use these where they fit:
 
 Example:
 
-If the request is for fintech companies in London, a suitable pair of
-searches would be:
+If the request is for fintech companies in London, a suitable set of
+${QUERY_COUNT} searches would be:
 
-1. "site:crunchbase.com fintech companies London"
+1. "fintech companies London"
 2. "fintech companies London directory"
+3. "site:crunchbase.com fintech companies London"
+4. "list of fintech companies London"
 
 Return only valid JSON using exactly this format:
 
 {
   "searches": [
     "the first search query",
-    "the second search query"
+    "the second search query",
+    "the third search query",
+    "the fourth search query"
   ]
 }
 
-The searches array must contain exactly 2 non-empty strings.
+The searches array must contain exactly ${QUERY_COUNT} non-empty strings.
 
 Do not explain your answer.
 Do not add extra fields.
@@ -193,13 +204,14 @@ async function generateQueries(message) {
                 continue;
             }
 
-            if (searches.length >= 2) {
-                console.log('[Seeker] AI generated queries:', searches.slice(0, 2));
-                return searches.slice(0, 2);
+            if (searches.length >= QUERY_COUNT) {
+                const finalQueries = searches.slice(0, QUERY_COUNT);
+                console.log('[Seeker] AI generated queries:', finalQueries);
+                return finalQueries;
             }
 
             console.warn(
-                `[Seeker] AI returned ${searches.length} valid queries — need at least 2`
+                `[Seeker] AI returned ${searches.length} valid queries — need at least ${QUERY_COUNT}`
             );
         } catch (error) {
             console.error(
@@ -267,7 +279,7 @@ async function seekerRequest(message) {
         throw new Error('[Seeker] message must be a non-empty string');
     }
 
-    // ── Step 1: Generate 2 queries via AI ──
+    // ── Step 1: Generate ${QUERY_COUNT} queries via AI ──
     const searches = await generateQueries(message);
 
     if (!searches) {
@@ -283,33 +295,42 @@ async function seekerRequest(message) {
 
     console.log('[Seeker] Using queries:', searches);
 
-    // ── Step 2: Run search 1 (sequential) ──
+    // ── Step 2: Run ALL searches in PARALLEL ──
+    // Was: sequential for-loop, 1 call after another.
+    // Now: Promise.all — all ${QUERY_COUNT} queries fire at once.
+    const searchesStart = Date.now();
+
+    const responses = await Promise.all(
+        searches.map((query) => runTavilySearch(query))
+    );
+
+    const searchesMs = Date.now() - searchesStart;
+
+    // ── Step 3: Collect successful responses ──
     const results = [];
 
-    const search1Start = Date.now();
-    const response1 = await runTavilySearch(searches[0]);
-    const search1Ms = Date.now() - search1Start;
-
-    if (response1) {
-        results.push({ search: searches[0], response: response1 });
-        console.log(`[Seeker] Search 1 succeeded (${search1Ms}ms)`);
-    } else {
-        console.warn(`[Seeker] Search 1 failed (${search1Ms}ms)`);
+    for (let i = 0; i < searches.length; i++) {
+        if (responses[i]) {
+            results.push({ search: searches[i], response: responses[i] });
+            console.log(`[Seeker] Search ${i + 1} succeeded`);
+        } else {
+            console.warn(`[Seeker] Search ${i + 1} failed`);
+        }
     }
 
-    // ── Step 3: Run search 2 (sequential — only after search 1 finishes) ──
-    const search2Start = Date.now();
-    const response2 = await runTavilySearch(searches[1]);
-    const search2Ms = Date.now() - search2Start;
+    // ── Step 4: If no searches succeeded, fallback ──
+    if (results.length === 0) {
+        const elapsed = Date.now() - startedAt;
+        console.warn(
+            `[Seeker] All searches failed (${elapsed}ms). Returning fallback message.`
+        );
 
-    if (response2) {
-        results.push({ search: searches[1], response: response2 });
-        console.log(`[Seeker] Search 2 succeeded (${search2Ms}ms)`);
-    } else {
-        console.warn(`[Seeker] Search 2 failed (${search2Ms}ms)`);
+        return {
+            message: FALLBACK_MESSAGE,
+        };
     }
 
-    // ── Step 4: Combine and return ──
+    // ── Step 5: Return ──
     const elapsed = Date.now() - startedAt;
 
     const output = {
@@ -318,7 +339,7 @@ async function seekerRequest(message) {
     };
 
     console.log(
-        `[Seeker] Finished — ${results.length}/2 searches succeeded in ${elapsed}ms`
+        `[Seeker] Finished — ${results.length}/${searches.length} searches succeeded in ${elapsed}ms (parallel: ${searchesMs}ms)`
     );
 
     return output;
