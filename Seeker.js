@@ -16,9 +16,9 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// 2 → 4 queries per request. More queries = more raw pages =
+// 5 queries per request. More queries = more raw pages =
 // more candidates for CandidateBuilder to extract from.
-const QUERY_COUNT = 4;
+const QUERY_COUNT = 5;
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
 const TAVILY_PARAMS = {
@@ -117,6 +117,7 @@ ${QUERY_COUNT} searches would be:
 2. "fintech companies London directory"
 3. "site:crunchbase.com fintech companies London"
 4. "list of fintech companies London"
+5. "fintech companies London news"
 
 Return only valid JSON using exactly this format:
 
@@ -125,7 +126,8 @@ Return only valid JSON using exactly this format:
     "the first search query",
     "the second search query",
     "the third search query",
-    "the fourth search query"
+    "the fourth search query",
+    "the fifth search query"
   ]
 }
 
@@ -296,8 +298,6 @@ async function seekerRequest(message) {
     console.log('[Seeker] Using queries:', searches);
 
     // ── Step 2: Run ALL searches in PARALLEL ──
-    // Was: sequential for-loop, 1 call after another.
-    // Now: Promise.all — all ${QUERY_COUNT} queries fire at once.
     const searchesStart = Date.now();
 
     const responses = await Promise.all(
