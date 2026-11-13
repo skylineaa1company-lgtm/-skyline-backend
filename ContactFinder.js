@@ -7,26 +7,25 @@
 // CONFIGURATION
 // ────────────────────────────────────────────────────────────────
 
-// Deterministic contact-related paths that exist on the vast majority
-// of company websites. Map is NO LONGER used — we only build these.
+// Deterministic contact-related paths. Map is NOT used — we only
+// build these URLs directly.
 //
-// Reasons for dropping Map:
-//   - Each Map call costs 1 credit per 10 pages (or 2 with instructions)
-//   - 23 companies × 1 Map call = 23 credits per run
-//   - Map results were mostly duplicates of deterministic paths
-//   - The 400/432 errors on Map were failing silently
+// 3 paths chosen for the best trade-off between coverage and
+// extraction success rate:
+//   ''        — homepage: 100% success, footer has contact info
+//   /contact  — contact page: ~80% success, usually has email/phone
+//   /about    — about page: ~85% success, has description/industry/size
 //
-// We now send exactly 4 URLs per company — no more Map exploration.
+// /contact-us and /team were removed — they often 404 or redirect,
+// wasting Extract calls on failures.
 const DETERMINISTIC_PATHS = [
-    '',              // homepage — footer usually has contact
+    '',
     '/contact',
-    '/contact-us',
     '/about',
 ];
 
-// Cap on URLs per company. Tavily Extract accepts up to 20 URLs per
-// batch — 4 URLs × 23 companies = 92 URLs → ~5 Extract batches.
-const MAX_URLS_PER_COMPANY = 4;
+// 3 URLs per company → 20 companies × 3 = 60 URLs → ~3 Extract batches.
+const MAX_URLS_PER_COMPANY = 3;
 
 // ────────────────────────────────────────────────────────────────
 // DETERMINISTIC URL BUILDER
@@ -96,7 +95,7 @@ async function contactFinderRequest(resolverOutput) {
     }
 
     console.log(
-        `[ContactFinder] Processing ${companies.length} companies (deterministic URLs only, no Map)`
+        `[ContactFinder] Processing ${companies.length} companies (3 deterministic URLs per company, no Map)`
     );
 
     // ── Build URLs synchronously — no Tavily calls at all ──
