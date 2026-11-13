@@ -16,18 +16,17 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// Target number of candidates. Higher than the final 20 so that
-// downstream stages can drop companies that fail enrichment.
+// Target number of candidates.
 const TARGET_CANDIDATES = 30;
 
 // ── Prompt size control ──
-// Only the top N results per search are sent to the AI. Directory
-// pages put company names in the title/short snippet, so the top
-// results carry most of the signal.
+// Only top N results per search sent to the AI.
 const MAX_RESULTS_PER_SEARCH = 10;
 
-// Content truncated to this many characters per result.
-const MAX_CONTENT_CHARS = 150;
+// Content size per result sent to the AI.
+// Uses raw_content when available (real page text), falls back to
+// snippet content when raw_content is missing.
+const MAX_CONTENT_CHARS = 500;
 
 const FALLBACK_MESSAGE =
     'Our server is currently experiencing high traffic. Please try again shortly.';
@@ -181,8 +180,10 @@ async function extractCompanies(seekerOutput, message) {
         console.log(`[CandidateBuilder] AI attempt ${attempt}/${MAX_ATTEMPTS}`);
 
         try {
-            // ── Compact payload — top N results per search,
-            //    content truncated to MAX_CONTENT_CHARS ──
+            // ── Build compact payload ──
+            // Prefer raw_content (real page text) over snippet content.
+            // raw_content is only present because Seeker now sets
+            // include_raw_content: true.
             const rawResults = {
                 searches: seekerOutput.searches || [],
                 results: (seekerOutput.results || []).map((entry) => ({
@@ -192,7 +193,11 @@ async function extractCompanies(seekerOutput, message) {
                         .map((r) => ({
                             title: r.title || '',
                             url: r.url || '',
-                            content: (r.content || '').slice(0, MAX_CONTENT_CHARS),
+                            content: (
+                                r.raw_content ||
+                                r.content ||
+                                ''
+                            ).slice(0, MAX_CONTENT_CHARS),
                         })),
                 })),
             };
