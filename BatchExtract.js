@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// BatchExtract.js — Homepage Extraction for Every Company
+// BatchExtract.js — Batch Page Content Extraction Across Companies
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -25,6 +25,7 @@ const MAX_URLS_PER_BATCH = 20;
 const MAX_CONCURRENT_BATCHES = 4;
 
 // Maximum characters of extracted content kept per company.
+// Guards against a single giant page dominating the AI prompt.
 const MAX_CONTENT_PER_COMPANY = 120000;
 
 // ────────────────────────────────────────────────────────────────
@@ -74,41 +75,30 @@ async function runTavilyExtract(urls) {
 // ────────────────────────────────────────────────────────────────
 // BATCH EXTRACT REQUEST — MAIN FUNCTION
 // ────────────────────────────────────────────────────────────────
-//
-// NEW STRATEGY (V2):
-//
-//   Old approach: try 10 guessed URLs per company (mostly 404s).
-//                57% failure rate → only 9/20 companies got content.
-//
-//   New approach: extract ONE homepage per company. Homepages
-//                 always exist. 95%+ success rate.
-//
-// No more URL guessing. Every resolved company with a domain
-// gets exactly one extraction attempt on its homepage.
 
-async function batchExtractRequest(resolverOutput) {
+async function batchExtractRequest(contactFinderOutput) {
     const startedAt = Date.now();
     console.log('[BatchExtract] Started');
 
-    // ── Guard ──
+    // ── Guard: contactFinder output must exist ──
     if (
-        !resolverOutput ||
-        typeof resolverOutput !== 'object' ||
-        typeof resolverOutput.message === 'string'
+        !contactFinderOutput ||
+        typeof contactFinderOutput !== 'object' ||
+        typeof contactFinderOutput.message === 'string'
     ) {
         console.warn(
-            '[BatchExtract] Resolver output is a fallback message. Returning it.'
+            '[BatchExtract] ContactFinder output is a fallback message. Returning it.'
         );
 
         return {
             message:
-                (resolverOutput && resolverOutput.message) ||
+                (contactFinderOutput && contactFinderOutput.message) ||
                 'Our server is currently experiencing high traffic. Please try again shortly.',
         };
     }
 
-    const companies = Array.isArray(resolverOutput.companies)
-        ? resolverOutput.companies
+    const companies = Array.isArray(contactFinderOutput.companies)
+        ? contactFinderOutput.companies
         : [];
 
     if (companies.length === 0) {
@@ -116,42 +106,44 @@ async function batchExtractRequest(resolverOutput) {
         return { companies: [] };
     }
 
-    // ── Step 1: Build homepage URL list (1 per company) ──
-    // Deduplicate by domain — if two companies resolve to the same
-    // domain, we extract it once and attach it to the first company.
-    const homepages = [];
-    const companyByDomain = new Map();
+    // ── Step 1: Build URL → company mapping ──
+    // Multiple companies can contribute URLs; each URL belongs to
+    // exactly one company (the one that produced it in ContactFinder).
+    const urlToCompany = new Map();
+    const allUrls = [];
 
     for (const company of companies) {
-        if (!company.domain) continue;
+        if (!Array.isArray(company.contactUrls)) continue;
 
-        const homepage = company.domain.replace(/\/$/, '');
+        for (const url of company.contactUrls) {
+            if (typeof url !== 'string' || url.trim().length === 0) continue;
 
-        if (!companyByDomain.has(homepage)) {
-            companyByDomain.set(homepage, company);
-            homepages.push(homepage);
+            const clean = url.trim();
+
+            if (!urlToCompany.has(clean)) {
+                urlToCompany.set(clean, company);
+                allUrls.push(clean);
+            }
         }
     }
 
-    if (homepages.length === 0) {
-        console.warn('[BatchExtract] No domains to extract.');
+    if (allUrls.length === 0) {
+        console.warn('[BatchExtract] No URLs to extract.');
         return { companies: [] };
     }
 
-    console.log(
-        `[BatchExtract] Extracting ${homepages.length} homepage(s) for ${companies.length} compan(ies)`
-    );
-
-    // ── Step 2: Chunk homepages into batches of 20 ──
+    // ── Step 2: Chunk URLs into batches of 20 ──
     const batches = [];
-    for (let i = 0; i < homepages.length; i += MAX_URLS_PER_BATCH) {
-        batches.push(homepages.slice(i, i + MAX_URLS_PER_BATCH));
+    for (let i = 0; i < allUrls.length; i += MAX_URLS_PER_BATCH) {
+        batches.push(allUrls.slice(i, i + MAX_URLS_PER_BATCH));
     }
 
-    console.log(`[BatchExtract] ${batches.length} batch(es) of up to ${MAX_URLS_PER_BATCH}`);
+    console.log(
+        `[BatchExtract] ${allUrls.length} URLs across ${companies.length} companies → ${batches.length} batch(es)`
+    );
 
     // ── Step 3: Run batches in parallel groups ──
-    const contentByDomain = new Map();
+    const extractedByCompany = new Map();
     let successfulBatches = 0;
     let failedBatches = 0;
     let successfulUrls = 0;
@@ -190,66 +182,52 @@ async function batchExtractRequest(resolverOutput) {
                 if (!r || typeof r.url !== 'string') continue;
 
                 const url = r.url.trim();
+                const company = urlToCompany.get(url);
+
+                if (!company) continue;
+
                 const rawContent =
                     typeof r.raw_content === 'string' ? r.raw_content : '';
 
                 if (rawContent.trim().length === 0) continue;
 
-                // Attach content to the matching company domain
-                // (either exact match, or domain-prefix match)
-                const matchedCompany = companyByDomain.get(url);
-
-                if (matchedCompany) {
-                    contentByDomain.set(url, {
-                        company: matchedCompany,
-                        content: rawContent,
+                if (!extractedByCompany.has(company.name)) {
+                    extractedByCompany.set(company.name, {
+                        name: company.name,
+                        domain: company.domain,
+                        score: company.score || 5,
+                        content: '',
+                        sourceUrls: [],
                     });
                 }
+
+                const entry = extractedByCompany.get(company.name);
+
+                // Guard against runaway content size per company.
+                const remainingSpace =
+                    MAX_CONTENT_PER_COMPANY - entry.content.length;
+
+                if (remainingSpace <= 0) continue;
+
+                const snippet =
+                    rawContent.length > remainingSpace
+                        ? rawContent.slice(0, remainingSpace)
+                        : rawContent;
+
+                entry.content += `\n\n----- ${url} -----\n${snippet}`;
+                entry.sourceUrls.push(url);
             }
         }
     }
 
-    // ── Step 4: Build per-company extracted list ──
-    // Match extracted content back to companies.
-    // Every company that has a domain and whose homepage was extracted
-    // successfully gets content. Companies whose homepage extraction
-    // failed are dropped (they would produce empty parses anyway).
-    const extracted = [];
-    const usedDomains = new Set();
-
-    for (const company of companies) {
-        if (!company.domain) continue;
-
-        const homepage = company.domain.replace(/\/$/, '');
-
-        if (usedDomains.has(homepage)) continue;
-
-        const entry = contentByDomain.get(homepage);
-
-        if (!entry) continue;
-
-        usedDomains.add(homepage);
-
-        // Cap content size
-        const content =
-            entry.content.length > MAX_CONTENT_PER_COMPANY
-                ? entry.content.slice(0, MAX_CONTENT_PER_COMPANY)
-                : entry.content;
-
-        extracted.push({
-            name: company.name,
-            domain: company.domain,
-            score: company.score || 5,
-            content,
-            sourceUrls: [homepage],
-        });
-    }
+    // ── Step 4: Convert map to array ──
+    const extracted = Array.from(extractedByCompany.values());
 
     const elapsed = Date.now() - startedAt;
 
     console.log(
         `[BatchExtract] Finished in ${elapsed}ms — ` +
-        `${extracted.length}/${companies.length} companies with content, ` +
+        `${extracted.length} companies with content, ` +
         `${successfulUrls} URLs extracted, ${failedUrls} failed ` +
         `(${successfulBatches} batch(es) ok, ${failedBatches} failed)`
     );
