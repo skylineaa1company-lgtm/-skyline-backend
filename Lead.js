@@ -14,18 +14,22 @@ const CompanySchema = new mongoose.Schema({
     phoneNumber:        { type: String, default: null },
     informationStatus:  { type: String, default: null },
     domain:             { type: String, default: null },
-    
+
     // Existing fields
     industry:           { type: String, default: '' },
     officialWebsite:    { type: String, default: null },
     location:           { type: String, default: '' },
     companySize:        { type: String, default: '' },
-    
+
+    // Size source: "verified" (from Tavily record or explicit content)
+    //              "estimated" (inferred by AI)
+    sizeStatus:         { type: String, default: null },
+
     // ✅ NEW FIELDS MATCHING BACKEND
     whyMatched:         { type: String, default: '' },
     sourceUrls:         { type: [String], default: [] },
     lastVerified:       { type: String, default: null },
-    
+
 }, { _id: false });
 
 const LeadSchema = new mongoose.Schema({
