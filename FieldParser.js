@@ -20,8 +20,7 @@ const COMPANIES_PER_AI_CALL = 5;
 const MAX_CONCURRENT_AI_CALLS = 4;
 const MAX_CONTENT_PER_COMPANY = 40000;
 
-const TARGET_FINAL_COMPANIES = 10;
-const MIN_FIELDS_POPULATED = 9;
+// Companies with fewer populated fields than this get a retry pass.
 const RETRY_THRESHOLD = 10;
 
 const FALLBACK_MESSAGE =
@@ -39,6 +38,8 @@ const EMPLOYEE_BANDS = [
     '501-1000',
     '1000+',
 ];
+
+const SIZE_NOT_CONFIRMED = 'Not confirmed.';
 
 // ────────────────────────────────────────────────────────────────
 // REGEX PRE-SCAN FOR CONTACT + SIZE CANDIDATES
@@ -124,6 +125,45 @@ function scanContactCandidates(content) {
 }
 
 // ────────────────────────────────────────────────────────────────
+// CANDIDATE VALIDATION — AI output must come from the pre-scan
+// ────────────────────────────────────────────────────────────────
+
+// Returns the matching pre-scanned email, or null if the AI's
+// email is not in the candidate list (i.e. it was invented).
+function matchEmailCandidate(value, candidates) {
+    if (typeof value !== 'string') return null;
+    const clean = value.trim().toLowerCase();
+    if (clean.length === 0) return null;
+
+    const emails =
+        candidates && Array.isArray(candidates.emails)
+            ? candidates.emails
+            : [];
+
+    return emails.includes(clean) ? clean : null;
+}
+
+// Returns the matching pre-scanned phone, or null if the AI's
+// phone is not in the candidate list. Compared by digits only,
+// so formatting differences do not cause false rejections.
+function matchPhoneCandidate(value, candidates) {
+    if (typeof value !== 'string') return null;
+    const digits = value.replace(/\D/g, '');
+    if (digits.length === 0) return null;
+
+    const phones =
+        candidates && Array.isArray(candidates.phones)
+            ? candidates.phones
+            : [];
+
+    for (const phone of phones) {
+        if (phone.replace(/\D/g, '') === digits) return phone;
+    }
+
+    return null;
+}
+
+// ────────────────────────────────────────────────────────────────
 // HEADCOUNT PRE-SCAN
 // ────────────────────────────────────────────────────────────────
 
@@ -141,9 +181,11 @@ function scanHeadcount(content) {
     }
 
     // 2. Textual headcount ("500+ employees", "team of 45", etc.)
+    // exec() is used (not match()) so the capture group is returned
+    // even though these regexes carry the global flag.
     for (const regex of HEADCOUNT_TEXT_REGEXES) {
         regex.lastIndex = 0;
-        const match = content.match(regex);
+        const match = regex.exec(content);
         if (match && match[1]) {
             const num = parseInt(match[1].replace(/,/g, ''), 10);
             if (num > 0) {
@@ -201,6 +243,29 @@ function normalizeBand(raw) {
     }
 
     return null;
+}
+
+// Builds the stored companySize value + status from a band and a
+// raw status. Verified → "51-200". Estimated → "51-200 (estimated)".
+// No usable band → "Not confirmed." with status "unknown".
+function buildCompanySize(rawSize, rawStatus) {
+    const band = normalizeBand(rawSize);
+
+    if (!band) {
+        return {
+            companySize: SIZE_NOT_CONFIRMED,
+            companySizeStatus: 'unknown',
+        };
+    }
+
+    if (rawStatus === 'verified') {
+        return { companySize: band, companySizeStatus: 'verified' };
+    }
+
+    return {
+        companySize: `${band} (estimated)`,
+        companySizeStatus: 'estimated',
+    };
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -264,26 +329,30 @@ For EACH company, extract these 13 fields:
 
 Return ONE additional field:
 
-14. sizeStatus — "verified" or "estimated"
+14. companySizeStatus — "verified", "estimated", or "unknown"
 
 CRITICAL RULES:
 
-COMPANY SIZE — this field MUST always be filled with one of the 6 bands
-listed above. NEVER return null, empty, or "Not confirmed." for companySize.
+COMPANY SIZE — return ONLY the band itself (for example "51-200"),
+never a sentence, never the word "estimated" inside the value. The
+system adds the "(estimated)" label itself based on companySizeStatus.
 
 How to determine companySize:
+- The pre-scanned headcount (if provided) is authoritative — use it
+  directly and set companySizeStatus to "verified".
 - If a Tavily company record URL appears in the content
-  (tavily.com/knowledge/company/...), the headcount may be shown there.
-  If a headcount is visible, use it and set sizeStatus to "verified".
+  (tavily.com/knowledge/company/...) and a headcount is visible there,
+  use the matching band and set companySizeStatus to "verified".
 - If the content explicitly states a number of employees ("500+ team",
   "over 1,000 staff", "team of 45"), use the matching band and set
-  sizeStatus to "verified".
-- Otherwise, INFER a plausible band from the company's description,
-  services, clients, growth signals, and industry context.
-  Set sizeStatus to "estimated".
-
-The pre-scanned headcount (if provided) is authoritative — use it
-directly and set sizeStatus to "verified".
+  companySizeStatus to "verified".
+- If NOT explicitly stated, ESTIMATE the band using signals from the
+  content: the number of people listed on a team page, office or
+  location mentions ("3 offices"), descriptive language ("small team",
+  "growing startup", "global enterprise"), clients and services, and
+  industry norms for the location. Set companySizeStatus to "estimated".
+- If there is genuinely no basis for any estimate, return
+  "Not confirmed." as companySize and set companySizeStatus to "unknown".
 
 OTHER FIELDS:
 
@@ -295,8 +364,7 @@ OTHER FIELDS:
 - For whyMatched: write ONE short sentence.
 - For sourceUrls: list the URLs from the content block.
 
-Return null for fields you cannot determine (except companySize, which
-must always be a band).
+Return null for fields you cannot determine.
 
 Return only valid JSON:
 
@@ -307,8 +375,8 @@ Return only valid JSON:
       "officialWebsite": "..." or null,
       "industry": "..." or null,
       "location": "..." or null,
-      "companySize": "1-10" | "11-50" | "51-200" | "201-500" | "501-1000" | "1000+",
-      "sizeStatus": "verified" | "estimated",
+      "companySize": "1-10" | "11-50" | "51-200" | "201-500" | "501-1000" | "1000+" | "Not confirmed.",
+      "companySizeStatus": "verified" | "estimated" | "unknown",
       "email": "..." or null,
       "emailStatus": "verified" or "not_found",
       "companyInformation": "..." or null,
@@ -344,10 +412,12 @@ CRITICAL RULES:
   contain the information.
 - For email: use ONLY the pre-scanned email candidates. NEVER invent.
 - For phoneNumber: use ONLY the pre-scanned phone candidates. NEVER invent.
-- For companySize: if it is missing, infer a band from the content or
-  snippet and set sizeStatus to "estimated". If content explicitly states
-  a count, set sizeStatus to "verified". Always return one of:
+- For companySize: if it is missing, return ONLY a band, one of
   "1-10" | "11-50" | "51-200" | "201-500" | "501-1000" | "1000+".
+  If the content explicitly states a count, set companySizeStatus to
+  "verified". Otherwise estimate the band from the content or snippet
+  and set companySizeStatus to "estimated". If there is no basis at
+  all, return null for both.
 - For industry: derive from the content's description OR the snippet.
 - For location: look for address, city, or country in content OR snippet.
 - For companyInformation: write 1–2 sentences. If only the snippet
@@ -355,7 +425,7 @@ CRITICAL RULES:
 - For whyMatched: write ONE short sentence.
 
 Return only the missing fields you can fill. For fields you still
-cannot determine, return null (except companySize — always return a band).
+cannot determine, return null.
 
 Return only valid JSON:
 
@@ -364,7 +434,7 @@ Return only valid JSON:
     "industry": "..." or null,
     "location": "..." or null,
     "companySize": "..." or null,
-    "sizeStatus": "verified" or "estimated" or null,
+    "companySizeStatus": "verified" or "estimated" or null,
     "email": "..." or null,
     "companyInformation": "..." or null,
     "phoneNumber": "..." or null,
@@ -379,17 +449,11 @@ Do not explain your answer.
 // NORMALIZE ONE COMPANY OUTPUT
 // ────────────────────────────────────────────────────────────────
 
-function normalizeCompany(raw, original) {
-    const email =
-        typeof raw?.email === 'string' && raw.email.trim().length > 0
-            ? raw.email.trim()
-            : null;
-
-    const phoneNumber =
-        typeof raw?.phoneNumber === 'string' &&
-        raw.phoneNumber.trim().length > 0
-            ? raw.phoneNumber.trim()
-            : null;
+function normalizeCompany(raw, original, candidates) {
+    // Email and phone are accepted ONLY if they appear in the
+    // pre-scanned candidate lists. Anything else is treated as invented.
+    const email = matchEmailCandidate(raw?.email, candidates);
+    const phoneNumber = matchPhoneCandidate(raw?.phoneNumber, candidates);
 
     const rawSourceUrls = Array.isArray(raw?.sourceUrls)
         ? raw.sourceUrls.filter((u) => typeof u === 'string')
@@ -403,13 +467,16 @@ function normalizeCompany(raw, original) {
             ? v.trim()
             : null;
 
-    // companySize is special — must always be a band
-    const rawCompanySize = cleanString(raw?.companySize);
-    const rawSizeStatus = raw?.sizeStatus;
-    const companySize =
-        normalizeBand(rawCompanySize) || '1-10';
-    const sizeStatus =
-        rawSizeStatus === 'verified' ? 'verified' : 'estimated';
+    // Accept the legacy "sizeStatus" key as a fallback.
+    const rawSizeStatus =
+        raw?.companySizeStatus !== undefined
+            ? raw.companySizeStatus
+            : raw?.sizeStatus;
+
+    const { companySize, companySizeStatus } = buildCompanySize(
+        cleanString(raw?.companySize),
+        rawSizeStatus
+    );
 
     return {
         companyName:
@@ -423,7 +490,7 @@ function normalizeCompany(raw, original) {
         industry: cleanString(raw?.industry),
         location: cleanString(raw?.location),
         companySize,
-        sizeStatus,
+        companySizeStatus,
         email,
         emailStatus: email ? 'verified' : 'not_found',
         companyInformation: cleanString(raw?.companyInformation),
@@ -441,9 +508,16 @@ function normalizeCompany(raw, original) {
                 ? original.sourceUrls
                 : [],
         lastVerified: new Date().toISOString(),
+        _sourceName: original.name || '',
         _snippet: original.snippet || '',
         _reason: original.reason || '',
     };
+}
+
+// Removes internal working fields before returning to the caller.
+function stripInternalFields(c) {
+    const { _sourceName, _snippet, _reason, ...rest } = c;
+    return rest;
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -451,26 +525,28 @@ function normalizeCompany(raw, original) {
 // ────────────────────────────────────────────────────────────────
 
 async function parseBatch(batch, userMessage) {
+    // Scan each company's content once and reuse the result for both
+    // the AI payload and the post-AI validation.
+    const scans = batch.map(({ content }) => ({
+        candidates: scanContactCandidates(content),
+        headcount: scanHeadcount(content),
+    }));
+
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
         console.log(
             `[FieldParser] AI attempt ${attempt}/${MAX_ATTEMPTS} for batch of ${batch.length}`
         );
 
         try {
-            const payload = batch.map(({ company, content }) => {
-                const candidates = scanContactCandidates(content);
-                const headcount = scanHeadcount(content);
-
-                return {
-                    name: company.name,
-                    domain: company.domain,
-                    snippet: company.snippet || '',
-                    content: content.slice(0, MAX_CONTENT_PER_COMPANY),
-                    emailCandidates: candidates.emails,
-                    phoneCandidates: candidates.phones,
-                    preScannedHeadcount: headcount?.value || null,
-                };
-            });
+            const payload = batch.map(({ company, content }, i) => ({
+                name: company.name,
+                domain: company.domain,
+                snippet: company.snippet || '',
+                content: content.slice(0, MAX_CONTENT_PER_COMPANY),
+                emailCandidates: scans[i].candidates.emails,
+                phoneCandidates: scans[i].candidates.phones,
+                preScannedHeadcount: scans[i].headcount?.value || null,
+            }));
 
             const completion = await openai.chat.completions.create({
                 model: MODEL,
@@ -510,19 +586,19 @@ async function parseBatch(batch, userMessage) {
 
             const normalized = batch.map((entry, i) => {
                 const raw = rawCompanies[i];
+                const { candidates, headcount } = scans[i];
 
                 if (!raw || typeof raw !== 'object') {
-                    return normalizeCompany({}, entry.company);
+                    return normalizeCompany({}, entry.company, candidates);
                 }
 
                 // Pre-scan headcount overrides AI's estimate if present
-                const headcount = scanHeadcount(entry.content || '');
                 if (headcount && headcount.value) {
                     raw.companySize = headcount.value;
-                    raw.sizeStatus = 'verified';
+                    raw.companySizeStatus = 'verified';
                 }
 
-                return normalizeCompany(raw, entry.company);
+                return normalizeCompany(raw, entry.company, candidates);
             });
 
             console.log(
@@ -540,7 +616,9 @@ async function parseBatch(batch, userMessage) {
 
     console.warn('[FieldParser] All AI attempts failed for this batch');
 
-    return batch.map(({ company }) => normalizeCompany({}, company));
+    return batch.map(({ company }, i) =>
+        normalizeCompany({}, company, scans[i].candidates)
+    );
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -551,7 +629,12 @@ async function retryCompany(company, content, userMessage) {
     const missing = [];
     if (!company.industry) missing.push('industry');
     if (!company.location) missing.push('location');
-    if (!company.companySize) missing.push('companySize');
+    if (
+        !company.companySize ||
+        company.companySize === SIZE_NOT_CONFIRMED
+    ) {
+        missing.push('companySize');
+    }
     if (!company.email) missing.push('email');
     if (!company.companyInformation) missing.push('companyInformation');
     if (!company.phoneNumber) missing.push('phoneNumber');
@@ -606,16 +689,31 @@ async function retryCompany(company, content, userMessage) {
             merged.location = filled.location.trim();
         }
         if (filled.companySize && typeof filled.companySize === 'string' && filled.companySize.trim()) {
-            merged.companySize = normalizeBand(filled.companySize) || '1-10';
-            merged.sizeStatus = filled.sizeStatus === 'verified' ? 'verified' : 'estimated';
+            const rawStatus =
+                filled.companySizeStatus !== undefined
+                    ? filled.companySizeStatus
+                    : filled.sizeStatus;
+            const built = buildCompanySize(filled.companySize, rawStatus);
+
+            // Only overwrite when the AI produced a usable band.
+            if (built.companySizeStatus !== 'unknown') {
+                merged.companySize = built.companySize;
+                merged.companySizeStatus = built.companySizeStatus;
+            }
         }
-        if (filled.email && typeof filled.email === 'string' && filled.email.trim()) {
-            merged.email = filled.email.trim();
+
+        // Email and phone must be in the pre-scanned candidates.
+        const validEmail = matchEmailCandidate(filled.email, candidates);
+        if (validEmail) {
+            merged.email = validEmail;
             merged.emailStatus = 'verified';
         }
-        if (filled.phoneNumber && typeof filled.phoneNumber === 'string' && filled.phoneNumber.trim()) {
-            merged.phoneNumber = filled.phoneNumber.trim();
+
+        const validPhone = matchPhoneCandidate(filled.phoneNumber, candidates);
+        if (validPhone) {
+            merged.phoneNumber = validPhone;
         }
+
         if (filled.companyInformation && typeof filled.companyInformation === 'string' && filled.companyInformation.trim()) {
             merged.companyInformation = filled.companyInformation.trim();
             merged.informationStatus = 'estimated';
@@ -712,8 +810,10 @@ async function fieldParserRequest(extractOutput, message) {
 
             const retried = await Promise.all(
                 parallel.map((c) => {
+                    // Match by the ORIGINAL source name, not the AI's
+                    // returned companyName, so the right content is used.
                     const original = companies.find(
-                        (e) => e.name === c.companyName
+                        (e) => e.name === c._sourceName
                     );
                     const content = original?.content || '';
                     return retryCompany(c, content, message);
@@ -723,47 +823,28 @@ async function fieldParserRequest(extractOutput, message) {
             retryResults.push(...retried);
         }
 
-        const retriedByName = new Map(
-            retryResults.map((c) => [c.companyName, c])
+        const retriedBySource = new Map(
+            retryResults.map((c) => [c._sourceName, c])
         );
 
         for (let i = 0; i < allParsed.length; i++) {
-            const retried = retriedByName.get(allParsed[i].companyName);
+            const retried = retriedBySource.get(allParsed[i]._sourceName);
             if (retried) allParsed[i] = retried;
         }
     }
 
-    const qualified = allParsed.filter(
-        (c) => countPopulatedFields(c) >= MIN_FIELDS_POPULATED
-    );
-
-    console.log(
-        `[FieldParser] ${qualified.length}/${allParsed.length} companies meet ${MIN_FIELDS_POPULATED}-field threshold`
-    );
-
-    const sorted = [...qualified].sort(
-        (a, b) => countPopulatedFields(b) - countPopulatedFields(a)
-    );
-
-    const finalCompanies = sorted.slice(0, TARGET_FINAL_COMPANIES);
-
-    const cleaned = finalCompanies.map((c) => {
-        const { _snippet, _reason, ...rest } = c;
-        return rest;
-    });
+    // Return EVERY parsed company. Free.js decides which are complete
+    // and which are partial, so nothing is truncated or dropped here.
+    const cleaned = allParsed.map(stripInternalFields);
 
     const elapsed = Date.now() - startedAt;
 
     console.log(
-        `[FieldParser] Finished in ${elapsed}ms — ` +
-        `${allParsed.length} parsed, ${qualified.length} qualified, ${cleaned.length} final`
+        `[FieldParser] Finished in ${elapsed}ms — ${cleaned.length} companies returned`
     );
 
     return {
-        companies: cleaned.length > 0 ? cleaned : allParsed.map((c) => {
-            const { _snippet, _reason, ...rest } = c;
-            return rest;
-        }),
+        companies: cleaned,
     };
 }
 
