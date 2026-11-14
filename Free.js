@@ -18,8 +18,7 @@ const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 // PIPELINE TARGETS
 // ────────────────────────────────────────────────────────────────
 
-const TARGET_COMPLETE = 10;
-const MIN_ACCEPTABLE_COMPLETE = 9;
+const TARGET_VALID = 10;
 const MAX_TAVILY_SEARCHES = 90;       // hard ceiling
 
 // Round 1 only processes this many candidates, so budget is left
@@ -30,12 +29,15 @@ const ROUND1_MAX_CANDIDATES = 25;
 const MAX_EXTRA_ROUNDS = 4;
 const MAX_RESTARTS = 2;               // fresh searches from Seeker
 const ROUND_BUDGET_FLOOR = 15;        // min budget to run a leftover round
-const RESTART_BUDGET_FLOOR = 30;      // min budget to start a fresh search
+const RESTART_BUDGET_FLOOR = 25;      // min budget to start a fresh search
 const EXTRA_BATCH_SIZE = 15;
 
 // Must match MAX_URLS_PER_COMPANY in ContactFinder.js.
 const URLS_PER_COMPANY_ESTIMATE = 5;
 const URLS_PER_EXTRACT_CALL = 20;
+
+// Max rejected companies logged per batch (keeps logs readable).
+const MAX_REJECT_LOG_LINES = 15;
 
 // ────────────────────────────────────────────────────────────────
 // STAGE IDs
@@ -108,96 +110,49 @@ function normDomain(v) {
 }
 
 // ────────────────────────────────────────────────────────────────
-// COMPLETE-COMPANY CHECK
+// VALID-LEAD CHECK
 // ────────────────────────────────────────────────────────────────
 //
-// A company is "complete" when all 13 fields are present AND the
-// critical fields (email, phone) are real:
-//   - email must be verified (found in the page content)
-//   - phone must be present (found in the page content)
-//   - companySize may be verified OR estimated, but not unknown
-//   - companyInformation may be verified OR estimated (snippet-based)
+// REQUIRED (all 9 must be present, otherwise the company is dropped):
+//   companyName, officialWebsite, companyInformation, industry,
+//   location, email (verified), whyMatched, sourceUrls, lastVerified
+//
+// OPTIONAL (never blocks a company):
+//   phoneNumber, companySize
 
-function hasVerifiedEmailAndPhone(c) {
-    if (!c || typeof c !== 'object') return false;
-
-    const hasVerifiedEmail =
-        typeof c.email === 'string' &&
-        c.email.trim().length > 0 &&
-        c.emailStatus === 'verified';
-
-    const hasRealPhone =
-        typeof c.phoneNumber === 'string' &&
-        c.phoneNumber.trim().length > 0;
-
-    return hasVerifiedEmail && hasRealPhone;
+function hasText(v) {
+    return typeof v === 'string' && v.trim().length > 0;
 }
 
-function hasAll13Fields(c) {
-    if (!c || typeof c !== 'object') return false;
+function hasRealText(v) {
+    return hasText(v) && v.trim() !== 'Not confirmed.' && v.trim() !== 'Not found.';
+}
 
-    // ── Critical fields: must be REAL ──
-    if (!hasVerifiedEmailAndPhone(c)) return false;
+// Returns the list of required fields that are missing. Empty = valid.
+function missingRequiredFields(c) {
+    if (!c || typeof c !== 'object') return ['everything'];
 
-    // ── Structural fields: must be present ──
-    const hasName =
-        typeof c.companyName === 'string' &&
-        c.companyName.trim().length > 0 &&
-        c.companyName !== 'Unknown Company';
+    const missing = [];
 
-    const hasDomain =
-        typeof c.officialWebsite === 'string' &&
-        c.officialWebsite.trim().length > 0;
-
-    const hasWhyMatched =
-        typeof c.whyMatched === 'string' &&
-        c.whyMatched.trim().length > 0;
-
-    const hasSources =
-        Array.isArray(c.sourceUrls) && c.sourceUrls.length > 0;
-
-    const hasLastVerified =
-        typeof c.lastVerified === 'string' && c.lastVerified.length > 0;
-
-    if (!hasName || !hasDomain || !hasWhyMatched || !hasSources || !hasLastVerified) {
-        return false;
+    if (!hasText(c.companyName) || c.companyName === 'Unknown Company') {
+        missing.push('companyName');
     }
+    if (!hasText(c.officialWebsite)) missing.push('officialWebsite');
+    if (!hasRealText(c.companyInformation)) missing.push('companyInformation');
+    if (!hasRealText(c.industry)) missing.push('industry');
+    if (!hasRealText(c.location)) missing.push('location');
+    if (!hasText(c.email) || c.emailStatus !== 'verified') missing.push('email');
+    if (!hasText(c.whyMatched)) missing.push('whyMatched');
+    if (!Array.isArray(c.sourceUrls) || c.sourceUrls.length === 0) {
+        missing.push('sourceUrls');
+    }
+    if (!hasText(c.lastVerified)) missing.push('lastVerified');
 
-    // ── Descriptive fields ──
-    const hasIndustry =
-        typeof c.industry === 'string' &&
-        c.industry.trim().length > 0 &&
-        c.industry !== 'Not confirmed.';
-
-    const hasLocation =
-        typeof c.location === 'string' &&
-        c.location.trim().length > 0 &&
-        c.location !== 'Not confirmed.';
-
-    const hasCompanySize =
-        typeof c.companySize === 'string' &&
-        c.companySize.trim().length > 0 &&
-        c.companySize !== 'Not confirmed.' &&
-        (c.companySizeStatus === 'verified' ||
-         c.companySizeStatus === 'estimated');
-
-    const hasInformation =
-        typeof c.companyInformation === 'string' &&
-        c.companyInformation.trim().length > 0;
-
-    return hasIndustry && hasLocation && hasCompanySize && hasInformation;
+    return missing;
 }
 
-// A partial company is incomplete but still has a domain, a verified
-// email and a real phone number.
-function isQualifiedPartial(c) {
-    if (!c || typeof c !== 'object') return false;
-
-    const hasDomain =
-        typeof c.officialWebsite === 'string' &&
-        c.officialWebsite.trim().length > 0;
-
-    return hasDomain && hasVerifiedEmailAndPhone(c);
+function isValidLead(c) {
+    return missingRequiredFields(c).length === 0;
 }
 
 // Removes duplicate companies (same domain, or same name when there
@@ -424,6 +379,20 @@ async function generateFreeResponse(
         if (n && seenNames.has(n)) return false;
         if (d && seenDomains.has(d)) return false;
         return true;
+    }
+
+    // Logs exactly which required fields each rejected company is missing.
+    function logRejected(label, rejectedList) {
+        if (!Array.isArray(rejectedList) || rejectedList.length === 0) return;
+
+        const lines = rejectedList
+            .slice(0, MAX_REJECT_LOG_LINES)
+            .map((c) => `${c?.companyName || 'unknown'}: missing ${missingRequiredFields(c).join(', ')}`);
+
+        log.progress(`${label} rejected`, {
+            count: rejectedList.length,
+            details: lines,
+        });
     }
 
     // Runs one batch through Resolver → ContactFinder → Extract →
@@ -660,15 +629,17 @@ async function generateFreeResponse(
         const allParsed = Array.isArray(parserOutput?.companies) ? parserOutput.companies : [];
         for (const c of allParsed) markSeen(c);
 
-        let complete = allParsed.filter(hasAll13Fields);
-        let incomplete = allParsed.filter((c) => !hasAll13Fields(c));
+        let valid = allParsed.filter(isValidLead);
+        const round1Rejected = allParsed.filter((c) => !isValidLead(c));
+        let rejectedCount = round1Rejected.length;
 
         log.progress('s5 round 1 tally', {
             parsed: allParsed.length,
-            complete: complete.length,
-            incomplete: incomplete.length,
+            valid: valid.length,
+            rejected: rejectedCount,
             searchesUsed: counter.get(),
         });
+        logRejected('s5 round 1', round1Rejected);
 
         // ══════════════════════════════════════════════════════════
         // EXTRA ROUNDS — leftover candidates first, then fresh searches
@@ -679,7 +650,7 @@ async function generateFreeResponse(
         //      with new queries, de-duplicated against everything seen.
         //
         // Stops when:
-        //   - complete >= TARGET_COMPLETE (10)
+        //   - valid >= TARGET_VALID (10)
         //   - MAX_EXTRA_ROUNDS reached
         //   - budget is below the floor for the next step
         //   - no new companies can be found (restarts used up)
@@ -688,7 +659,7 @@ async function generateFreeResponse(
         let restarts = 0;
 
         while (
-            complete.length < TARGET_COMPLETE &&
+            valid.length < TARGET_VALID &&
             extraRounds < MAX_EXTRA_ROUNDS
         ) {
             // ── Need new candidates? Start a fresh search ──
@@ -708,13 +679,11 @@ async function generateFreeResponse(
                 restarts++;
 
                 log.progress(`s5 restart ${restarts} — fresh search`, {
-                    complete: complete.length,
+                    valid: valid.length,
                     searchesRemaining: counter.remaining(),
                 });
 
-                const foundNames = [...complete, ...incomplete]
-                    .map((c) => c?.companyName)
-                    .filter((n) => typeof n === 'string' && n.trim().length > 0);
+                const foundNames = Array.from(seenNames);
 
                 let freshSeeker = null;
                 try {
@@ -792,7 +761,7 @@ async function generateFreeResponse(
             remainingCandidates = remainingCandidates.slice(batch.length);
 
             log.progress(`s5 extra round ${extraRounds} — starting`, {
-                complete: complete.length,
+                valid: valid.length,
                 batchSize: batch.length,
                 estimatedCost: estimateRoundCost(batch),
                 remainingCandidates: remainingCandidates.length,
@@ -802,56 +771,32 @@ async function generateFreeResponse(
 
             const extraParsed = await runBatch(batch, `s5 extra round ${extraRounds}`);
 
-            const extraComplete = extraParsed.filter(hasAll13Fields);
-            const extraIncomplete = extraParsed.filter((c) => !hasAll13Fields(c));
+            const extraValid = extraParsed.filter(isValidLead);
+            const extraRejected = extraParsed.filter((c) => !isValidLead(c));
 
-            complete = complete.concat(extraComplete);
-            incomplete = incomplete.concat(extraIncomplete);
+            valid = valid.concat(extraValid);
+            rejectedCount += extraRejected.length;
 
             log.done(`s5 extra round ${extraRounds}`, {
-                extraComplete: extraComplete.length,
-                totalComplete: complete.length,
+                extraValid: extraValid.length,
+                totalValid: valid.length,
                 searchesUsed: counter.get(),
             });
+            logRejected(`s5 extra round ${extraRounds}`, extraRejected);
         }
 
         // ══════════════════════════════════════════════════════════
         // FINAL ASSEMBLY
-        //   1. Take complete companies, up to 10 (de-duplicated).
-        //   2. If fewer than 10, fill with partials that still have
-        //      a domain + verified email + real phone.
-        //   3. Return what is available — never invent companies.
+        //   Only valid leads are output (all 9 required fields present).
+        //   Phone and company size are optional. Nothing is padded.
         // ══════════════════════════════════════════════════════════
-        const uniqueComplete = dedupeCompanies(complete);
-        const completeKeys = new Set(
-            uniqueComplete.map((c) => normDomain(c.officialWebsite) || normName(c.companyName))
-        );
-        const uniqueIncomplete = dedupeCompanies(incomplete).filter((c) => {
-            const key = normDomain(c.officialWebsite) || normName(c.companyName);
-            return !completeKeys.has(key);
-        });
-
-        const finalCompanies = [];
-
-        for (const c of uniqueComplete) {
-            if (finalCompanies.length >= TARGET_COMPLETE) break;
-            finalCompanies.push(c);
-        }
-
-        const completeCount = finalCompanies.length;
-
-        for (const c of uniqueIncomplete) {
-            if (finalCompanies.length >= TARGET_COMPLETE) break;
-            if (isQualifiedPartial(c)) finalCompanies.push(c);
-        }
-
-        const incompleteCount = finalCompanies.length - completeCount;
+        const finalCompanies = dedupeCompanies(valid).slice(0, TARGET_VALID);
+        const validCount = finalCompanies.length;
 
         log.progress('final assembly', {
-            complete: completeCount,
-            partial: incompleteCount,
-            finalTotal: finalCompanies.length,
-            metTarget: completeCount >= MIN_ACCEPTABLE_COMPLETE,
+            valid: validCount,
+            rejectedTotal: rejectedCount,
+            metTarget: validCount >= TARGET_VALID,
             extraRounds,
             restarts,
             searchesUsed: counter.get(),
@@ -861,27 +806,28 @@ async function generateFreeResponse(
         // Save BEFORE emit
         await saveLeadBeforeEmit(userId, leadQuery, finalCompanies, log);
 
+        // completeCount / incompleteCount are kept for frontend compatibility.
         emit(STAGE_IDS.COMPANY_DATA, {
             status: 'completed',
             data: {
                 companies: finalCompanies,
-                completeCount,
-                incompleteCount,
+                completeCount: validCount,
+                incompleteCount: 0,
             },
         });
 
         const reply = formatReply(finalCompanies);
         const meta = {
             companies: finalCompanies,
-            completeCount,
-            incompleteCount,
+            completeCount: validCount,
+            incompleteCount: 0,
             searchesUsed: counter.get(),
         };
 
         emit(STAGE_IDS.DONE, { completed: true });
         log.done('request', {
             companies: meta.companies.length,
-            complete: meta.completeCount,
+            valid: validCount,
             searchesUsed: meta.searchesUsed,
         });
 
