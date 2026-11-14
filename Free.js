@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (6-stage pipeline + completion + restarts)
+// Free.js — Orchestrator (6-stage pipeline + completion + restarts + top-up)
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -19,7 +19,7 @@ const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 // ────────────────────────────────────────────────────────────────
 
 const TARGET_VALID = 10;
-const MAX_TAVILY_SEARCHES = 90;       // hard ceiling
+const MAX_TAVILY_SEARCHES = 90;       // ceiling for the main pipeline
 
 // Round 1 only processes this many candidates, so budget is left
 // for extra rounds and fresh restarts.
@@ -31,6 +31,17 @@ const MAX_RESTARTS = 2;               // fresh searches from Seeker
 const ROUND_BUDGET_FLOOR = 15;        // min budget to run a leftover round
 const RESTART_BUDGET_FLOOR = 25;      // min budget to start a fresh search
 const EXTRA_BATCH_SIZE = 15;
+
+// ── Top-up pass ──
+// Runs ONLY when the main pipeline ends with fewer than TARGET_VALID
+// valid companies. It gets its own budget, counted from the moment it
+// starts, so a search that reaches 10 costs nothing extra.
+// Worst case total = credits used by the main pipeline + TOPUP_BUDGET.
+const TOPUP_BUDGET = 30;
+const TOPUP_MIN_BUDGET = 15;          // min budget to start a top-up step
+const MAX_TOPUP_ROUNDS = 2;
+const MAX_TOPUP_RESTARTS = 2;         // fresh searches allowed in top-up
+const TOPUP_CANDIDATES_PER_MISSING = 4; // candidates to try per missing slot
 
 // Must match MAX_URLS_PER_COMPANY in ContactFinder.js.
 const URLS_PER_COMPANY_ESTIMATE = 5;
@@ -316,14 +327,21 @@ async function saveHistoryBeforePipeline(userId, query, log) {
 // ────────────────────────────────────────────────────────────────
 // SEARCH COUNTER
 // ────────────────────────────────────────────────────────────────
+//
+// The ceiling can be raised once, for the top-up pass, so the top-up
+// has its own budget counted from the moment it starts.
 
 function makeSearchCounter() {
     let used = 0;
+    let ceiling = MAX_TAVILY_SEARCHES;
+
     return {
         add(n = 1) { used += n; return used; },
         get() { return used; },
-        remaining() { return MAX_TAVILY_SEARCHES - used; },
-        canAfford(n) { return used + n <= MAX_TAVILY_SEARCHES; },
+        remaining() { return ceiling - used; },
+        canAfford(n) { return used + n <= ceiling; },
+        setCeiling(n) { ceiling = n; },
+        getCeiling() { return ceiling; },
     };
 }
 
@@ -362,8 +380,11 @@ async function generateFreeResponse(
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
     // ── Seen-company tracking (de-duplication across ALL rounds) ──
+    // Includes rejected companies, so no credits are ever spent on a
+    // company that was already tried.
     const seenNames = new Set();
     const seenDomains = new Set();
+    const usedQueries = [];
 
     function markSeen(c) {
         const n = normName(c?.name || c?.companyName);
@@ -445,6 +466,62 @@ async function generateFreeResponse(
         return parsed;
     }
 
+    // Runs a FRESH SEARCH: Seeker (new queries, excluding everything
+    // seen so far) → CandidateBuilder → de-duplicate.
+    // Returns an array of new candidates (possibly empty), or null if
+    // the search itself failed.
+    async function fetchFreshCandidates(label, roundNumber) {
+        let freshSeeker = null;
+        try {
+            freshSeeker = await seekerRequest(message, {
+                round: roundNumber,
+                excludeCompanies: Array.from(seenNames),
+                previousQueries: usedQueries,
+            });
+            counter.add(
+                Array.isArray(freshSeeker?.searches) ? freshSeeker.searches.length : 0
+            );
+            if (Array.isArray(freshSeeker?.searches)) {
+                usedQueries.push(...freshSeeker.searches);
+            }
+        } catch (err) {
+            log.fail(`${label} seeker`, err);
+            return null;
+        }
+
+        if (!Array.isArray(freshSeeker?.searches)) {
+            log.progress(`${label} — seeker returned no searches`);
+            return null;
+        }
+
+        let freshCandidateOutput = null;
+        try {
+            freshCandidateOutput = await candidateBuilderRequest(freshSeeker, message);
+        } catch (err) {
+            log.fail(`${label} candidates`, err);
+            return null;
+        }
+
+        const freshRaw = Array.isArray(freshCandidateOutput?.companies)
+            ? freshCandidateOutput.companies
+            : [];
+
+        const freshUnique = [];
+        for (const c of freshRaw) {
+            if (!isNewCandidate(c)) continue;
+            markSeen(c);
+            freshUnique.push(c);
+        }
+
+        log.progress(`${label} — new candidates`, {
+            raw: freshRaw.length,
+            newAfterDedupe: freshUnique.length,
+            searchesUsed: counter.get(),
+        });
+
+        return freshUnique;
+    }
+
     try {
         await saveHistoryBeforePipeline(userId, leadQuery, log);
 
@@ -453,8 +530,6 @@ async function generateFreeResponse(
         // ══════════════════════════════════════════════════════════
         log.start('s1 understanding');
         emit(STAGE_IDS.UNDERSTANDING, { status: 'processing' });
-
-        const usedQueries = [];
 
         let seekerOutput = null;
         try {
@@ -644,11 +719,6 @@ async function generateFreeResponse(
         // ══════════════════════════════════════════════════════════
         // EXTRA ROUNDS — leftover candidates first, then fresh searches
         //
-        // Each pass of the loop is one extra round:
-        //   1. If leftover candidates exist → process the next batch.
-        //   2. Otherwise start a FRESH SEARCH (Seeker → CandidateBuilder)
-        //      with new queries, de-duplicated against everything seen.
-        //
         // Stops when:
         //   - valid >= TARGET_VALID (10)
         //   - MAX_EXTRA_ROUNDS reached
@@ -683,59 +753,14 @@ async function generateFreeResponse(
                     searchesRemaining: counter.remaining(),
                 });
 
-                const foundNames = Array.from(seenNames);
+                const fresh = await fetchFreshCandidates(
+                    `s5 restart ${restarts}`,
+                    restarts + 1
+                );
 
-                let freshSeeker = null;
-                try {
-                    freshSeeker = await seekerRequest(message, {
-                        round: restarts + 1,
-                        excludeCompanies: foundNames,
-                        previousQueries: usedQueries,
-                    });
-                    counter.add(
-                        Array.isArray(freshSeeker?.searches) ? freshSeeker.searches.length : 0
-                    );
-                    if (Array.isArray(freshSeeker?.searches)) {
-                        usedQueries.push(...freshSeeker.searches);
-                    }
-                } catch (err) {
-                    log.fail(`s5 restart ${restarts} seeker`, err);
-                    continue;
-                }
+                if (!fresh || fresh.length === 0) continue;
 
-                if (!Array.isArray(freshSeeker?.searches)) {
-                    log.progress(`s5 restart ${restarts} — seeker returned no searches`);
-                    continue;
-                }
-
-                let freshCandidateOutput = null;
-                try {
-                    freshCandidateOutput = await candidateBuilderRequest(freshSeeker, message);
-                } catch (err) {
-                    log.fail(`s5 restart ${restarts} candidates`, err);
-                    continue;
-                }
-
-                const freshRaw = Array.isArray(freshCandidateOutput?.companies)
-                    ? freshCandidateOutput.companies
-                    : [];
-
-                const freshUnique = [];
-                for (const c of freshRaw) {
-                    if (!isNewCandidate(c)) continue;
-                    markSeen(c);
-                    freshUnique.push(c);
-                }
-
-                log.progress(`s5 restart ${restarts} — new candidates`, {
-                    raw: freshRaw.length,
-                    newAfterDedupe: freshUnique.length,
-                    searchesUsed: counter.get(),
-                });
-
-                if (freshUnique.length === 0) continue;
-
-                remainingCandidates = freshUnique;
+                remainingCandidates = fresh;
             } else if (counter.remaining() < ROUND_BUDGET_FLOOR) {
                 log.progress('s5 extra round skipped — budget below floor', {
                     remaining: counter.remaining(),
@@ -786,6 +811,124 @@ async function generateFreeResponse(
         }
 
         // ══════════════════════════════════════════════════════════
+        // TOP-UP PASS — only when the main pipeline ended below 10
+        //
+        //   - Keeps every valid company already found.
+        //   - Gets its own TOPUP_BUDGET, counted from this moment.
+        //   - Targeted: tries only enough candidates to fill the
+        //     missing slots.
+        //   - Never retries a company already seen (valid or rejected).
+        //   - New valid companies are merged in and capped at 10.
+        // ══════════════════════════════════════════════════════════
+        let topupRounds = 0;
+        let topupRestarts = 0;
+        const validBeforeTopup = dedupeCompanies(valid).length;
+        const creditsBeforeTopup = counter.get();
+
+        if (dedupeCompanies(valid).length < TARGET_VALID) {
+            counter.setCeiling(counter.get() + TOPUP_BUDGET);
+
+            log.progress('s5 top-up — starting', {
+                valid: validBeforeTopup,
+                missing: TARGET_VALID - validBeforeTopup,
+                topupBudget: counter.remaining(),
+                leftoverCandidates: remainingCandidates.length,
+            });
+
+            while (
+                dedupeCompanies(valid).length < TARGET_VALID &&
+                topupRounds < MAX_TOPUP_ROUNDS
+            ) {
+                if (counter.remaining() < TOPUP_MIN_BUDGET) {
+                    log.progress('s5 top-up stopped — budget below floor', {
+                        remaining: counter.remaining(),
+                        floor: TOPUP_MIN_BUDGET,
+                    });
+                    break;
+                }
+
+                // Need candidates? Use leftovers first, then a fresh search.
+                if (remainingCandidates.length === 0) {
+                    if (topupRestarts >= MAX_TOPUP_RESTARTS) {
+                        log.progress('s5 top-up stopped — no more fresh searches', {
+                            topupRestarts,
+                        });
+                        break;
+                    }
+
+                    topupRestarts++;
+
+                    log.progress(`s5 top-up fresh search ${topupRestarts}`, {
+                        valid: dedupeCompanies(valid).length,
+                        topupRemaining: counter.remaining(),
+                    });
+
+                    const fresh = await fetchFreshCandidates(
+                        `s5 top-up fresh ${topupRestarts}`,
+                        restarts + topupRestarts + 1
+                    );
+
+                    if (!fresh || fresh.length === 0) continue;
+
+                    remainingCandidates = fresh;
+                }
+
+                // Targeted batch: only enough to fill the missing slots.
+                const missing = TARGET_VALID - dedupeCompanies(valid).length;
+                const targetedSize = Math.min(
+                    EXTRA_BATCH_SIZE,
+                    Math.max(missing * TOPUP_CANDIDATES_PER_MISSING, 6)
+                );
+
+                const batch = remainingCandidates.slice(0, targetedSize);
+                while (batch.length > 0 && estimateRoundCost(batch) > counter.remaining()) {
+                    batch.pop();
+                }
+
+                if (batch.length === 0) {
+                    log.progress('s5 top-up stopped — batch does not fit budget', {
+                        remaining: counter.remaining(),
+                    });
+                    break;
+                }
+
+                topupRounds++;
+                remainingCandidates = remainingCandidates.slice(batch.length);
+
+                log.progress(`s5 top-up round ${topupRounds} — starting`, {
+                    valid: dedupeCompanies(valid).length,
+                    missing,
+                    batchSize: batch.length,
+                    estimatedCost: estimateRoundCost(batch),
+                    topupRemaining: counter.remaining(),
+                });
+
+                const topupParsed = await runBatch(batch, `s5 top-up round ${topupRounds}`);
+
+                const topupValid = topupParsed.filter(isValidLead);
+                const topupRejected = topupParsed.filter((c) => !isValidLead(c));
+
+                valid = valid.concat(topupValid);
+                rejectedCount += topupRejected.length;
+
+                log.done(`s5 top-up round ${topupRounds}`, {
+                    topupValid: topupValid.length,
+                    totalValid: dedupeCompanies(valid).length,
+                    searchesUsed: counter.get(),
+                });
+                logRejected(`s5 top-up round ${topupRounds}`, topupRejected);
+            }
+
+            log.progress('s5 top-up — finished', {
+                validBefore: validBeforeTopup,
+                validAfter: dedupeCompanies(valid).length,
+                topupRounds,
+                topupRestarts,
+                topupCreditsUsed: counter.get() - creditsBeforeTopup,
+            });
+        }
+
+        // ══════════════════════════════════════════════════════════
         // FINAL ASSEMBLY
         //   Only valid leads are output (all 9 required fields present).
         //   Phone and company size are optional. Nothing is padded.
@@ -799,8 +942,9 @@ async function generateFreeResponse(
             metTarget: validCount >= TARGET_VALID,
             extraRounds,
             restarts,
+            topupRounds,
+            topupRestarts,
             searchesUsed: counter.get(),
-            searchesRemaining: counter.remaining(),
         });
 
         // Save BEFORE emit
