@@ -1,7 +1,9 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (6-stage pipeline + completion + restarts + top-up)
+// Free.js — Orchestrator (gate → paid pipeline → completion → restarts → top-up)
 // ────────────────────────────────────────────────────────────────
 'use strict';
+
+const OpenAI = require('openai');
 
 const seekerRequest           = require('./Seeker');
 const candidateBuilderRequest = require('./CandidateBuilder');
@@ -21,38 +23,48 @@ const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const TARGET_VALID = 10;
 const MAX_TAVILY_SEARCHES = 90;       // ceiling for the main pipeline
 
-// Round 1 only processes this many candidates, so budget is left
+// ── Pool gate ──
+// The paid stages only run once the pre-verified pool reaches this size.
+const POOL_TARGET = 20;
+const MAX_POOL_RESTARTS = 1;          // deeper fresh searches to fill the pool
+
+// Round 1 only processes this many gated candidates, so budget is left
 // for extra rounds and fresh restarts.
 const ROUND1_MAX_CANDIDATES = 25;
 
 // Extra rounds = leftover-candidate rounds + fresh-search restarts.
 const MAX_EXTRA_ROUNDS = 4;
-const MAX_RESTARTS = 2;               // fresh searches from Seeker
-const ROUND_BUDGET_FLOOR = 15;        // min budget to run a leftover round
-const RESTART_BUDGET_FLOOR = 25;      // min budget to start a fresh search
+const MAX_RESTARTS = 2;
+const ROUND_BUDGET_FLOOR = 15;
+const RESTART_BUDGET_FLOOR = 25;
 const EXTRA_BATCH_SIZE = 15;
 
 // ── Top-up pass ──
-// Runs ONLY when the main pipeline ends with fewer than TARGET_VALID
-// valid companies. It gets its own budget, counted from the moment it
-// starts, so a search that reaches 10 costs nothing extra.
-// Worst case total = credits used by the main pipeline + TOPUP_BUDGET.
 const TOPUP_BUDGET = 30;
-const TOPUP_MIN_BUDGET = 15;          // min budget to start a top-up step
+const TOPUP_MIN_BUDGET = 15;
 const MAX_TOPUP_ROUNDS = 2;
-const MAX_TOPUP_RESTARTS = 2;         // fresh searches allowed in top-up
-const TOPUP_CANDIDATES_PER_MISSING = 4; // candidates to try per missing slot
+const MAX_TOPUP_RESTARTS = 2;
+const TOPUP_CANDIDATES_PER_MISSING = 4;
 
 // Must match MAX_URLS_PER_COMPANY in ContactFinder.js.
 const URLS_PER_COMPANY_ESTIMATE = 5;
 const URLS_PER_EXTRACT_CALL = 20;
 
-// Max rejected companies logged per batch (keeps logs readable).
 const MAX_REJECT_LOG_LINES = 15;
 
-// ────────────────────────────────────────────────────────────────
-// STAGE IDs
-// ────────────────────────────────────────────────────────────────
+// ── Gate settings ──
+const GATE_MODEL = 'gpt-4o-mini';
+const GATE_BATCH_SIZE = 20;
+
+// Directory, aggregator and social domains. Never a company's own site.
+const AGGREGATOR_DOMAINS = [
+    'linkedin.com', 'crunchbase.com', 'yelp.com', 'facebook.com',
+    'twitter.com', 'x.com', 'instagram.com', 'youtube.com', 'wikipedia.org',
+    'glassdoor.com', 'indeed.com', 'bloomberg.com', 'reuters.com',
+    'techcrunch.com', 'forbes.com', 'clutch.co', 'g2.com', 'capterra.com',
+    'trustpilot.com', 'yellowpages.com', 'bbb.org', 'dnb.com', 'zoominfo.com',
+    'tavily.com', 'medium.com', 'reddit.com', 'quora.com', 'pinterest.com',
+];
 
 const STAGE_IDS = {
     UNDERSTANDING:  's1',
@@ -63,6 +75,8 @@ const STAGE_IDS = {
     DONE:           'done',
     ERROR:          'error',
 };
+
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
 // ────────────────────────────────────────────────────────────────
 // TIMING LOGGER
@@ -89,22 +103,16 @@ function makeLogger(context) {
 }
 
 // ────────────────────────────────────────────────────────────────
-// CITY EXTRACTION
+// CITY + NORMALIZERS
 // ────────────────────────────────────────────────────────────────
 
 function extractCity(message) {
     if (typeof message !== 'string') return '';
-
     const match = message.match(
         /\b(?:in|at|near)\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)*)/
     );
-
     return match ? match[1].trim() : '';
 }
-
-// ────────────────────────────────────────────────────────────────
-// NAME + DOMAIN NORMALIZERS (used for de-duplication)
-// ────────────────────────────────────────────────────────────────
 
 function normName(v) {
     return typeof v === 'string' ? v.trim().toLowerCase() : '';
@@ -118,6 +126,122 @@ function normDomain(v) {
         .replace(/^https?:\/\//, '')
         .replace(/^www\./, '')
         .split('/')[0];
+}
+
+// ────────────────────────────────────────────────────────────────
+// GATE — LAYER 1 (free checks)
+// ────────────────────────────────────────────────────────────────
+//
+// Returns null when the candidate passes, or a reason string when it
+// should be dropped. Uses only fields already on the candidate.
+
+function isAggregatorDomain(domain) {
+    if (!domain) return false;
+    return AGGREGATOR_DOMAINS.some(
+        (bad) => domain === bad || domain.endsWith(`.${bad}`)
+    );
+}
+
+function gateLayer1Reason(c, city, industryTerms) {
+    const domain = normDomain(c?.likelyDomain || c?.domain || c?.officialWebsite);
+    const name = normName(c?.name);
+    const snippet = `${c?.snippet || ''} ${c?.reason || ''}`.toLowerCase();
+
+    if (!name && !domain) return 'no name or domain';
+    if (domain && isAggregatorDomain(domain)) return 'aggregator/directory domain';
+
+    const cityLower = city.toLowerCase();
+    const mentionsCity = !cityLower || name.includes(cityLower) || snippet.includes(cityLower) || domain.includes(cityLower);
+    if (!mentionsCity) return `no mention of "${city}"`;
+
+    const mentionsIndustry =
+        industryTerms.length === 0 ||
+        industryTerms.some((t) => name.includes(t) || snippet.includes(t) || domain.includes(t));
+    if (!mentionsIndustry) return 'no industry term in name or snippet';
+
+    return null;
+}
+
+// Pulls simple industry terms from the message: words longer than 3
+// letters that are not stopwords or the city.
+const STOPWORDS = new Set([
+    'companies', 'company', 'find', 'show', 'give', 'list', 'with', 'that',
+    'have', 'from', 'about', 'their', 'there', 'some', 'best', 'top', 'more',
+    'please', 'need', 'want', 'looking', 'sites', 'websites', 'website',
+]);
+
+function extractIndustryTerms(message, city) {
+    if (typeof message !== 'string') return [];
+    const cityLower = city.toLowerCase();
+    const words = message.toLowerCase().match(/[a-z][a-z-]{3,}/g) || [];
+    const out = [];
+    for (const w of words) {
+        if (STOPWORDS.has(w) || w === cityLower) continue;
+        if (!out.includes(w)) out.push(w);
+        if (out.length >= 5) break;
+    }
+    return out;
+}
+
+// ────────────────────────────────────────────────────────────────
+// GATE — LAYER 2 (cheap AI check on survivors)
+// ────────────────────────────────────────────────────────────────
+
+const GATE_INSTRUCTIONS = `
+You are checking candidate companies against a user request.
+For each candidate, decide keep or drop. Keep only companies that are
+clearly relevant to the request's industry, niche and location, and
+that look like a real company's own business. Drop directories,
+articles, job boards, and off-topic companies.
+
+Return only valid JSON:
+{ "decisions": [ { "index": 0, "keep": true, "reason": "short reason" } ] }
+Do not explain outside the JSON.
+`;
+
+// Returns a Map of index → { keep, reason }. Falls back to keeping
+// everyone if the AI call fails, so the gate never stalls the pipeline.
+async function gateLayer2(batch, message) {
+    const result = new Map();
+    const payload = batch.map((c, i) => ({
+        index: i,
+        name: c?.name || '',
+        domain: c?.likelyDomain || c?.domain || '',
+        snippet: (c?.snippet || c?.reason || '').slice(0, 300),
+    }));
+
+    try {
+        const completion = await openai.chat.completions.create({
+            model: GATE_MODEL,
+            temperature: 0,
+            response_format: { type: 'json_object' },
+            messages: [
+                { role: 'system', content: GATE_INSTRUCTIONS },
+                {
+                    role: 'user',
+                    content: `User request:\n${message}\n\nCandidates:\n${JSON.stringify(payload)}`,
+                },
+            ],
+        });
+        const parsed = JSON.parse(completion.choices?.[0]?.message?.content || '{}');
+        for (const d of Array.isArray(parsed?.decisions) ? parsed.decisions : []) {
+            if (Number.isInteger(d?.index)) {
+                result.set(d.index, {
+                    keep: d.keep === true,
+                    reason: typeof d.reason === 'string' ? d.reason : '',
+                });
+            }
+        }
+    } catch (err) {
+        console.error('[Gate] Layer 2 failed, keeping batch:', err?.message || err);
+    }
+
+    // Anything the AI did not mention is kept, so a partial answer never
+    // silently drops companies.
+    batch.forEach((_, i) => {
+        if (!result.has(i)) result.set(i, { keep: true, reason: 'not judged' });
+    });
+    return result;
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -139,7 +263,6 @@ function hasRealText(v) {
     return hasText(v) && v.trim() !== 'Not confirmed.' && v.trim() !== 'Not found.';
 }
 
-// Returns the list of required fields that are missing. Empty = valid.
 function missingRequiredFields(c) {
     if (!c || typeof c !== 'object') return ['everything'];
 
@@ -166,8 +289,6 @@ function isValidLead(c) {
     return missingRequiredFields(c).length === 0;
 }
 
-// Removes duplicate companies (same domain, or same name when there
-// is no domain). Keeps the first occurrence.
 function dedupeCompanies(list) {
     const seen = new Set();
     const out = [];
@@ -210,8 +331,6 @@ function formatReply(companies) {
         const locationDisplay = (typeof c.location === 'string' && c.location.trim())
             ? c.location.trim() : 'Not confirmed.';
 
-        // companySize — FieldParser already stores the "(estimated)"
-        // label inside the value, so it is shown exactly as stored.
         const companySizeDisplay =
             (typeof c.companySize === 'string' && c.companySize.trim())
                 ? c.companySize.trim()
@@ -327,9 +446,6 @@ async function saveHistoryBeforePipeline(userId, query, log) {
 // ────────────────────────────────────────────────────────────────
 // SEARCH COUNTER
 // ────────────────────────────────────────────────────────────────
-//
-// The ceiling can be raised once, for the top-up pass, so the top-up
-// has its own budget counted from the moment it starts.
 
 function makeSearchCounter() {
     let used = 0;
@@ -345,9 +461,6 @@ function makeSearchCounter() {
     };
 }
 
-// Estimated Tavily cost of running one extra round on a batch:
-//   Resolver  — 1 search per candidate without a known domain
-//   Extract   — 1 call per 20 URLs (ContactFinder is free)
 function estimateRoundCost(batch) {
     const resolverCost = batch.filter((c) => !c.likelyDomain).length;
     const extractCost = Math.ceil(
@@ -374,14 +487,13 @@ async function generateFreeResponse(
     const log = makeLogger(`search:${searchId}`);
     const leadQuery = (query || message || '').trim();
     const city = extractCity(message);
+    const industryTerms = extractIndustryTerms(message, city);
     const counter = makeSearchCounter();
 
-    log.start('request', { message, userId: userId || 'anonymous', city });
+    log.start('request', { message, userId: userId || 'anonymous', city, industryTerms });
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
-    // ── Seen-company tracking (de-duplication across ALL rounds) ──
-    // Includes rejected companies, so no credits are ever spent on a
-    // company that was already tried.
+    // ── Seen tracking (de-duplication across ALL rounds, including rejects) ──
     const seenNames = new Set();
     const seenDomains = new Set();
     const usedQueries = [];
@@ -402,7 +514,6 @@ async function generateFreeResponse(
         return true;
     }
 
-    // Logs exactly which required fields each rejected company is missing.
     function logRejected(label, rejectedList) {
         if (!Array.isArray(rejectedList) || rejectedList.length === 0) return;
 
@@ -416,8 +527,45 @@ async function generateFreeResponse(
         });
     }
 
-    // Runs one batch through Resolver → ContactFinder → Extract →
-    // FieldParser, counting Tavily credits as it goes.
+    // ── Gate: Layer 1 then Layer 2 on a list of raw candidates ──
+    // Returns the candidates that passed both layers. Every drop is logged.
+    async function gateCandidates(candidates, label) {
+        const layer1Passed = [];
+        const layer1Drops = [];
+
+        for (const c of candidates) {
+            const reason = gateLayer1Reason(c, city, industryTerms);
+            if (reason) layer1Drops.push({ name: c?.name || 'unknown', reason });
+            else layer1Passed.push(c);
+        }
+
+        const layer2Passed = [];
+        const layer2Drops = [];
+
+        for (let i = 0; i < layer1Passed.length; i += GATE_BATCH_SIZE) {
+            const batch = layer1Passed.slice(i, i + GATE_BATCH_SIZE);
+            const decisions = await gateLayer2(batch, message);
+
+            batch.forEach((c, j) => {
+                const d = decisions.get(j);
+                if (d && d.keep) layer2Passed.push(c);
+                else layer2Drops.push({ name: c?.name || 'unknown', reason: d?.reason || 'dropped' });
+            });
+        }
+
+        log.progress(`${label} gate`, {
+            in: candidates.length,
+            layer1Dropped: layer1Drops.length,
+            layer2Dropped: layer2Drops.length,
+            passed: layer2Passed.length,
+            layer1Drops: layer1Drops.slice(0, MAX_REJECT_LOG_LINES),
+            layer2Drops: layer2Drops.slice(0, MAX_REJECT_LOG_LINES),
+        });
+
+        return layer2Passed;
+    }
+
+    // Runs one batch through Resolver → ContactFinder → Extract → FieldParser.
     async function runBatch(batch, label) {
         let resolverOut = null;
         try {
@@ -427,7 +575,6 @@ async function generateFreeResponse(
             log.fail(`${label} resolver`, err);
         }
 
-        // ContactFinder builds URLs locally — 0 Tavily credits.
         let contactOut = null;
         try {
             contactOut = await contactFinderRequest(resolverOut);
@@ -466,10 +613,8 @@ async function generateFreeResponse(
         return parsed;
     }
 
-    // Runs a FRESH SEARCH: Seeker (new queries, excluding everything
-    // seen so far) → CandidateBuilder → de-duplicate.
-    // Returns an array of new candidates (possibly empty), or null if
-    // the search itself failed.
+    // Runs a FRESH SEARCH: Seeker → CandidateBuilder → de-duplicate.
+    // Returns new candidates (possibly empty), or null if the search failed.
     async function fetchFreshCandidates(label, roundNumber) {
         let freshSeeker = null;
         try {
@@ -551,7 +696,7 @@ async function generateFreeResponse(
         emit(STAGE_IDS.UNDERSTANDING, { status: 'completed', data: { message } });
 
         // ══════════════════════════════════════════════════════════
-        // s2 — CandidateBuilder (extract 45 companies)
+        // s2 — CandidateBuilder (15–20 candidates, deeper queries)
         // ══════════════════════════════════════════════════════════
         log.start('s2 candidates');
         emit(STAGE_IDS.DISCOVERY, { status: 'processing' });
@@ -572,46 +717,74 @@ async function generateFreeResponse(
         });
 
         // ══════════════════════════════════════════════════════════
-        // s3 — Resolver + ContactFinder (round 1, capped)
+        // POOL GATE — build a pre-verified pool of POOL_TARGET before
+        // any paid credits are spent. Deeper fresh search if short.
         // ══════════════════════════════════════════════════════════
-        log.start('s3 resolver+contacts');
-        emit(STAGE_IDS.DOMAIN, { status: 'processing' });
+        log.start('s2b pool gate');
 
-        // De-duplicate the pool, then split: first ROUND1_MAX_CANDIDATES
-        // go through round 1, the rest wait as leftovers.
-        const uniqueCandidates = [];
         const rawCandidates = Array.isArray(candidateOutput?.companies)
             ? candidateOutput.companies
             : [];
 
+        const uniqueRaw = [];
         for (const c of rawCandidates) {
             if (!isNewCandidate(c)) continue;
             markSeen(c);
-            uniqueCandidates.push(c);
+            uniqueRaw.push(c);
         }
 
-        const round1Candidates = uniqueCandidates.slice(0, ROUND1_MAX_CANDIDATES);
-        let remainingCandidates = uniqueCandidates.slice(ROUND1_MAX_CANDIDATES);
+        let pool = await gateCandidates(uniqueRaw, 'pool 1');
+
+        let poolRestarts = 0;
+        while (pool.length < POOL_TARGET && poolRestarts < MAX_POOL_RESTARTS) {
+            if (counter.remaining() < RESTART_BUDGET_FLOOR) {
+                log.progress('pool gate — fresh search skipped, budget below floor', {
+                    remaining: counter.remaining(),
+                });
+                break;
+            }
+            poolRestarts++;
+
+            const fresh = await fetchFreshCandidates(`pool restart ${poolRestarts}`, poolRestarts + 1);
+            if (!fresh || fresh.length === 0) break;
+
+            const freshPassed = await gateCandidates(fresh, `pool restart ${poolRestarts}`);
+            pool = pool.concat(freshPassed);
+        }
+
+        log.progress('pool gate — finished', {
+            pool: pool.length,
+            target: POOL_TARGET,
+            poolRestarts,
+            searchesUsed: counter.get(),
+        });
+
+        // Round 1 takes the first ROUND1_MAX_CANDIDATES; the rest wait as leftovers.
+        const round1Candidates = pool.slice(0, ROUND1_MAX_CANDIDATES);
+        let remainingCandidates = pool.slice(ROUND1_MAX_CANDIDATES);
+
+        // ══════════════════════════════════════════════════════════
+        // s3 — Resolver + ContactFinder (round 1, gated pool only)
+        // ══════════════════════════════════════════════════════════
+        log.start('s3 resolver+contacts');
+        emit(STAGE_IDS.DOMAIN, { status: 'processing' });
 
         const candidatesWithoutDomain = round1Candidates.filter((c) => !c.likelyDomain).length;
 
         log.progress('s3 budget check', {
-            poolSize: uniqueCandidates.length,
+            poolSize: pool.length,
             round1: round1Candidates.length,
             leftovers: remainingCandidates.length,
             candidatesWithoutDomain,
             remainingBeforeResolver: counter.remaining(),
         });
 
-        // If the candidate stage returned a fallback message, pass it
-        // through unchanged so the downstream stages handle it as before.
-        const resolverInput = Array.isArray(candidateOutput?.companies)
-            ? { ...candidateOutput, companies: round1Candidates }
-            : candidateOutput;
-
         let resolverOutput = null;
         try {
-            resolverOutput = await resolverRequest(resolverInput, city);
+            resolverOutput = await resolverRequest(
+                { ...candidateOutput, companies: round1Candidates },
+                city
+            );
             counter.add(candidatesWithoutDomain);
             log.done('s3a resolver', {
                 resolved: Array.isArray(resolverOutput?.companies) ? resolverOutput.companies.length : 0,
@@ -626,7 +799,6 @@ async function generateFreeResponse(
             ? resolverOutput.companies.length
             : 0;
 
-        // ContactFinder builds URLs locally — it costs 0 Tavily credits.
         let contactOutput = null;
         try {
             contactOutput = await contactFinderRequest(resolverOutput);
@@ -717,13 +889,7 @@ async function generateFreeResponse(
         logRejected('s5 round 1', round1Rejected);
 
         // ══════════════════════════════════════════════════════════
-        // EXTRA ROUNDS — leftover candidates first, then fresh searches
-        //
-        // Stops when:
-        //   - valid >= TARGET_VALID (10)
-        //   - MAX_EXTRA_ROUNDS reached
-        //   - budget is below the floor for the next step
-        //   - no new companies can be found (restarts used up)
+        // EXTRA ROUNDS — leftover gated candidates first, then fresh searches
         // ══════════════════════════════════════════════════════════
         let extraRounds = 0;
         let restarts = 0;
@@ -732,7 +898,6 @@ async function generateFreeResponse(
             valid.length < TARGET_VALID &&
             extraRounds < MAX_EXTRA_ROUNDS
         ) {
-            // ── Need new candidates? Start a fresh search ──
             if (remainingCandidates.length === 0) {
                 if (restarts >= MAX_RESTARTS) {
                     log.progress('s5 restarts exhausted', { restarts });
@@ -757,10 +922,10 @@ async function generateFreeResponse(
                     `s5 restart ${restarts}`,
                     restarts + 1
                 );
-
                 if (!fresh || fresh.length === 0) continue;
 
-                remainingCandidates = fresh;
+                remainingCandidates = await gateCandidates(fresh, `s5 restart ${restarts}`);
+                if (remainingCandidates.length === 0) continue;
             } else if (counter.remaining() < ROUND_BUDGET_FLOOR) {
                 log.progress('s5 extra round skipped — budget below floor', {
                     remaining: counter.remaining(),
@@ -769,7 +934,6 @@ async function generateFreeResponse(
                 break;
             }
 
-            // ── Take a batch and shrink it to fit the budget ──
             const batch = remainingCandidates.slice(0, EXTRA_BATCH_SIZE);
             while (batch.length > 0 && estimateRoundCost(batch) > counter.remaining()) {
                 batch.pop();
@@ -812,13 +976,6 @@ async function generateFreeResponse(
 
         // ══════════════════════════════════════════════════════════
         // TOP-UP PASS — only when the main pipeline ended below 10
-        //
-        //   - Keeps every valid company already found.
-        //   - Gets its own TOPUP_BUDGET, counted from this moment.
-        //   - Targeted: tries only enough candidates to fill the
-        //     missing slots.
-        //   - Never retries a company already seen (valid or rejected).
-        //   - New valid companies are merged in and capped at 10.
         // ══════════════════════════════════════════════════════════
         let topupRounds = 0;
         let topupRestarts = 0;
@@ -847,7 +1004,6 @@ async function generateFreeResponse(
                     break;
                 }
 
-                // Need candidates? Use leftovers first, then a fresh search.
                 if (remainingCandidates.length === 0) {
                     if (topupRestarts >= MAX_TOPUP_RESTARTS) {
                         log.progress('s5 top-up stopped — no more fresh searches', {
@@ -867,13 +1023,15 @@ async function generateFreeResponse(
                         `s5 top-up fresh ${topupRestarts}`,
                         restarts + topupRestarts + 1
                     );
-
                     if (!fresh || fresh.length === 0) continue;
 
-                    remainingCandidates = fresh;
+                    remainingCandidates = await gateCandidates(
+                        fresh,
+                        `s5 top-up fresh ${topupRestarts}`
+                    );
+                    if (remainingCandidates.length === 0) continue;
                 }
 
-                // Targeted batch: only enough to fill the missing slots.
                 const missing = TARGET_VALID - dedupeCompanies(valid).length;
                 const targetedSize = Math.min(
                     EXTRA_BATCH_SIZE,
@@ -929,9 +1087,7 @@ async function generateFreeResponse(
         }
 
         // ══════════════════════════════════════════════════════════
-        // FINAL ASSEMBLY
-        //   Only valid leads are output (all 9 required fields present).
-        //   Phone and company size are optional. Nothing is padded.
+        // FINAL ASSEMBLY — only valid leads, de-duplicated, capped at 10.
         // ══════════════════════════════════════════════════════════
         const finalCompanies = dedupeCompanies(valid).slice(0, TARGET_VALID);
         const validCount = finalCompanies.length;
@@ -940,6 +1096,7 @@ async function generateFreeResponse(
             valid: validCount,
             rejectedTotal: rejectedCount,
             metTarget: validCount >= TARGET_VALID,
+            poolRestarts,
             extraRounds,
             restarts,
             topupRounds,
@@ -947,10 +1104,8 @@ async function generateFreeResponse(
             searchesUsed: counter.get(),
         });
 
-        // Save BEFORE emit
         await saveLeadBeforeEmit(userId, leadQuery, finalCompanies, log);
 
-        // completeCount / incompleteCount are kept for frontend compatibility.
         emit(STAGE_IDS.COMPANY_DATA, {
             status: 'completed',
             data: {
