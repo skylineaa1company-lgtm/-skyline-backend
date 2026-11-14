@@ -22,7 +22,7 @@ const QUERY_COUNT = 6;
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
 const TAVILY_PARAMS = {
     search_depth: 'basic',
-    max_results: 20,
+    max_results: 25,
     topic: 'general',
     include_answer: false,
     include_raw_content: false,
