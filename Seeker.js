@@ -19,6 +19,14 @@ const MAX_ATTEMPTS = 4;
 // 6 queries per request — enough to build a 45-candidate pool.
 const QUERY_COUNT = 6;
 
+// Restart rounds use a little randomness so the AI explores new angles.
+const FIRST_ROUND_TEMPERATURE = 0;
+const RESTART_TEMPERATURE = 0.5;
+
+// Caps for the "already found" lists sent to the AI on restart rounds.
+const MAX_EXCLUDED_COMPANIES_IN_PROMPT = 40;
+const MAX_PREVIOUS_QUERIES_IN_PROMPT = 24;
+
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
 const TAVILY_PARAMS = {
     search_depth: 'basic',
@@ -139,6 +147,69 @@ Do not remove any fields.
 `;
 
 // ────────────────────────────────────────────────────────────────
+// HELPERS
+// ────────────────────────────────────────────────────────────────
+
+function normalizeQuery(q) {
+    return typeof q === 'string'
+        ? q.trim().toLowerCase().replace(/\s+/g, ' ')
+        : '';
+}
+
+function cleanStringList(list, max) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+
+    for (const item of list) {
+        if (typeof item !== 'string') continue;
+        const trimmed = item.trim();
+        if (trimmed.length === 0) continue;
+
+        const key = trimmed.toLowerCase();
+        if (seen.has(key)) continue;
+
+        seen.add(key);
+        out.push(trimmed);
+        if (out.length >= max) break;
+    }
+
+    return out;
+}
+
+// Builds the user message. Round 1 is the plain request. Restart
+// rounds add what was already found and already searched, so the AI
+// writes genuinely different queries.
+function buildUserContent(message, round, excludeCompanies, previousQueries) {
+    let content = `User request:\n${message}`;
+
+    if (round <= 1) return content;
+
+    content += `\n\nThis is search round ${round}. Earlier rounds did not find enough matching companies, so this round must reach NEW companies.`;
+
+    if (excludeCompanies.length > 0) {
+        content +=
+            `\n\nThese companies were ALREADY found. Do not write queries aimed at them:\n` +
+            excludeCompanies.map((n) => `- ${n}`).join('\n');
+    }
+
+    if (previousQueries.length > 0) {
+        content +=
+            `\n\nThese queries were ALREADY used. Do not repeat them or closely rephrase them:\n` +
+            previousQueries.map((q) => `- ${q}`).join('\n');
+    }
+
+    content +=
+        `\n\nWrite ${QUERY_COUNT} NEW queries using different angles, for example: ` +
+        `nearby cities or regions inside the requested area, synonyms and alternative ` +
+        `names for the target, narrower sub-niches, industry associations and ` +
+        `membership lists, "top" or "best" roundups, awards, events, and news. ` +
+        `Every rule above still applies, including the forbidden phrasing.`;
+
+    return content;
+}
+
+// ────────────────────────────────────────────────────────────────
 // FORBIDDEN WORD CHECK
 // ────────────────────────────────────────────────────────────────
 
@@ -155,18 +226,51 @@ function containsForbiddenWord(query) {
 // AI QUERY GENERATION — WITH RETRIES
 // ────────────────────────────────────────────────────────────────
 
-async function generateQueries(message) {
+async function generateQueries(message, options = {}) {
+    const round =
+        Number.isInteger(options.round) && options.round > 0
+            ? options.round
+            : 1;
+
+    const excludeCompanies = cleanStringList(
+        options.excludeCompanies,
+        MAX_EXCLUDED_COMPANIES_IN_PROMPT
+    );
+
+    const previousQueries = cleanStringList(
+        options.previousQueries,
+        MAX_PREVIOUS_QUERIES_IN_PROMPT
+    );
+
+    const previousSet = new Set(
+        (Array.isArray(options.previousQueries) ? options.previousQueries : [])
+            .map(normalizeQuery)
+            .filter((q) => q.length > 0)
+    );
+
+    const userContent = buildUserContent(
+        message,
+        round,
+        excludeCompanies,
+        previousQueries
+    );
+
+    const temperature =
+        round > 1 ? RESTART_TEMPERATURE : FIRST_ROUND_TEMPERATURE;
+
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        console.log(`[Seeker] AI attempt ${attempt}/${MAX_ATTEMPTS}`);
+        console.log(
+            `[Seeker] AI attempt ${attempt}/${MAX_ATTEMPTS} (round ${round})`
+        );
 
         try {
             const completion = await openai.chat.completions.create({
                 model: MODEL,
-                temperature: 0,
+                temperature,
                 response_format: { type: 'json_object' },
                 messages: [
                     { role: 'system', content: SYSTEM_INSTRUCTIONS },
-                    { role: 'user', content: `User request:\n${message}` },
+                    { role: 'user', content: userContent },
                 ],
             });
 
@@ -196,6 +300,19 @@ async function generateQueries(message) {
                     '[Seeker] AI returned a query containing a forbidden word. Retrying.'
                 );
                 continue;
+            }
+
+            // Restart rounds must not repeat a query from an earlier round.
+            if (previousSet.size > 0) {
+                const repeated = searches.filter((s) =>
+                    previousSet.has(normalizeQuery(s))
+                );
+                if (repeated.length > 0) {
+                    console.warn(
+                        `[Seeker] AI repeated ${repeated.length} earlier query(ies). Retrying.`
+                    );
+                    continue;
+                }
             }
 
             if (searches.length >= QUERY_COUNT) {
@@ -258,8 +375,13 @@ async function runTavilySearch(query) {
 // ────────────────────────────────────────────────────────────────
 // SEEKER REQUEST — MAIN FUNCTION
 // ────────────────────────────────────────────────────────────────
+//
+// options (all optional — omit for the first round):
+//   round             — 1 for the first search, 2+ for restarts
+//   excludeCompanies  — names already found in earlier rounds
+//   previousQueries   — queries already used in earlier rounds
 
-async function seekerRequest(message) {
+async function seekerRequest(message, options = {}) {
     const startedAt = Date.now();
     console.log('[Seeker] Started');
     console.log('[Seeker] Message:', message);
@@ -268,7 +390,10 @@ async function seekerRequest(message) {
         throw new Error('[Seeker] message must be a non-empty string');
     }
 
-    const searches = await generateQueries(message);
+    const safeOptions =
+        options && typeof options === 'object' ? options : {};
+
+    const searches = await generateQueries(message, safeOptions);
 
     if (!searches) {
         const elapsed = Date.now() - startedAt;
