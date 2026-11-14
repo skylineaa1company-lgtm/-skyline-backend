@@ -16,7 +16,7 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// 6 queries per request — enough to build a 45-candidate pool.
+// 6 queries per request — enough to build a 15-20 candidate pool.
 const QUERY_COUNT = 6;
 
 // Restart rounds use a little randomness so the AI explores new angles.
@@ -51,36 +51,41 @@ You are given a raw user request.
 
 Your only task is to generate EXACTLY ${QUERY_COUNT} search queries.
 
-The ${QUERY_COUNT} search queries will be sent to a real search engine to find as
-many matching companies as possible. Because only ${QUERY_COUNT} searches are
-available, each search must be very wide and high-yield.
+The queries will be sent to a real search engine. The goal is a pool of
+15 to 20 companies that genuinely match the request, so each query must
+be DEEP and SPECIFIC, aimed at pages where several matching companies
+are listed or described together. Vague queries return generic pages
+and waste the budget.
 
 First, understand the complete request. Identify the target entity,
-location, need, signal, qualification, exclusions, constraints, and
-any other requirement. Then write ${QUERY_COUNT} search queries.
+location, industry or niche, qualifiers, exclusions, and any other
+requirement. Then write ${QUERY_COUNT} queries.
 
 Query rules:
 
 1. Generate exactly ${QUERY_COUNT} search queries. Never more, never fewer.
-2. All queries must be relevant to the target, location, and
-   requirements.
-3. Give the ${QUERY_COUNT} queries DIFFERENT but complementary angles.
-4. Use observable information that can be found online. Do not search
-   for an unobservable assumption about a company's needs.
-5. Do not generate queries that are essentially identical.
-6. Do not use generic queries when more specific queries can produce
-   better results.
-7. Each query must be phrased so that a real web page could contain
-   that phrase.
+2. Every query must include the target AND the location (when one is
+   given) AND at least one specific qualifier from the request
+   (industry, niche, service, stage, or size).
+3. Give the ${QUERY_COUNT} queries DIFFERENT angles. Do not write
+   near-duplicates that differ by one word.
+4. Aim each query at a page type that lists many companies at once:
+   directories, association member lists, "top" or "best" roundups,
+   market maps, award lists, or industry reports naming firms.
+5. Use only observable information found on the web. Do not search for
+   assumptions about a company's needs.
+6. Each query must read like a phrase a real web page could contain.
+7. Prefer precise terms over generic ones. "payments startups London"
+   beats "companies London".
 
-Angle suggestions — aim for diversity across the ${QUERY_COUNT} queries:
+Angle suggestions — spread the ${QUERY_COUNT} queries across these:
 
-- Broad discovery: "{target} {location}"
-- Directory angle: "{target} {location} directory"
-- Database angle: "site:crunchbase.com {target} {location}"
-- List angle: "list of {target} {location}"
-- News angle: "{target} {location} news"
-- Contact angle: "{target} {location} contact"
+- Directory: "{specific niche} companies {location} directory"
+- Association: "{specific niche} association members {location}"
+- Roundup: "top {specific niche} companies {location}"
+- Market map: "{specific niche} landscape {location} companies"
+- Award or ranking: "{specific niche} awards {location} winners"
+- Database: "site:crunchbase.com {specific niche} {location}"
 
 A high-yield search hits pages where many companies are listed or
 mentioned at once.
@@ -108,23 +113,25 @@ query, in any form, for any reason.
 Preferred phrasing — use these where they fit:
 
 - directory
-- list of
+- association members
+- top companies
+- landscape
+- awards
 - crunchbase
-- news
 - companies in
 - site:
 
 Example:
 
-If the request is for fintech companies in London, a suitable set of
-${QUERY_COUNT} searches would be:
+If the request is for early-stage fintech companies in London, a
+suitable set of ${QUERY_COUNT} queries would be:
 
-1. "fintech companies London"
-2. "fintech companies London directory"
-3. "site:crunchbase.com fintech companies London"
-4. "list of fintech companies London"
-5. "fintech companies London news"
-6. "fintech companies London contact"
+1. "early-stage fintech companies London directory"
+2. "fintech association members London"
+3. "top fintech companies London"
+4. "London fintech landscape companies"
+5. "fintech awards London winners"
+6. "site:crunchbase.com early-stage fintech London"
 
 Return only valid JSON using exactly this format:
 
@@ -200,10 +207,10 @@ function buildUserContent(message, round, excludeCompanies, previousQueries) {
     }
 
     content +=
-        `\n\nWrite ${QUERY_COUNT} NEW queries using different angles, for example: ` +
-        `nearby cities or regions inside the requested area, synonyms and alternative ` +
-        `names for the target, narrower sub-niches, industry associations and ` +
-        `membership lists, "top" or "best" roundups, awards, events, and news. ` +
+        `\n\nWrite ${QUERY_COUNT} NEW queries that are deeper and more specific than before. ` +
+        `Use narrower sub-niches, neighbourhoods or nearby areas inside the requested location, ` +
+        `synonyms for the niche, association and member lists, "top" or "best" roundups, ` +
+        `awards, market maps, and industry reports. ` +
         `Every rule above still applies, including the forbidden phrasing.`;
 
     return content;
