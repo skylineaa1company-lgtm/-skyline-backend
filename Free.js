@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (6-stage pipeline + completion loop)
+// Free.js — Orchestrator (6-stage pipeline + completion + restarts)
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -21,8 +21,16 @@ const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const TARGET_COMPLETE = 10;
 const MIN_ACCEPTABLE_COMPLETE = 9;
 const MAX_TAVILY_SEARCHES = 90;       // hard ceiling
-const MAX_EXTRA_ROUNDS = 3;
-const ROUND_BUDGET_FLOOR = 15;        // do not start a round below this
+
+// Round 1 only processes this many candidates, so budget is left
+// for extra rounds and fresh restarts.
+const ROUND1_MAX_CANDIDATES = 25;
+
+// Extra rounds = leftover-candidate rounds + fresh-search restarts.
+const MAX_EXTRA_ROUNDS = 4;
+const MAX_RESTARTS = 2;               // fresh searches from Seeker
+const ROUND_BUDGET_FLOOR = 15;        // min budget to run a leftover round
+const RESTART_BUDGET_FLOOR = 30;      // min budget to start a fresh search
 const EXTRA_BATCH_SIZE = 15;
 
 // Must match MAX_URLS_PER_COMPANY in ContactFinder.js.
@@ -82,11 +90,21 @@ function extractCity(message) {
 }
 
 // ────────────────────────────────────────────────────────────────
-// NAME NORMALIZER (for matching candidates to processed companies)
+// NAME + DOMAIN NORMALIZERS (used for de-duplication)
 // ────────────────────────────────────────────────────────────────
 
 function normName(v) {
     return typeof v === 'string' ? v.trim().toLowerCase() : '';
+}
+
+function normDomain(v) {
+    if (typeof v !== 'string') return '';
+    return v
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/^www\./, '')
+        .split('/')[0];
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -180,6 +198,24 @@ function isQualifiedPartial(c) {
         c.officialWebsite.trim().length > 0;
 
     return hasDomain && hasVerifiedEmailAndPhone(c);
+}
+
+// Removes duplicate companies (same domain, or same name when there
+// is no domain). Keeps the first occurrence.
+function dedupeCompanies(list) {
+    const seen = new Set();
+    const out = [];
+
+    for (const c of list) {
+        const key =
+            normDomain(c?.officialWebsite) || normName(c?.companyName);
+
+        if (key && seen.has(key)) continue;
+        if (key) seen.add(key);
+        out.push(c);
+    }
+
+    return out;
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -370,6 +406,76 @@ async function generateFreeResponse(
     log.start('request', { message, userId: userId || 'anonymous', city });
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
+    // ── Seen-company tracking (de-duplication across ALL rounds) ──
+    const seenNames = new Set();
+    const seenDomains = new Set();
+
+    function markSeen(c) {
+        const n = normName(c?.name || c?.companyName);
+        const d = normDomain(c?.likelyDomain || c?.domain || c?.officialWebsite);
+        if (n) seenNames.add(n);
+        if (d) seenDomains.add(d);
+    }
+
+    function isNewCandidate(c) {
+        const n = normName(c?.name);
+        const d = normDomain(c?.likelyDomain || c?.domain);
+        if (!n && !d) return false;
+        if (n && seenNames.has(n)) return false;
+        if (d && seenDomains.has(d)) return false;
+        return true;
+    }
+
+    // Runs one batch through Resolver → ContactFinder → Extract →
+    // FieldParser, counting Tavily credits as it goes.
+    async function runBatch(batch, label) {
+        let resolverOut = null;
+        try {
+            resolverOut = await resolverRequest({ companies: batch }, city);
+            counter.add(batch.filter((c) => !c.likelyDomain).length);
+        } catch (err) {
+            log.fail(`${label} resolver`, err);
+        }
+
+        // ContactFinder builds URLs locally — 0 Tavily credits.
+        let contactOut = null;
+        try {
+            contactOut = await contactFinderRequest(resolverOut);
+        } catch (err) {
+            log.fail(`${label} contacts`, err);
+        }
+
+        let extractOut = null;
+        try {
+            extractOut = await batchExtractRequest(contactOut);
+
+            let totalUrls = 0;
+            if (Array.isArray(contactOut?.companies)) {
+                for (const c of contactOut.companies) {
+                    if (Array.isArray(c.contactUrls)) totalUrls += c.contactUrls.length;
+                }
+            }
+            counter.add(Math.ceil(totalUrls / URLS_PER_EXTRACT_CALL));
+        } catch (err) {
+            log.fail(`${label} extract`, err);
+        }
+
+        let parserOut = null;
+        try {
+            parserOut = await fieldParserRequest(extractOut, message);
+        } catch (err) {
+            log.fail(`${label} parser`, err);
+        }
+
+        const parsed = Array.isArray(parserOut?.companies)
+            ? parserOut.companies
+            : [];
+
+        for (const c of parsed) markSeen(c);
+
+        return parsed;
+    }
+
     try {
         await saveHistoryBeforePipeline(userId, leadQuery, log);
 
@@ -379,12 +485,17 @@ async function generateFreeResponse(
         log.start('s1 understanding');
         emit(STAGE_IDS.UNDERSTANDING, { status: 'processing' });
 
+        const usedQueries = [];
+
         let seekerOutput = null;
         try {
             seekerOutput = await seekerRequest(message);
             counter.add(
                 Array.isArray(seekerOutput?.searches) ? seekerOutput.searches.length : 0
             );
+            if (Array.isArray(seekerOutput?.searches)) {
+                usedQueries.push(...seekerOutput.searches);
+            }
             log.done('s1 understanding', {
                 searches: Array.isArray(seekerOutput?.searches) ? seekerOutput.searches.length : 0,
                 searchesUsed: counter.get(),
@@ -417,26 +528,46 @@ async function generateFreeResponse(
         });
 
         // ══════════════════════════════════════════════════════════
-        // s3 — Resolver + ContactFinder
+        // s3 — Resolver + ContactFinder (round 1, capped)
         // ══════════════════════════════════════════════════════════
         log.start('s3 resolver+contacts');
         emit(STAGE_IDS.DOMAIN, { status: 'processing' });
 
-        const allCandidates = Array.isArray(candidateOutput?.companies)
+        // De-duplicate the pool, then split: first ROUND1_MAX_CANDIDATES
+        // go through round 1, the rest wait as leftovers.
+        const uniqueCandidates = [];
+        const rawCandidates = Array.isArray(candidateOutput?.companies)
             ? candidateOutput.companies
             : [];
 
-        const candidatesWithDomain = allCandidates.filter((c) => c.likelyDomain).length;
-        const candidatesWithoutDomain = allCandidates.length - candidatesWithDomain;
+        for (const c of rawCandidates) {
+            if (!isNewCandidate(c)) continue;
+            markSeen(c);
+            uniqueCandidates.push(c);
+        }
+
+        const round1Candidates = uniqueCandidates.slice(0, ROUND1_MAX_CANDIDATES);
+        let remainingCandidates = uniqueCandidates.slice(ROUND1_MAX_CANDIDATES);
+
+        const candidatesWithoutDomain = round1Candidates.filter((c) => !c.likelyDomain).length;
 
         log.progress('s3 budget check', {
+            poolSize: uniqueCandidates.length,
+            round1: round1Candidates.length,
+            leftovers: remainingCandidates.length,
             candidatesWithoutDomain,
             remainingBeforeResolver: counter.remaining(),
         });
 
+        // If the candidate stage returned a fallback message, pass it
+        // through unchanged so the downstream stages handle it as before.
+        const resolverInput = Array.isArray(candidateOutput?.companies)
+            ? { ...candidateOutput, companies: round1Candidates }
+            : candidateOutput;
+
         let resolverOutput = null;
         try {
-            resolverOutput = await resolverRequest(candidateOutput, city);
+            resolverOutput = await resolverRequest(resolverInput, city);
             counter.add(candidatesWithoutDomain);
             log.done('s3a resolver', {
                 resolved: Array.isArray(resolverOutput?.companies) ? resolverOutput.companies.length : 0,
@@ -527,6 +658,7 @@ async function generateFreeResponse(
         }
 
         const allParsed = Array.isArray(parserOutput?.companies) ? parserOutput.companies : [];
+        for (const c of allParsed) markSeen(c);
 
         let complete = allParsed.filter(hasAll13Fields);
         let incomplete = allParsed.filter((c) => !hasAll13Fields(c));
@@ -539,111 +671,136 @@ async function generateFreeResponse(
         });
 
         // ══════════════════════════════════════════════════════════
-        // COMPLETION LOOP — up to MAX_EXTRA_ROUNDS extra rounds
+        // EXTRA ROUNDS — leftover candidates first, then fresh searches
+        //
+        // Each pass of the loop is one extra round:
+        //   1. If leftover candidates exist → process the next batch.
+        //   2. Otherwise start a FRESH SEARCH (Seeker → CandidateBuilder)
+        //      with new queries, de-duplicated against everything seen.
+        //
         // Stops when:
         //   - complete >= TARGET_COMPLETE (10)
-        //   - budget remaining < ROUND_BUDGET_FLOOR (15)
-        //   - candidate pool is exhausted
         //   - MAX_EXTRA_ROUNDS reached
+        //   - budget is below the floor for the next step
+        //   - no new companies can be found (restarts used up)
         // ══════════════════════════════════════════════════════════
-
-        // A candidate counts as "already processed" if round 1's
-        // Resolver returned it, or if a parsed company carries its name.
-        const processedNames = new Set();
-
-        if (Array.isArray(resolverOutput?.companies)) {
-            for (const c of resolverOutput.companies) {
-                processedNames.add(normName(c?.name));
-            }
-        }
-        for (const c of allParsed) {
-            processedNames.add(normName(c?.companyName));
-        }
-
-        let remainingCandidates = allCandidates.filter(
-            (c) => !processedNames.has(normName(c?.name))
-        );
-
-        let round = 0;
+        let extraRounds = 0;
+        let restarts = 0;
 
         while (
             complete.length < TARGET_COMPLETE &&
-            remainingCandidates.length > 0 &&
-            round < MAX_EXTRA_ROUNDS &&
-            counter.remaining() >= ROUND_BUDGET_FLOOR
+            extraRounds < MAX_EXTRA_ROUNDS
         ) {
-            // Take the next batch, then shrink it until its estimated
-            // cost fits inside the remaining budget (hard ceiling).
+            // ── Need new candidates? Start a fresh search ──
+            if (remainingCandidates.length === 0) {
+                if (restarts >= MAX_RESTARTS) {
+                    log.progress('s5 restarts exhausted', { restarts });
+                    break;
+                }
+                if (counter.remaining() < RESTART_BUDGET_FLOOR) {
+                    log.progress('s5 restart skipped — budget below floor', {
+                        remaining: counter.remaining(),
+                        floor: RESTART_BUDGET_FLOOR,
+                    });
+                    break;
+                }
+
+                restarts++;
+
+                log.progress(`s5 restart ${restarts} — fresh search`, {
+                    complete: complete.length,
+                    searchesRemaining: counter.remaining(),
+                });
+
+                const foundNames = [...complete, ...incomplete]
+                    .map((c) => c?.companyName)
+                    .filter((n) => typeof n === 'string' && n.trim().length > 0);
+
+                let freshSeeker = null;
+                try {
+                    freshSeeker = await seekerRequest(message, {
+                        round: restarts + 1,
+                        excludeCompanies: foundNames,
+                        previousQueries: usedQueries,
+                    });
+                    counter.add(
+                        Array.isArray(freshSeeker?.searches) ? freshSeeker.searches.length : 0
+                    );
+                    if (Array.isArray(freshSeeker?.searches)) {
+                        usedQueries.push(...freshSeeker.searches);
+                    }
+                } catch (err) {
+                    log.fail(`s5 restart ${restarts} seeker`, err);
+                    continue;
+                }
+
+                if (!Array.isArray(freshSeeker?.searches)) {
+                    log.progress(`s5 restart ${restarts} — seeker returned no searches`);
+                    continue;
+                }
+
+                let freshCandidateOutput = null;
+                try {
+                    freshCandidateOutput = await candidateBuilderRequest(freshSeeker, message);
+                } catch (err) {
+                    log.fail(`s5 restart ${restarts} candidates`, err);
+                    continue;
+                }
+
+                const freshRaw = Array.isArray(freshCandidateOutput?.companies)
+                    ? freshCandidateOutput.companies
+                    : [];
+
+                const freshUnique = [];
+                for (const c of freshRaw) {
+                    if (!isNewCandidate(c)) continue;
+                    markSeen(c);
+                    freshUnique.push(c);
+                }
+
+                log.progress(`s5 restart ${restarts} — new candidates`, {
+                    raw: freshRaw.length,
+                    newAfterDedupe: freshUnique.length,
+                    searchesUsed: counter.get(),
+                });
+
+                if (freshUnique.length === 0) continue;
+
+                remainingCandidates = freshUnique;
+            } else if (counter.remaining() < ROUND_BUDGET_FLOOR) {
+                log.progress('s5 extra round skipped — budget below floor', {
+                    remaining: counter.remaining(),
+                    floor: ROUND_BUDGET_FLOOR,
+                });
+                break;
+            }
+
+            // ── Take a batch and shrink it to fit the budget ──
             const batch = remainingCandidates.slice(0, EXTRA_BATCH_SIZE);
             while (batch.length > 0 && estimateRoundCost(batch) > counter.remaining()) {
                 batch.pop();
             }
 
             if (batch.length === 0) {
-                log.progress('s5 completion loop stopped — batch does not fit budget', {
+                log.progress('s5 extra rounds stopped — batch does not fit budget', {
                     remaining: counter.remaining(),
                 });
                 break;
             }
 
-            round++;
+            extraRounds++;
             remainingCandidates = remainingCandidates.slice(batch.length);
 
-            log.progress(`s5 completion round ${round} — starting`, {
+            log.progress(`s5 extra round ${extraRounds} — starting`, {
                 complete: complete.length,
                 batchSize: batch.length,
                 estimatedCost: estimateRoundCost(batch),
                 remainingCandidates: remainingCandidates.length,
+                restartsUsed: restarts,
                 searchesRemaining: counter.remaining(),
             });
 
-            // ── Resolver ──
-            let extraResolverOutput = null;
-            try {
-                extraResolverOutput = await resolverRequest(
-                    { companies: batch },
-                    city
-                );
-                counter.add(batch.filter((c) => !c.likelyDomain).length);
-            } catch (err) {
-                log.fail(`s5 extra resolver round ${round}`, err);
-            }
-
-            // ── ContactFinder (0 Tavily credits) ──
-            let extraContactOutput = null;
-            try {
-                extraContactOutput = await contactFinderRequest(extraResolverOutput);
-            } catch (err) {
-                log.fail(`s5 extra contacts round ${round}`, err);
-            }
-
-            // ── BatchExtract ──
-            let extraExtractOutput = null;
-            try {
-                extraExtractOutput = await batchExtractRequest(extraContactOutput);
-
-                let totalUrls = 0;
-                if (Array.isArray(extraContactOutput?.companies)) {
-                    for (const c of extraContactOutput.companies) {
-                        if (Array.isArray(c.contactUrls)) totalUrls += c.contactUrls.length;
-                    }
-                }
-                counter.add(Math.ceil(totalUrls / URLS_PER_EXTRACT_CALL));
-            } catch (err) {
-                log.fail(`s5 extra extract round ${round}`, err);
-            }
-
-            // ── FieldParser ──
-            let extraParserOutput = null;
-            try {
-                extraParserOutput = await fieldParserRequest(extraExtractOutput, message);
-            } catch (err) {
-                log.fail(`s5 extra parser round ${round}`, err);
-            }
-
-            const extraParsed = Array.isArray(extraParserOutput?.companies)
-                ? extraParserOutput.companies
-                : [];
+            const extraParsed = await runBatch(batch, `s5 extra round ${extraRounds}`);
 
             const extraComplete = extraParsed.filter(hasAll13Fields);
             const extraIncomplete = extraParsed.filter((c) => !hasAll13Fields(c));
@@ -651,7 +808,7 @@ async function generateFreeResponse(
             complete = complete.concat(extraComplete);
             incomplete = incomplete.concat(extraIncomplete);
 
-            log.done(`s5 completion round ${round}`, {
+            log.done(`s5 extra round ${extraRounds}`, {
                 extraComplete: extraComplete.length,
                 totalComplete: complete.length,
                 searchesUsed: counter.get(),
@@ -660,21 +817,30 @@ async function generateFreeResponse(
 
         // ══════════════════════════════════════════════════════════
         // FINAL ASSEMBLY
-        //   1. Take complete companies, up to 10.
+        //   1. Take complete companies, up to 10 (de-duplicated).
         //   2. If fewer than 10, fill with partials that still have
         //      a domain + verified email + real phone.
         //   3. Return what is available — never invent companies.
         // ══════════════════════════════════════════════════════════
+        const uniqueComplete = dedupeCompanies(complete);
+        const completeKeys = new Set(
+            uniqueComplete.map((c) => normDomain(c.officialWebsite) || normName(c.companyName))
+        );
+        const uniqueIncomplete = dedupeCompanies(incomplete).filter((c) => {
+            const key = normDomain(c.officialWebsite) || normName(c.companyName);
+            return !completeKeys.has(key);
+        });
+
         const finalCompanies = [];
 
-        for (const c of complete) {
+        for (const c of uniqueComplete) {
             if (finalCompanies.length >= TARGET_COMPLETE) break;
             finalCompanies.push(c);
         }
 
         const completeCount = finalCompanies.length;
 
-        for (const c of incomplete) {
+        for (const c of uniqueIncomplete) {
             if (finalCompanies.length >= TARGET_COMPLETE) break;
             if (isQualifiedPartial(c)) finalCompanies.push(c);
         }
@@ -686,6 +852,8 @@ async function generateFreeResponse(
             partial: incompleteCount,
             finalTotal: finalCompanies.length,
             metTarget: completeCount >= MIN_ACCEPTABLE_COMPLETE,
+            extraRounds,
+            restarts,
             searchesUsed: counter.get(),
             searchesRemaining: counter.remaining(),
         });
