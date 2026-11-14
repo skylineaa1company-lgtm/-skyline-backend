@@ -7,25 +7,42 @@
 // CONFIGURATION
 // ────────────────────────────────────────────────────────────────
 
-// Deterministic contact-related paths. Map is NOT used — we only
-// build these URLs directly.
+// Deterministic contact-related paths, in PRIORITY ORDER. Map is NOT
+// used — we only build these URLs directly (0 Tavily credits).
 //
-// 3 paths chosen for the best trade-off between coverage and
-// extraction success rate:
-//   ''        — homepage: 100% success, footer has contact info
-//   /contact  — contact page: ~80% success, usually has email/phone
-//   /about    — about page: ~85% success, has description/industry/size
+// Only the first MAX_URLS_PER_COMPANY paths are actually extracted,
+// so the order matters. The rest of the list is a reserve pool that
+// takes effect if MAX_URLS_PER_COMPANY is raised.
 //
-// /contact-us and /team were removed — they often 404 or redirect,
-// wasting Extract calls on failures.
+//   ''           — homepage: footer usually has contact info
+//   /contact     — contact page: usually has email/phone
+//   /contact-us  — common alternative to /contact
+//   /about       — description, industry, size signals
+//   /about-us    — common alternative to /about
+//   /team        — headcount signal for companySize estimation
+//   /our-team    — alternative team page
+//   /people      — alternative team page
+//   /locations   — office/location mentions
+//   /privacy     — often lists a company email/address
+//   /legal       — often lists a company email/address
+//   /imprint     — legal contact details (common on EU sites)
 const DETERMINISTIC_PATHS = [
     '',
     '/contact',
+    '/contact-us',
     '/about',
+    '/about-us',
+    '/team',
+    '/our-team',
+    '/people',
+    '/locations',
+    '/privacy',
+    '/legal',
+    '/imprint',
 ];
 
-// 3 URLs per company → 20 companies × 3 = 60 URLs → ~3 Extract batches.
-const MAX_URLS_PER_COMPANY = 3;
+// 5 URLs per company → 30 companies × 5 = 150 URLs → ~8 Extract calls.
+const MAX_URLS_PER_COMPANY = 5;
 
 // ────────────────────────────────────────────────────────────────
 // DETERMINISTIC URL BUILDER
@@ -95,7 +112,7 @@ async function contactFinderRequest(resolverOutput) {
     }
 
     console.log(
-        `[ContactFinder] Processing ${companies.length} companies (3 deterministic URLs per company, no Map)`
+        `[ContactFinder] Processing ${companies.length} companies (up to ${MAX_URLS_PER_COMPANY} deterministic URLs per company, no Map)`
     );
 
     // ── Build URLs synchronously — no Tavily calls at all ──
