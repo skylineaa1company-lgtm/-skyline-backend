@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (fires all stage events + saves Lead + history)
+// Free.js — Orchestrator (6-stage pipeline + completion loop)
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -15,14 +15,16 @@ const SearchHistory           = require('./SearchHistory');
 const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 // ────────────────────────────────────────────────────────────────
+// PIPELINE TARGETS
+// ────────────────────────────────────────────────────────────────
+
+const TARGET_COMPLETE = 10;         // Aim for 10 complete companies
+const MAX_TAVILY_SEARCHES = 87;     // Hard ceiling on Tavily calls
+const MAX_EXTRA_ROUNDS = 1;         // One additional enrichment round max
+
+// ────────────────────────────────────────────────────────────────
 // STAGE IDs
 // ────────────────────────────────────────────────────────────────
-//
-//  s1 — Understanding       → Seeker
-//  s2 — Applying filters    → CandidateBuilder
-//  s3 — Discovering cos.    → Resolver + ContactFinder
-//  s4 — Checking info       → BatchExtract
-//  s5 — Preparing results   → FieldParser
 
 const STAGE_IDS = {
     UNDERSTANDING:  's1',
@@ -62,11 +64,6 @@ function makeLogger(context) {
 // CITY EXTRACTION
 // ────────────────────────────────────────────────────────────────
 
-// Best-effort extraction of a city from the natural-language query.
-// Handles patterns like:
-//   "... in London"
-//   "... in London, UK"
-//   "... located in London."
 function extractCity(message) {
     if (typeof message !== 'string') return '';
 
@@ -78,25 +75,62 @@ function extractCity(message) {
 }
 
 // ────────────────────────────────────────────────────────────────
+// COMPLETE-COMPANY CHECK
+// ────────────────────────────────────────────────────────────────
+
+// A company counts as "complete" only if all 13 fields are present
+// and meaningful. Any "Not confirmed." or null marks it incomplete.
+function hasAll13Fields(c) {
+    if (!c || typeof c !== 'object') return false;
+
+    return (
+        typeof c.companyName === 'string' &&
+        c.companyName.trim().length > 0 &&
+        c.companyName !== 'Unknown Company' &&
+
+        typeof c.officialWebsite === 'string' &&
+        c.officialWebsite.trim().length > 0 &&
+
+        typeof c.industry === 'string' &&
+        c.industry.trim().length > 0 &&
+        c.industry !== 'Not confirmed.' &&
+
+        typeof c.location === 'string' &&
+        c.location.trim().length > 0 &&
+        c.location !== 'Not confirmed.' &&
+
+        typeof c.companySize === 'string' &&
+        c.companySize.trim().length > 0 &&
+        c.companySize !== 'Not confirmed.' &&
+
+        typeof c.email === 'string' &&
+        c.email.length > 0 &&
+        c.emailStatus === 'verified' &&
+
+        typeof c.companyInformation === 'string' &&
+        c.companyInformation.trim().length > 0 &&
+        c.informationStatus === 'verified' &&
+
+        typeof c.phoneNumber === 'string' &&
+        c.phoneNumber.trim().length > 0 &&
+
+        typeof c.whyMatched === 'string' &&
+        c.whyMatched.trim().length > 0 &&
+
+        Array.isArray(c.sourceUrls) &&
+        c.sourceUrls.length > 0 &&
+
+        typeof c.lastVerified === 'string' &&
+        c.lastVerified.length > 0
+    );
+}
+
+// ────────────────────────────────────────────────────────────────
 // FORMAT REPLY
 // ────────────────────────────────────────────────────────────────
-//
-// Renders 11 fields per company from the FieldParser output.
 
-function formatReply(fieldParserOutput) {
-    if (
-        fieldParserOutput &&
-        typeof fieldParserOutput.message === 'string' &&
-        fieldParserOutput.message.trim().length > 0
-    ) {
-        return `💬 ${fieldParserOutput.message}`;
-    }
-
-    const companies = Array.isArray(fieldParserOutput?.companies)
-        ? fieldParserOutput.companies
-        : [];
-
-    if (companies.length === 0) {
+function formatReply(companies) {
+    if (!Array.isArray(companies) || companies.length === 0) {
         return '⚠️ No company data was returned.';
     }
 
@@ -105,30 +139,20 @@ function formatReply(fieldParserOutput) {
     for (let i = 0; i < companies.length; i++) {
         const c = companies[i] || {};
 
-        const name =
-            typeof c.companyName === 'string' && c.companyName.trim()
-                ? c.companyName.trim()
-                : `Company ${i + 1}`;
+        const name = (typeof c.companyName === 'string' && c.companyName.trim())
+            ? c.companyName.trim() : `Company ${i + 1}`;
 
-        const websiteDisplay =
-            typeof c.officialWebsite === 'string' && c.officialWebsite.trim()
-                ? c.officialWebsite.trim()
-                : 'Not confirmed.';
+        const websiteDisplay = (typeof c.officialWebsite === 'string' && c.officialWebsite.trim())
+            ? c.officialWebsite.trim() : 'Not confirmed.';
 
-        const industryDisplay =
-            typeof c.industry === 'string' && c.industry.trim()
-                ? c.industry.trim()
-                : 'Not confirmed.';
+        const industryDisplay = (typeof c.industry === 'string' && c.industry.trim())
+            ? c.industry.trim() : 'Not confirmed.';
 
-        const locationDisplay =
-            typeof c.location === 'string' && c.location.trim()
-                ? c.location.trim()
-                : 'Not confirmed.';
+        const locationDisplay = (typeof c.location === 'string' && c.location.trim())
+            ? c.location.trim() : 'Not confirmed.';
 
-        const companySizeDisplay =
-            typeof c.companySize === 'string' && c.companySize.trim()
-                ? c.companySize.trim()
-                : 'Not confirmed.';
+        const companySizeDisplay = (typeof c.companySize === 'string' && c.companySize.trim())
+            ? c.companySize.trim() : 'Not confirmed.';
 
         let emailDisplay = 'Not found';
         if (c.email) {
@@ -141,21 +165,16 @@ function formatReply(fieldParserOutput) {
 
         let infoDisplay = 'Not available';
         if (typeof c.companyInformation === 'string' && c.companyInformation.trim()) {
-            infoDisplay =
-                c.informationStatus === 'estimated'
-                    ? `${c.companyInformation.trim()} (AI estimate)`
-                    : c.companyInformation.trim();
+            infoDisplay = c.informationStatus === 'estimated'
+                ? `${c.companyInformation.trim()} (AI estimate)`
+                : c.companyInformation.trim();
         }
 
-        const phoneDisplay =
-            typeof c.phoneNumber === 'string' && c.phoneNumber.trim()
-                ? c.phoneNumber.trim()
-                : 'Not found';
+        const phoneDisplay = (typeof c.phoneNumber === 'string' && c.phoneNumber.trim())
+            ? c.phoneNumber.trim() : 'Not found';
 
-        const whyMatchedDisplay =
-            typeof c.whyMatched === 'string' && c.whyMatched.trim()
-                ? c.whyMatched.trim()
-                : 'No explanation was provided.';
+        const whyMatchedDisplay = (typeof c.whyMatched === 'string' && c.whyMatched.trim())
+            ? c.whyMatched.trim() : 'No explanation was provided.';
 
         let sourceUrlsDisplay = 'No sources recorded.';
         if (Array.isArray(c.sourceUrls) && c.sourceUrls.length > 0) {
@@ -177,7 +196,7 @@ function formatReply(fieldParserOutput) {
             }
         }
 
-        const block = [
+        blocks.push([
             `**Company ${i + 1}**`,
             '',
             `Company name: ${name}`,
@@ -191,27 +210,19 @@ function formatReply(fieldParserOutput) {
             `Why it matched: ${whyMatchedDisplay}`,
             `Source URL(s):\n${sourceUrlsDisplay}`,
             `Last verified: ${lastVerifiedDisplay}`,
-        ].join('\n');
-
-        blocks.push(block);
+        ].join('\n'));
     }
 
     return blocks.join('\n\n');
 }
 
 // ────────────────────────────────────────────────────────────────
-// PERSISTENCE — save the Lead doc BEFORE emitting s5 to the frontend
+// PERSISTENCE
 // ────────────────────────────────────────────────────────────────
 
 async function saveLeadBeforeEmit(userId, query, companies, log) {
-    if (!userId) {
-        log?.progress?.('s5 save SKIPPED — no userId resolved');
-        return null;
-    }
-    if (!Array.isArray(companies) || companies.length === 0) {
-        log?.progress?.('s5 save SKIPPED — no companies');
-        return null;
-    }
+    if (!userId) return null;
+    if (!Array.isArray(companies) || companies.length === 0) return null;
 
     try {
         const expiresAt = new Date(Date.now() + TTL_MS);
@@ -231,24 +242,10 @@ async function saveLeadBeforeEmit(userId, query, companies, log) {
     }
 }
 
-// ────────────────────────────────────────────────────────────────
-// HISTORY — record this search in the user's history (upsert by query)
-// ────────────────────────────────────────────────────────────────
-
 async function saveHistoryBeforePipeline(userId, query, log) {
-    if (!userId) {
-        log?.progress?.('history save SKIPPED — no userId');
-        return null;
-    }
+    if (!userId) return null;
     const cleanQuery = (query || '').trim();
-    if (!cleanQuery) {
-        log?.progress?.('history save SKIPPED — empty query');
-        return null;
-    }
-    if (cleanQuery.length > 500) {
-        log?.progress?.('history save SKIPPED — query too long');
-        return null;
-    }
+    if (!cleanQuery || cleanQuery.length > 500) return null;
 
     try {
         const doc = await SearchHistory.findOneAndUpdate(
@@ -262,6 +259,20 @@ async function saveHistoryBeforePipeline(userId, query, log) {
         log?.fail?.('history save', err);
         return null;
     }
+}
+
+// ────────────────────────────────────────────────────────────────
+// SEARCH COUNTER (shared across all stages in one run)
+// ────────────────────────────────────────────────────────────────
+
+function makeSearchCounter() {
+    let used = 0;
+    return {
+        add(n = 1) { used += n; return used; },
+        get() { return used; },
+        remaining() { return MAX_TAVILY_SEARCHES - used; },
+        canAfford(n) { return used + n <= MAX_TAVILY_SEARCHES; },
+    };
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -282,25 +293,29 @@ async function generateFreeResponse(
     const log = makeLogger(`search:${searchId}`);
     const leadQuery = (query || message || '').trim();
     const city = extractCity(message);
+    const counter = makeSearchCounter();
 
     log.start('request', { message, userId: userId || 'anonymous', city });
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
     try {
-        // ── History save — BEFORE s1 (failures still get logged) ──
         await saveHistoryBeforePipeline(userId, leadQuery, log);
 
-        // ══════════════════════════════════════════════════════════════
-        // s1 — Seeker (Understanding + Search Generation + Execution)
-        // ══════════════════════════════════════════════════════════════
+        // ══════════════════════════════════════════════════════════
+        // s1 — Seeker (6 parallel searches)
+        // ══════════════════════════════════════════════════════════
         log.start('s1 understanding');
         emit(STAGE_IDS.UNDERSTANDING, { status: 'processing' });
 
         let seekerOutput = null;
         try {
             seekerOutput = await seekerRequest(message);
+            counter.add(
+                Array.isArray(seekerOutput?.searches) ? seekerOutput.searches.length : 0
+            );
             log.done('s1 understanding', {
                 searches: Array.isArray(seekerOutput?.searches) ? seekerOutput.searches.length : 0,
+                searchesUsed: counter.get(),
             });
         } catch (err) {
             log.fail('s1 understanding', err);
@@ -308,9 +323,9 @@ async function generateFreeResponse(
         }
         emit(STAGE_IDS.UNDERSTANDING, { status: 'completed', data: { message } });
 
-        // ══════════════════════════════════════════════════════════════
-        // s2 — CandidateBuilder (extract + dedupe + score companies)
-        // ══════════════════════════════════════════════════════════════
+        // ══════════════════════════════════════════════════════════
+        // s2 — CandidateBuilder (extract 45 companies)
+        // ══════════════════════════════════════════════════════════
         log.start('s2 candidates');
         emit(STAGE_IDS.DISCOVERY, { status: 'processing' });
 
@@ -326,34 +341,54 @@ async function generateFreeResponse(
         }
         emit(STAGE_IDS.DISCOVERY, {
             status: 'completed',
-            data: {
-                count: Array.isArray(candidateOutput?.companies) ? candidateOutput.companies.length : 0,
-            },
+            data: { count: Array.isArray(candidateOutput?.companies) ? candidateOutput.companies.length : 0 },
         });
 
-        // ══════════════════════════════════════════════════════════════
-        // s3 — Resolver + ContactFinder (domains + contact page URLs)
-        // ══════════════════════════════════════════════════════════════
+        // ══════════════════════════════════════════════════════════
+        // s3 — Resolver + ContactFinder
+        // ══════════════════════════════════════════════════════════
         log.start('s3 resolver+contacts');
         emit(STAGE_IDS.DOMAIN, { status: 'processing' });
+
+        const allCandidates = Array.isArray(candidateOutput?.companies)
+            ? candidateOutput.companies
+            : [];
+
+        // How many candidates already have a likelyDomain?
+        // Those cost 0 searches at Resolver.
+        const candidatesWithDomain = allCandidates.filter((c) => c.likelyDomain).length;
+        const candidatesWithoutDomain = allCandidates.length - candidatesWithDomain;
+
+        log.progress('s3 budget check', {
+            candidatesWithoutDomain,
+            remainingBeforeResolver: counter.remaining(),
+        });
 
         let resolverOutput = null;
         try {
             resolverOutput = await resolverRequest(candidateOutput, city);
+            counter.add(candidatesWithoutDomain); // Resolver does 1 search per domain-less candidate
             log.done('s3a resolver', {
                 resolved: Array.isArray(resolverOutput?.companies) ? resolverOutput.companies.length : 0,
-                unresolved: Array.isArray(resolverOutput?.unresolved) ? resolverOutput.unresolved.length : 0,
+                searchesUsed: counter.get(),
             });
         } catch (err) {
             log.fail('s3a resolver', err);
             resolverOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
 
+        // ContactFinder: 1 Map per resolved company
+        const resolvedCompanies = Array.isArray(resolverOutput?.companies)
+            ? resolverOutput.companies.length
+            : 0;
+
         let contactOutput = null;
         try {
             contactOutput = await contactFinderRequest(resolverOutput);
+            counter.add(resolvedCompanies); // 1 Map per resolved company
             log.done('s3b contacts', {
                 withUrls: Array.isArray(contactOutput?.companies) ? contactOutput.companies.length : 0,
+                searchesUsed: counter.get(),
             });
         } catch (err) {
             log.fail('s3b contacts', err);
@@ -363,22 +398,40 @@ async function generateFreeResponse(
         emit(STAGE_IDS.DOMAIN, {
             status: 'completed',
             data: {
-                resolved: Array.isArray(resolverOutput?.companies) ? resolverOutput.companies.length : 0,
+                resolved: resolvedCompanies,
                 withUrls: Array.isArray(contactOutput?.companies) ? contactOutput.companies.length : 0,
+                searchesUsed: counter.get(),
             },
         });
 
-        // ══════════════════════════════════════════════════════════════
-        // s4 — BatchExtract (batched page-content extraction)
-        // ══════════════════════════════════════════════════════════════
+        // ══════════════════════════════════════════════════════════
+        // s4 — BatchExtract
+        // ══════════════════════════════════════════════════════════
         log.start('s4 extract');
         emit(STAGE_IDS.CONTACT_PAGES, { status: 'processing' });
+
+        const companiesWithUrls = Array.isArray(contactOutput?.companies)
+            ? contactOutput.companies.length
+            : 0;
 
         let extractOutput = null;
         try {
             extractOutput = await batchExtractRequest(contactOutput);
+
+            // Estimate Extract calls: total URLs / 20, capped
+            let totalUrls = 0;
+            if (Array.isArray(contactOutput?.companies)) {
+                for (const c of contactOutput.companies) {
+                    if (Array.isArray(c.contactUrls)) totalUrls += c.contactUrls.length;
+                }
+            }
+            const extractCalls = Math.ceil(totalUrls / 20);
+            counter.add(extractCalls);
+
             log.done('s4 extract', {
                 extracted: Array.isArray(extractOutput?.companies) ? extractOutput.companies.length : 0,
+                extractCalls,
+                searchesUsed: counter.get(),
             });
         } catch (err) {
             log.fail('s4 extract', err);
@@ -388,45 +441,187 @@ async function generateFreeResponse(
             status: 'completed',
             data: {
                 extracted: Array.isArray(extractOutput?.companies) ? extractOutput.companies.length : 0,
+                searchesUsed: counter.get(),
             },
         });
 
-        // ══════════════════════════════════════════════════════════════
-        // s5 — FieldParser (batched AI parse of 13 fields per company)
-        // ══════════════════════════════════════════════════════════════
-        log.start('s5 parser');
+        // ══════════════════════════════════════════════════════════
+        // s5 — FieldParser (Round 1)
+        // ══════════════════════════════════════════════════════════
+        log.start('s5 parser round 1');
         emit(STAGE_IDS.COMPANY_DATA, { status: 'processing' });
 
         let parserOutput = null;
         try {
             parserOutput = await fieldParserRequest(extractOutput, message);
-            log.done('s5 parser', {
+            log.done('s5 parser round 1', {
                 companies: Array.isArray(parserOutput?.companies) ? parserOutput.companies.length : 0,
             });
         } catch (err) {
-            log.fail('s5 parser', err);
+            log.fail('s5 parser round 1', err);
             parserOutput = { message: 'Our server is currently experiencing high traffic. Please try again shortly.' };
         }
 
-        const finalCompanies = Array.isArray(parserOutput?.companies) ? parserOutput.companies : [];
+        let allParsed = Array.isArray(parserOutput?.companies) ? parserOutput.companies : [];
 
-        // ── Save BEFORE emit — DB has it before frontend sees it ──
+        // ── Split into complete and incomplete ──
+        let complete = allParsed.filter(hasAll13Fields);
+        let incomplete = allParsed.filter((c) => !hasAll13Fields(c));
+
+        log.progress('s5 round 1 tally', {
+            parsed: allParsed.length,
+            complete: complete.length,
+            incomplete: incomplete.length,
+            searchesUsed: counter.get(),
+        });
+
+        // ══════════════════════════════════════════════════════════
+        // COMPLETION LOOP — 1 extra round max, only if < TARGET_COMPLETE
+        // ══════════════════════════════════════════════════════════
+        const processedNames = new Set(allParsed.map((c) => c.companyName));
+
+        // Candidates that were never parsed in round 1
+        const remainingCandidates = allCandidates.filter(
+            (c) => !processedNames.has(c.name)
+        );
+
+        if (
+            complete.length < TARGET_COMPLETE &&
+            remainingCandidates.length > 0 &&
+            MAX_EXTRA_ROUNDS >= 1
+        ) {
+            log.progress('s5 completion round — starting', {
+                complete: complete.length,
+                remainingCandidates: remainingCandidates.length,
+                searchesRemaining: counter.remaining(),
+            });
+
+            // Budget check: do we have enough budget for extra Resolver + Map + Extract?
+            const extraCandidates = remainingCandidates.slice(0, 15); // cap at 15
+            const extraWithoutDomain = extraCandidates.filter((c) => !c.likelyDomain).length;
+            const extraResolvedEstimate = extraCandidates.length;
+            const extraExtractEstimate = Math.ceil(extraResolvedEstimate * 4 / 20);
+
+            const extraCostEstimate =
+                extraWithoutDomain + extraResolvedEstimate + extraExtractEstimate;
+
+            if (counter.canAfford(extraCostEstimate)) {
+                // Resolver on remaining
+                let extraResolverOutput = null;
+                try {
+                    extraResolverOutput = await resolverRequest(
+                        { companies: extraCandidates },
+                        city
+                    );
+                    counter.add(extraWithoutDomain);
+                } catch (err) {
+                    log.fail('s5 extra resolver', err);
+                }
+
+                // ContactFinder on remaining
+                let extraContactOutput = null;
+                try {
+                    extraContactOutput = await contactFinderRequest(extraResolverOutput);
+                    counter.add(
+                        Array.isArray(extraResolverOutput?.companies)
+                            ? extraResolverOutput.companies.length
+                            : 0
+                    );
+                } catch (err) {
+                    log.fail('s5 extra contacts', err);
+                }
+
+                // BatchExtract on remaining
+                let extraExtractOutput = null;
+                try {
+                    extraExtractOutput = await batchExtractRequest(extraContactOutput);
+                    counter.add(extraExtractEstimate);
+                } catch (err) {
+                    log.fail('s5 extra extract', err);
+                }
+
+                // FieldParser on remaining
+                let extraParserOutput = null;
+                try {
+                    extraParserOutput = await fieldParserRequest(extraExtractOutput, message);
+                } catch (err) {
+                    log.fail('s5 extra parser', err);
+                }
+
+                const extraParsed = Array.isArray(extraParserOutput?.companies)
+                    ? extraParserOutput.companies
+                    : [];
+
+                const extraComplete = extraParsed.filter(hasAll13Fields);
+                const extraIncomplete = extraParsed.filter((c) => !hasAll13Fields(c));
+
+                complete = complete.concat(extraComplete);
+                incomplete = incomplete.concat(extraIncomplete);
+
+                log.done('s5 completion round', {
+                    extraComplete: extraComplete.length,
+                    totalComplete: complete.length,
+                    searchesUsed: counter.get(),
+                });
+            } else {
+                log.progress('s5 completion round SKIPPED — budget exceeded', {
+                    estimate: extraCostEstimate,
+                    remaining: counter.remaining(),
+                });
+            }
+        }
+
+        // ══════════════════════════════════════════════════════════
+        // FINAL ASSEMBLY — 10 companies total (complete + partial)
+        // ══════════════════════════════════════════════════════════
+        const finalCompanies = [];
+
+        // Add complete companies first (up to 10)
+        for (const c of complete) {
+            if (finalCompanies.length >= TARGET_COMPLETE) break;
+            finalCompanies.push(c);
+        }
+
+        // Fill remaining slots with incomplete companies
+        for (const c of incomplete) {
+            if (finalCompanies.length >= TARGET_COMPLETE) break;
+            finalCompanies.push(c);
+        }
+
+        log.progress('final assembly', {
+            complete: complete.length,
+            incomplete: incomplete.length,
+            finalTotal: finalCompanies.length,
+            searchesUsed: counter.get(),
+            searchesRemaining: counter.remaining(),
+        });
+
+        // Save BEFORE emit
         await saveLeadBeforeEmit(userId, leadQuery, finalCompanies, log);
 
         emit(STAGE_IDS.COMPANY_DATA, {
             status: 'completed',
             data: {
                 companies: finalCompanies,
-                message: typeof parserOutput?.message === 'string' ? parserOutput.message : null,
+                completeCount: complete.length,
+                incompleteCount: finalCompanies.length - complete.length,
             },
         });
 
-        // ── Build reply + meta ──
-        const reply = formatReply(parserOutput);
-        const meta = { companies: finalCompanies };
+        const reply = formatReply(finalCompanies);
+        const meta = {
+            companies: finalCompanies,
+            completeCount: complete.length,
+            incompleteCount: finalCompanies.length - complete.length,
+            searchesUsed: counter.get(),
+        };
 
         emit(STAGE_IDS.DONE, { completed: true });
-        log.done('request', { companies: meta.companies.length });
+        log.done('request', {
+            companies: meta.companies.length,
+            complete: meta.completeCount,
+            searchesUsed: meta.searchesUsed,
+        });
 
         return { reply, meta };
     } catch (error) {
