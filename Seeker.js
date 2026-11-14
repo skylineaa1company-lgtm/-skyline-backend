@@ -16,8 +16,8 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// 2 queries per request — optimised for 10-company target.
-const QUERY_COUNT = 2;
+// 6 queries per request — enough to build a 45-candidate pool.
+const QUERY_COUNT = 6;
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
 const TAVILY_PARAMS = {
@@ -32,7 +32,6 @@ const TAVILY_PARAMS = {
 const FALLBACK_MESSAGE =
     'Our server is currently experiencing high traffic. Please try again shortly.';
 
-// LinkedIn is forbidden in generated queries — no exception.
 const FORBIDDEN_WORDS = ['linkedin'];
 
 // ────────────────────────────────────────────────────────────────
@@ -55,7 +54,7 @@ any other requirement. Then write ${QUERY_COUNT} search queries.
 Query rules:
 
 1. Generate exactly ${QUERY_COUNT} search queries. Never more, never fewer.
-2. Both queries must be relevant to the target, location, and
+2. All queries must be relevant to the target, location, and
    requirements.
 3. Give the ${QUERY_COUNT} queries DIFFERENT but complementary angles.
 4. Use observable information that can be found online. Do not search
@@ -73,6 +72,7 @@ Angle suggestions — aim for diversity across the ${QUERY_COUNT} queries:
 - Database angle: "site:crunchbase.com {target} {location}"
 - List angle: "list of {target} {location}"
 - News angle: "{target} {location} news"
+- Contact angle: "{target} {location} contact"
 
 A high-yield search hits pages where many companies are listed or
 mentioned at once.
@@ -108,18 +108,26 @@ Preferred phrasing — use these where they fit:
 
 Example:
 
-If the request is for fintech companies in London, a suitable pair of
-searches would be:
+If the request is for fintech companies in London, a suitable set of
+${QUERY_COUNT} searches would be:
 
-1. "fintech companies London directory"
-2. "list of fintech companies London"
+1. "fintech companies London"
+2. "fintech companies London directory"
+3. "site:crunchbase.com fintech companies London"
+4. "list of fintech companies London"
+5. "fintech companies London news"
+6. "fintech companies London contact"
 
 Return only valid JSON using exactly this format:
 
 {
   "searches": [
     "the first search query",
-    "the second search query"
+    "the second search query",
+    "the third search query",
+    "the fourth search query",
+    "the fifth search query",
+    "the sixth search query"
   ]
 }
 
@@ -136,15 +144,10 @@ Do not remove any fields.
 
 function containsForbiddenWord(query) {
     if (typeof query !== 'string') return true;
-
     const lower = query.toLowerCase();
-
     for (const word of FORBIDDEN_WORDS) {
-        if (lower.includes(word)) {
-            return true;
-        }
+        if (lower.includes(word)) return true;
     }
-
     return false;
 }
 
@@ -168,7 +171,6 @@ async function generateQueries(message) {
             });
 
             const content = completion.choices?.[0]?.message?.content;
-
             console.log('[Seeker] AI raw response:', content);
 
             if (!content) {
@@ -188,9 +190,7 @@ async function generateQueries(message) {
                 .filter((s) => typeof s === 'string' && s.trim().length > 0)
                 .map((s) => s.trim());
 
-            // ── Reject any query that contains a forbidden word ──
             const anyForbidden = searches.some((s) => containsForbiddenWord(s));
-
             if (anyForbidden) {
                 console.warn(
                     '[Seeker] AI returned a query containing a forbidden word. Retrying.'
@@ -225,7 +225,6 @@ async function generateQueries(message) {
 
 async function runTavilySearch(query) {
     const apiKey = process.env.TAVILY_API_KEY;
-
     if (!apiKey) {
         console.error('[Seeker] TAVILY_API_KEY is not set');
         return null;
@@ -238,10 +237,7 @@ async function runTavilySearch(query) {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${apiKey}`,
             },
-            body: JSON.stringify({
-                query,
-                ...TAVILY_PARAMS,
-            }),
+            body: JSON.stringify({ query, ...TAVILY_PARAMS }),
         });
 
         if (!response.ok) {
@@ -268,12 +264,10 @@ async function seekerRequest(message) {
     console.log('[Seeker] Started');
     console.log('[Seeker] Message:', message);
 
-    // ── Guard ──
     if (typeof message !== 'string' || message.trim().length === 0) {
         throw new Error('[Seeker] message must be a non-empty string');
     }
 
-    // ── Step 1: Generate ${QUERY_COUNT} queries via AI ──
     const searches = await generateQueries(message);
 
     if (!searches) {
@@ -281,27 +275,19 @@ async function seekerRequest(message) {
         console.warn(
             `[Seeker] Query generation failed — returning fallback message (${elapsed}ms)`
         );
-
-        return {
-            message: FALLBACK_MESSAGE,
-        };
+        return { message: FALLBACK_MESSAGE };
     }
 
     console.log('[Seeker] Using queries:', searches);
 
-    // ── Step 2: Run ALL searches in PARALLEL ──
-    // Promise.all — all ${QUERY_COUNT} queries fire at once.
+    // ── Run ALL searches in PARALLEL ──
     const searchesStart = Date.now();
-
     const responses = await Promise.all(
         searches.map((query) => runTavilySearch(query))
     );
-
     const searchesMs = Date.now() - searchesStart;
 
-    // ── Step 3: Collect successful responses ──
     const results = [];
-
     for (let i = 0; i < searches.length; i++) {
         if (responses[i]) {
             results.push({ search: searches[i], response: responses[i] });
@@ -311,25 +297,17 @@ async function seekerRequest(message) {
         }
     }
 
-    // ── Step 4: If no searches succeeded, fallback ──
     if (results.length === 0) {
         const elapsed = Date.now() - startedAt;
         console.warn(
             `[Seeker] All searches failed (${elapsed}ms). Returning fallback message.`
         );
-
-        return {
-            message: FALLBACK_MESSAGE,
-        };
+        return { message: FALLBACK_MESSAGE };
     }
 
-    // ── Step 5: Return ──
     const elapsed = Date.now() - startedAt;
 
-    const output = {
-        searches,
-        results,
-    };
+    const output = { searches, results };
 
     console.log(
         `[Seeker] Finished — ${results.length}/${searches.length} searches succeeded in ${elapsed}ms (parallel: ${searchesMs}ms)`
