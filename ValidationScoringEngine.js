@@ -1,0 +1,588 @@
+/**
+ * ValidationScoringEngine.js
+ * Layer 9: Validates company profiles, scores quality and ICP fit,
+ * removes weak/duplicate profiles, and selects final delivery candidates.
+ */
+
+const dns = require('node:dns/promises');
+
+const APPROVAL_THRESHOLD = 0.75;
+const REVIEW_THRESHOLD = 0.60;
+const MAX_FINAL_COMPANIES = 10;
+const REQUEST_TIMEOUT_MS = 10000;
+
+const REQUIRED_FIELDS = [
+  'company_name',
+  'official_website',
+  'description',
+  'industry',
+  'city',
+  'country',
+  'business_email',
+  'why_it_matches',
+  'supporting_urls',
+  'last_verified'
+];
+
+function normalizeText(value) {
+  if (typeof value !== 'string') {
+    return '';
+  }
+
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeDomain(value) {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+
+  try {
+    const url = new URL(
+      value.startsWith('http') ? value : `https://${value}`
+    );
+
+    return url.hostname
+      .toLowerCase()
+      .replace(/^www\./, '');
+  } catch {
+    return null;
+  }
+}
+
+function isValidUrl(value) {
+  if (!value || typeof value !== 'string') {
+    return false;
+  }
+
+  try {
+    const url = new URL(value);
+
+    return ['http:', 'https:'].includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
+function isValidEmail(value) {
+  if (!value || typeof value !== 'string') {
+    return false;
+  }
+
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+function isValidTimestamp(value) {
+  if (!value) {
+    return false;
+  }
+
+  return !Number.isNaN(new Date(value).getTime());
+}
+
+async function fetchWithTimeout(url, options = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(),
+    REQUEST_TIMEOUT_MS
+  );
+
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      redirect: 'follow'
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function checkWebsite(website) {
+  if (!isValidUrl(website)) {
+    return {
+      valid: false,
+      status: 'invalid_url',
+      http_status: null
+    };
+  }
+
+  try {
+    const response = await fetchWithTimeout(website, {
+      method: 'GET'
+    });
+
+    return {
+      valid: response.ok,
+      status: response.ok ? 'reachable' : 'http_error',
+      http_status: response.status
+    };
+  } catch {
+    return {
+      valid: false,
+      status: 'unreachable',
+      http_status: null
+    };
+  }
+}
+
+async function checkEmailDomain(email) {
+  if (!isValidEmail(email)) {
+    return {
+      valid: false,
+      status: 'invalid_format',
+      mx_records: 0
+    };
+  }
+
+  const domain = email.split('@')[1];
+
+  try {
+    const mxRecords = await dns.resolveMx(domain);
+
+    return {
+      valid: mxRecords.length > 0,
+      status:
+        mxRecords.length > 0
+          ? 'domain_valid'
+          : 'no_mx_records',
+      mx_records: mxRecords.length
+    };
+  } catch {
+    return {
+      valid: false,
+      status: 'domain_lookup_failed',
+      mx_records: 0
+    };
+  }
+}
+
+function hasRequiredFields(profile) {
+  const missing = [];
+
+  for (const field of REQUIRED_FIELDS) {
+    const value = profile[field];
+
+    const isEmpty =
+      value === null ||
+      value === undefined ||
+      value === '' ||
+      value === 'Not publicly available';
+
+    if (isEmpty) {
+      missing.push(field);
+    }
+  }
+
+  return {
+    complete: missing.length === 0,
+    missing_fields: missing
+  };
+}
+
+function checkSourceEvidence(profile) {
+  const supportingUrls = profile.supporting_urls || [];
+
+  if (!Array.isArray(supportingUrls) || supportingUrls.length === 0) {
+    return {
+      passed: false,
+      reason: 'no_supporting_sources'
+    };
+  }
+
+  const validUrls = supportingUrls.filter(isValidUrl);
+
+  if (validUrls.length === 0) {
+    return {
+      passed: false,
+      reason: 'no_valid_supporting_sources'
+    };
+  }
+
+  return {
+    passed: true,
+    reason: 'supporting_sources_present',
+    valid_source_count: validUrls.length
+  };
+}
+
+function checkIcpFit(profile, icp) {
+  const profileIndustry = normalizeText(profile.industry);
+  const profileCity = normalizeText(profile.city);
+  const profileCountry = normalizeText(profile.country);
+
+  const targetIndustries =
+    icp?.firmographics?.industries?.primary || [];
+
+  const targetLocations =
+    icp?.firmographics?.locations?.must_have || [];
+
+  const industryMatch = targetIndustries.some((industry) =>
+    profileIndustry.includes(normalizeText(industry))
+  );
+
+  const locationMatch = targetLocations.some((location) => {
+    const targetCity = normalizeText(location.city);
+    const targetCountry = normalizeText(location.country);
+
+    const cityMatches =
+      targetCity && profileCity === targetCity;
+
+    const countryMatches =
+      targetCountry && profileCountry === targetCountry;
+
+    return cityMatches || countryMatches;
+  });
+
+  const employeeCount = profile.employee_count;
+  const minEmployees =
+    icp?.firmographics?.company_size?.min_employees;
+  const maxEmployees =
+    icp?.firmographics?.company_size?.max_employees;
+
+  const sizeRequirement =
+    icp?.firmographics?.company_size?.requirement;
+
+  let sizeMatch = true;
+
+  if (
+    typeof employeeCount === 'number' &&
+    (minEmployees || maxEmployees)
+  ) {
+    sizeMatch =
+      (!minEmployees || employeeCount >= minEmployees) &&
+      (!maxEmployees || employeeCount <= maxEmployees);
+  }
+
+  const score =
+    (industryMatch ? 0.4 : 0) +
+    (locationMatch ? 0.3 : 0) +
+    (sizeMatch ? 0.15 : 0) +
+    (profile.why_it_matches ? 0.15 : 0);
+
+  return {
+    score: Number(score.toFixed(2)),
+    industry_match: industryMatch,
+    location_match: locationMatch,
+    company_size_match: sizeMatch,
+    hard_fail:
+      (sizeRequirement === 'must_have' && !sizeMatch) ||
+      !industryMatch ||
+      !locationMatch
+  };
+}
+
+function calculateQualityScore({
+  completeness,
+  sourceEvidence,
+  websiteCheck,
+  emailCheck,
+  icpFit,
+  lastVerified
+}) {
+  let score = 0;
+
+  if (completeness.complete) {
+    score += 0.25;
+  }
+
+  if (sourceEvidence.passed) {
+    score += 0.2;
+  }
+
+  if (websiteCheck.valid) {
+    score += 0.15;
+  }
+
+  if (emailCheck.valid) {
+    score += 0.15;
+  }
+
+  if (icpFit.industry_match) {
+    score += 0.1;
+  }
+
+  if (icpFit.location_match) {
+    score += 0.1;
+  }
+
+  if (
+    lastVerified &&
+    isValidTimestamp(lastVerified)
+  ) {
+    score += 0.05;
+  }
+
+  return Number(score.toFixed(2));
+}
+
+function createValidationRecord(
+  profile,
+  decision,
+  qualityScore,
+  icpFitScore,
+  validationChecks
+) {
+  return {
+    ...profile,
+    quality_score: qualityScore,
+    icp_fit_score: icpFitScore,
+    validation_status: decision,
+    validation_checks: validationChecks,
+    validated_at: new Date().toISOString()
+  };
+}
+
+class ValidationScoringEngine {
+  static async validate(job, dependencies = {}) {
+    const { searchHistoryRepository } = dependencies;
+
+    if (!searchHistoryRepository) {
+      throw new Error(
+        'searchHistoryRepository is required.'
+      );
+    }
+
+    const profiles = job?.company_profiles || [];
+    const icp = job?.icp;
+
+    if (!Array.isArray(profiles)) {
+      return {
+        status: 'failed',
+        code: 'INVALID_PROFILES',
+        message: 'Company profiles must be an array.'
+      };
+    }
+
+    if (!icp?.firmographics) {
+      return {
+        status: 'failed',
+        code: 'INVALID_ICP',
+        message: 'ICP firmographics are required.'
+      };
+    }
+
+    const approved = [];
+    const rejected = [];
+    const needsReview = [];
+    const needsMoreResearch = [];
+    const seenDomains = new Set();
+
+    for (const profile of profiles) {
+      const completeness = hasRequiredFields(profile);
+
+      if (!completeness.complete) {
+        needsMoreResearch.push(
+          createValidationRecord(
+            profile,
+            'needs_more_research',
+            0,
+            0,
+            {
+              completeness,
+              reason: 'missing_required_fields'
+            }
+          )
+        );
+
+        continue;
+      }
+
+      const domain = normalizeDomain(
+        profile.official_website
+      );
+
+      if (!domain) {
+        rejected.push(
+          createValidationRecord(
+            profile,
+            'rejected',
+            0,
+            0,
+            {
+              reason: 'invalid_official_website'
+            }
+          )
+        );
+
+        continue;
+      }
+
+      if (seenDomains.has(domain)) {
+        rejected.push(
+          createValidationRecord(
+            profile,
+            'duplicate',
+            0,
+            0,
+            {
+              reason: 'duplicate_company_domain'
+            }
+          )
+        );
+
+        continue;
+      }
+
+      seenDomains.add(domain);
+
+      const sourceEvidence =
+        checkSourceEvidence(profile);
+
+      if (!sourceEvidence.passed) {
+        rejected.push(
+          createValidationRecord(
+            profile,
+            'rejected',
+            0,
+            0,
+            {
+              source_evidence: sourceEvidence
+            }
+          )
+        );
+
+        continue;
+      }
+
+      const [websiteCheck, emailCheck] =
+        await Promise.all([
+          checkWebsite(profile.official_website),
+          checkEmailDomain(profile.business_email)
+        ]);
+
+      const icpFit = checkIcpFit(profile, icp);
+
+      if (icpFit.hard_fail) {
+        rejected.push(
+          createValidationRecord(
+            profile,
+            'rejected',
+            0,
+            icpFit.score,
+            {
+              website_check: websiteCheck,
+              email_check: emailCheck,
+              icp_fit: icpFit,
+              reason: 'icp_hard_fail'
+            }
+          )
+        );
+
+        continue;
+      }
+
+      const qualityScore = calculateQualityScore({
+        completeness,
+        sourceEvidence,
+        websiteCheck,
+        emailCheck,
+        icpFit,
+        lastVerified: profile.last_verified
+      });
+
+      const validationChecks = {
+        completeness,
+        source_evidence: sourceEvidence,
+        website_check: websiteCheck,
+        email_check: emailCheck,
+        icp_fit: icpFit
+      };
+
+      if (
+        qualityScore >= APPROVAL_THRESHOLD &&
+        emailCheck.valid
+      ) {
+        approved.push(
+          createValidationRecord(
+            profile,
+            'approved',
+            qualityScore,
+            icpFit.score,
+            validationChecks
+          )
+        );
+
+        continue;
+      }
+
+      if (qualityScore >= REVIEW_THRESHOLD) {
+        needsReview.push(
+          createValidationRecord(
+            profile,
+            'needs_review',
+            qualityScore,
+            icpFit.score,
+            validationChecks
+          )
+        );
+
+        continue;
+      }
+
+      rejected.push(
+        createValidationRecord(
+          profile,
+          'rejected',
+          qualityScore,
+          icpFit.score,
+          {
+            ...validationChecks,
+            reason: 'low_quality_score'
+          }
+        )
+      );
+    }
+
+    const finalCompanies = approved
+      .sort((a, b) => {
+        if (b.icp_fit_score !== a.icp_fit_score) {
+          return b.icp_fit_score - a.icp_fit_score;
+        }
+
+        return b.quality_score - a.quality_score;
+      })
+      .slice(0, MAX_FINAL_COMPANIES);
+
+    const result = {
+      job_id: job.job_id,
+      status: 'validation_complete',
+      validation_summary: {
+        input_profiles: profiles.length,
+        approved: approved.length,
+        rejected: rejected.length,
+        needs_review: needsReview.length,
+        needs_more_research: needsMoreResearch.length,
+        final_delivery_candidates:
+          finalCompanies.length
+      },
+      final_companies: finalCompanies,
+      approved_profiles: approved,
+      rejected_profiles: rejected,
+      review_profiles: needsReview,
+      more_research_profiles: needsMoreResearch,
+      updated_at: new Date().toISOString()
+    };
+
+    await searchHistoryRepository.updateValidationResult(
+      job.job_id,
+      result
+    );
+
+    return {
+      status: 'ready',
+      code: 'VALIDATION_COMPLETE',
+      approved_count: approved.length,
+      rejected_count: rejected.length,
+      review_count: needsReview.length,
+      final_delivery_count: finalCompanies.length
+    };
+  }
+}
+
+module.exports = ValidationScoringEngine;
