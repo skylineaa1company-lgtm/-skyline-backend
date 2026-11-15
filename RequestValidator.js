@@ -42,4 +42,16 @@ class RequestValidator {
       raw_brief: query.trim(),
       pipeline_version: 'v1',
       schema_version: 'v1',
-      created_at: new Da
+      created_at: new Date()
+    };
+
+    await jobRepository.createJob(job);
+
+    return {
+      status: 'valid',
+      job
+    };
+  }
+}
+
+module.exports = RequestValidator;
