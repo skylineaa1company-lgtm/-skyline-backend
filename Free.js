@@ -13,55 +13,124 @@ const DeepResearcher = require('./DeepResearcher');
 const ProfileBuilder = require('./ProfileBuilder');
 const ValidationScoringEngine = require('./ValidationScoringEngine');
 const DeliveryEngine = require('./DeliveryEngine');
+
 const SearchHistory = require('./SearchHistory');
 const Lead = require('./Lead');
 
 const quotaService = {
-  reserveSearch: async () => ({ success: true })
+  reserveSearch: async () => ({
+    success: true
+  })
 };
 
 const jobRepository = {
   createJob: async (job) =>
     await SearchHistory.findOneAndUpdate(
       { job_id: job.job_id },
-      job,
-      { upsert: true }
+      {
+        $set: {
+          job_id: job.job_id,
+          user_id: job.user_id,
+          plan_id: job.plan_id,
+          status: job.status,
+          raw_brief: job.raw_brief,
+          pipeline_version:
+            job.pipeline_version || 'v1',
+          schema_version:
+            job.schema_version || 'v1',
+          created_at: job.created_at,
+          updated_at: new Date()
+        }
+      },
+      {
+        upsert: true,
+        new: true,
+        setDefaultsOnInsert: true
+      }
     ),
 
-  updateDiscoveryResult: async (id, data) =>
+  updateJobStatus: async (jobId, status) =>
     await SearchHistory.findOneAndUpdate(
-      { job_id: id },
-      data
+      { job_id: jobId },
+      {
+        $set: {
+          status,
+          updated_at: new Date()
+        }
+      },
+      { new: true }
     ),
 
-  updateDeduplicationResult: async (id, data) =>
+  updateDiscoveryResult: async (jobId, data) =>
     await SearchHistory.findOneAndUpdate(
-      { job_id: id },
-      data
+      { job_id: jobId },
+      {
+        $set: {
+          ...data,
+          updated_at: new Date()
+        }
+      },
+      { new: true }
     ),
 
-  updateScreeningResult: async (id, data) =>
+  updateDeduplicationResult: async (jobId, data) =>
     await SearchHistory.findOneAndUpdate(
-      { job_id: id },
-      data
+      { job_id: jobId },
+      {
+        $set: {
+          ...data,
+          updated_at: new Date()
+        }
+      },
+      { new: true }
     ),
 
-  updateResearchResult: async (id, data) =>
+  updateScreeningResult: async (jobId, data) =>
     await SearchHistory.findOneAndUpdate(
-      { job_id: id },
-      data
+      { job_id: jobId },
+      {
+        $set: {
+          ...data,
+          updated_at: new Date()
+        }
+      },
+      { new: true }
     ),
 
-  updateProfileBuilderResult: async (id, data) =>
+  updateResearchResult: async (jobId, data) =>
     await SearchHistory.findOneAndUpdate(
-      { job_id: id },
-      data
+      { job_id: jobId },
+      {
+        $set: {
+          ...data,
+          updated_at: new Date()
+        }
+      },
+      { new: true }
     ),
 
-  updateValidationResult: async (id, data) =>
+  updateProfileBuilderResult: async (jobId, data) =>
     await SearchHistory.findOneAndUpdate(
-      { job_id: id },
-      data
+      { job_id: jobId },
+      {
+        $set: {
+          ...data,
+          updated_at: new Date()
+        }
+      },
+      { new: true }
+    ),
+
+  updateValidationResult: async (jobId, data) =>
+    await SearchHistory.findOneAndUpdate(
+      { job_id: jobId },
+      {
+        $set: {
+          ...data,
+          updated_at: new Date()
+        }
+      },
+      { new: true }
     )
 };
 
@@ -130,6 +199,7 @@ async function generateFreeResponse(
     }
 
     const jobId = validation.job.job_id;
+    const searchBrief = validation.job.raw_brief;
 
     // ──────────────────────────────────────────────
     // LAYER 2: ICP BUILDER
@@ -139,6 +209,11 @@ async function generateFreeResponse(
     );
 
     if (icpResult.status !== 'ready') {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+
       return {
         reply: icpResult.message,
         meta: {
@@ -159,6 +234,11 @@ async function generateFreeResponse(
     });
 
     if (planResult.status !== 'ready') {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+
       return {
         reply: planResult.message,
         meta: {
@@ -175,6 +255,7 @@ async function generateFreeResponse(
       await DiscoveryEngine.discover(
         {
           ...validation.job,
+          icp,
           search_plan: planResult.plan
         },
         {
@@ -183,6 +264,11 @@ async function generateFreeResponse(
       );
 
     if (discoveryResult.status !== 'ready') {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+
       return {
         reply: discoveryResult.message,
         meta: {
@@ -206,6 +292,11 @@ async function generateFreeResponse(
       );
 
     if (deduplicationResult.status !== 'ready') {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+
       return {
         reply: 'Deduplication failed.',
         meta: {
@@ -218,7 +309,8 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 6: ICP SCREENER
     // ──────────────────────────────────────────────
-    const jobAfterDeduplication = await getJob(jobId);
+    const jobAfterDeduplication =
+      await getJob(jobId);
 
     const screeningResult =
       await IcpScreener.screen(
@@ -232,6 +324,11 @@ async function generateFreeResponse(
       );
 
     if (screeningResult.status !== 'ready') {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+
       return {
         reply: 'ICP screening failed.',
         meta: {
@@ -258,6 +355,11 @@ async function generateFreeResponse(
       );
 
     if (researchResult.status !== 'ready') {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+
       return {
         reply: 'Deep research failed.',
         meta: {
@@ -284,6 +386,11 @@ async function generateFreeResponse(
       );
 
     if (profileBuilderResult.status !== 'ready') {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+
       return {
         reply: 'Profile building failed.',
         meta: {
@@ -306,8 +413,7 @@ async function generateFreeResponse(
           icp,
           user_id: userId,
           requested_company_count:
-            validation.job.requested_company_count ||
-            10
+            icp.target_count || 10
         },
         {
           searchHistoryRepository: jobRepository
@@ -315,6 +421,11 @@ async function generateFreeResponse(
       );
 
     if (validationResult.status !== 'ready') {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+
       return {
         reply: 'Validation and scoring failed.',
         meta: {
@@ -335,9 +446,9 @@ async function generateFreeResponse(
           ...jobAfterValidation,
           icp,
           user_id: userId,
+          query: searchBrief,
           requested_company_count:
-            validation.job.requested_company_count ||
-            10
+            icp.target_count || 10
         },
         {
           leadRepository
@@ -345,6 +456,11 @@ async function generateFreeResponse(
       );
 
     if (deliveryResult.status !== 'ready') {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+
       return {
         reply: 'Result delivery failed.',
         meta: {
@@ -353,6 +469,11 @@ async function generateFreeResponse(
         }
       };
     }
+
+    await jobRepository.updateJobStatus(
+      jobId,
+      'completed'
+    );
 
     const {
       companies_delivered,
@@ -375,7 +496,8 @@ async function generateFreeResponse(
         deliveryStatus: delivery_status,
         companiesDelivered,
         companiesRequested,
-        nextStep: 'View saved companies or download CSV.'
+        nextStep:
+          'View saved companies or download CSV.'
       }
     };
   } catch (error) {
@@ -384,12 +506,22 @@ async function generateFreeResponse(
       error
     );
 
+    const jobId =
+      validation?.job?.job_id || null;
+
+    if (jobId) {
+      await jobRepository.updateJobStatus(
+        jobId,
+        'failed'
+      );
+    }
+
     return {
       reply:
         'Something went wrong while processing your company search. Please try again.',
       meta: {
         status: 'failed',
-        jobId: null,
+        jobId,
         error: error.message
       }
     };
