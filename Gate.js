@@ -11,36 +11,29 @@ const GATE_BLACKLIST = [
   'londonbusinessinsider.co.uk', 'fintechawardslondon.com',
   'londonrelocation.com', 'scaleupvoyager.com', 'news.crunchbase.com',
   'builtin.com', 'thefintechtimes.com', 'oxfordbusinessgroup.com',
-  'inbestme.com', 'clear.bank', 'crowdreviews.com', 'builtinlondon.uk'
+  'inbestme.com', 'clear.bank', 'builtinlondon.uk', 'tavily.com'
 ];
 
 class Gate {
   /**
    * Checks if a candidate should be rejected immediately.
-   * @param {object} candidate - The candidate object with a 'domain' property.
+   * @param {object} candidate - The candidate object from CandidateBuilder.
    * @returns {boolean} - True if the candidate is weak and should be discarded.
    */
   static isWeakCandidate(candidate) {
-    // 1. If there's no name and no domain, it's useless.
-    if (!candidate.name && !candidate.likelyDomain) {
+    // 1. Must have a name
+    if (!candidate.name || typeof candidate.name !== 'string' || candidate.name.trim().length === 0) {
       return true;
     }
 
-    // 2. Check the likelyDomain against the blacklist.
+    // 2. Check likelyDomain against blacklist
     if (candidate.likelyDomain) {
       const domain = candidate.likelyDomain.toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
       
-      // If the domain IS one of the blacklisted sites, it's an aggregator, not a company.
+      // If the domain IS one of the blacklisted sites, it's an aggregator.
       if (GATE_BLACKLIST.some(bl => domain === bl || domain.endsWith(`.${bl}`))) {
         return true;
       }
-    }
-
-    // 3. Check the snippet for obvious directory patterns if domain is missing.
-    const snippet = (candidate.snippet || '').toLowerCase();
-    if (snippet.includes('directory of') || snippet.includes('list of companies')) {
-       // Only reject if we don't have a strong domain signal
-       if (!candidate.likelyDomain) return true;
     }
 
     return false;
