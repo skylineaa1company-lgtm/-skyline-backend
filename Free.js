@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (Layers 1–6)
+// Free.js — Orchestrator (Layers 1–7)
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -9,6 +9,7 @@ const SearchPlanner = require('./SearchPlanner');
 const DiscoveryEngine = require('./DiscoveryEngine');
 const DeduplicationEngine = require('./DeduplicationEngine');
 const IcpScreener = require('./IcpScreener');
+const DeepResearcher = require('./DeepResearcher');
 const SearchHistory = require('./SearchHistory');
 
 // Mock Dependencies
@@ -17,12 +18,13 @@ const jobRepository = {
   createJob: async (job) => await SearchHistory.findOneAndUpdate({ job_id: job.job_id }, job, { upsert: true }),
   updateDiscoveryResult: async (id, data) => await SearchHistory.findOneAndUpdate({ job_id: id }, data),
   updateDeduplicationResult: async (id, data) => await SearchHistory.findOneAndUpdate({ job_id: id }, data),
-  updateScreeningResult: async (id, data) => await SearchHistory.findOneAndUpdate({ job_id: id }, data)
+  updateScreeningResult: async (id, data) => await SearchHistory.findOneAndUpdate({ job_id: id }, data),
+  updateResearchResult: async (id, data) => await SearchHistory.findOneAndUpdate({ job_id: id }, data)
 };
 
 async function generateFreeResponse(message, history, userProfile, onProgress, options = {}, onStage = () => {}, userId = null, query = null) {
   
-  // --- LAYERS 1–5 (Validation through Deduplication) ---
+  // --- LAYERS 1–6 (Validation through Screening) ---
   const validation = await RequestValidator.validate(message || query, { id: userId, plan_id: 'free' }, { quotaService, jobRepository });
   if (validation.status !== 'valid') return { reply: validation.message, meta: { status: validation.status } };
 
@@ -40,19 +42,23 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
   if (dedupResult.status !== 'ready') return { reply: 'Deduplication failed.', meta: { status: 'failed' } };
 
   const fullJobAfterDedup = await SearchHistory.findOne({ job_id: validation.job.job_id });
-
-  // --- LAYER 6: ICP SCREENING ---
   const screeningResult = await IcpScreener.screen({ ...fullJobAfterDedup, icp: icpResult.icp }, { searchHistoryRepository: jobRepository });
+  if (screeningResult.status !== 'ready') return { reply: 'Screening failed.', meta: { status: 'failed' } };
+
+  const fullJobAfterScreening = await SearchHistory.findOne({ job_id: validation.job.job_id });
+
+  // --- LAYER 7: DEEP RESEARCH ---
+  const researchResult = await DeepResearcher.research({ ...fullJobAfterScreening, icp: icpResult.icp }, { searchHistoryRepository: jobRepository });
   
-  if (screeningResult.status !== 'ready') {
-    return { reply: 'Screening failed.', meta: { status: 'failed' } };
+  if (researchResult.status !== 'ready') {
+    return { reply: 'Deep research failed.', meta: { status: 'failed' } };
   }
 
-  // --- END OF LAYER 6 ---
+  // --- END OF LAYER 7 ---
   
   return { 
-    reply: `✅ Screening complete. ${screeningResult.approved_count} companies approved for deep research.`, 
-    meta: { status: 'screening_complete', jobId: validation.job.job_id } 
+    reply: `✅ Deep research complete for ${researchResult.researched_count} companies. Ready for final extraction.`, 
+    meta: { status: 'research_complete', jobId: validation.job.job_id } 
   };
 }
 
