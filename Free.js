@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (Layers 1–8)
+// Free.js — Orchestrator (Layers 1–9)
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -11,9 +11,9 @@ const DeduplicationEngine = require('./DeduplicationEngine');
 const IcpScreener = require('./IcpScreener');
 const DeepResearcher = require('./DeepResearcher');
 const ProfileBuilder = require('./ProfileBuilder');
+const ValidationScoringEngine = require('./ValidationScoringEngine');
 const SearchHistory = require('./SearchHistory');
 
-// Mock Dependencies
 const quotaService = {
   reserveSearch: async () => ({ success: true })
 };
@@ -54,8 +54,28 @@ const jobRepository = {
     await SearchHistory.findOneAndUpdate(
       { job_id: id },
       data
+    ),
+
+  updateValidationResult: async (id, data) =>
+    await SearchHistory.findOneAndUpdate(
+      { job_id: id },
+      data
     )
 };
+
+async function getJob(jobId) {
+  const job = await SearchHistory.findOne({
+    job_id: jobId
+  });
+
+  if (!job) {
+    throw new Error(
+      `Job ${jobId} could not be loaded.`
+    );
+  }
+
+  return job;
+}
 
 async function generateFreeResponse(
   message,
@@ -71,17 +91,18 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 1: REQUEST VALIDATION
     // ──────────────────────────────────────────────
-    const validation = await RequestValidator.validate(
-      message || query,
-      {
-        id: userId,
-        plan_id: 'free'
-      },
-      {
-        quotaService,
-        jobRepository
-      }
-    );
+    const validation =
+      await RequestValidator.validate(
+        message || query,
+        {
+          id: userId,
+          plan_id: 'free'
+        },
+        {
+          quotaService,
+          jobRepository
+        }
+      );
 
     if (validation.status !== 'valid') {
       return {
@@ -159,18 +180,7 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 5: DEDUPLICATION ENGINE
     // ──────────────────────────────────────────────
-    const jobAfterDiscovery =
-      await SearchHistory.findOne({ job_id: jobId });
-
-    if (!jobAfterDiscovery) {
-      return {
-        reply: 'Discovery result could not be loaded.',
-        meta: {
-          status: 'failed',
-          jobId
-        }
-      };
-    }
+    const jobAfterDiscovery = await getJob(jobId);
 
     const deduplicationResult =
       await DeduplicationEngine.deduplicate(
@@ -193,28 +203,18 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 6: ICP SCREENER
     // ──────────────────────────────────────────────
-    const jobAfterDeduplication =
-      await SearchHistory.findOne({ job_id: jobId });
+    const jobAfterDeduplication = await getJob(jobId);
 
-    if (!jobAfterDeduplication) {
-      return {
-        reply: 'Deduplication result could not be loaded.',
-        meta: {
-          status: 'failed',
-          jobId
+    const screeningResult =
+      await IcpScreener.screen(
+        {
+          ...jobAfterDeduplication,
+          icp
+        },
+        {
+          searchHistoryRepository: jobRepository
         }
-      };
-    }
-
-    const screeningResult = await IcpScreener.screen(
-      {
-        ...jobAfterDeduplication,
-        icp
-      },
-      {
-        searchHistoryRepository: jobRepository
-      }
-    );
+      );
 
     if (screeningResult.status !== 'ready') {
       return {
@@ -229,18 +229,7 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 7: DEEP RESEARCHER
     // ──────────────────────────────────────────────
-    const jobAfterScreening =
-      await SearchHistory.findOne({ job_id: jobId });
-
-    if (!jobAfterScreening) {
-      return {
-        reply: 'Screening result could not be loaded.',
-        meta: {
-          status: 'failed',
-          jobId
-        }
-      };
-    }
+    const jobAfterScreening = await getJob(jobId);
 
     const researchResult =
       await DeepResearcher.research(
@@ -266,18 +255,7 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 8: PROFILE BUILDER
     // ──────────────────────────────────────────────
-    const jobAfterResearch =
-      await SearchHistory.findOne({ job_id: jobId });
-
-    if (!jobAfterResearch) {
-      return {
-        reply: 'Research result could not be loaded.',
-        meta: {
-          status: 'failed',
-          jobId
-        }
-      };
-    }
+    const jobAfterResearch = await getJob(jobId);
 
     const profileBuilderResult =
       await ProfileBuilder.buildProfiles(
@@ -301,19 +279,49 @@ async function generateFreeResponse(
     }
 
     // ──────────────────────────────────────────────
-    // END OF LAYER 8
+    // LAYER 9: VALIDATION & SCORING
+    // ──────────────────────────────────────────────
+    const jobAfterProfileBuilding =
+      await getJob(jobId);
+
+    const validationResult =
+      await ValidationScoringEngine.validate(
+        {
+          ...jobAfterProfileBuilding,
+          icp
+        },
+        {
+          searchHistoryRepository: jobRepository
+        }
+      );
+
+    if (validationResult.status !== 'ready') {
+      return {
+        reply: 'Validation and scoring failed.',
+        meta: {
+          status: 'failed',
+          jobId
+        }
+      };
+    }
+
+    // ──────────────────────────────────────────────
+    // END OF LAYER 9
     // ──────────────────────────────────────────────
     return {
-      reply: `✅ Company profiles created for ${profileBuilderResult.profile_count} companies. ${profileBuilderResult.ready_for_validation_count} profiles are ready for validation.`,
+      reply: `✅ Validation complete. ${validationResult.final_delivery_count} companies are ready for final delivery.`,
       meta: {
-        status: 'profile_building_complete',
+        status: 'validation_complete',
         jobId,
-        profileCount: profileBuilderResult.profile_count,
-        readyForValidationCount:
-          profileBuilderResult.ready_for_validation_count,
-        incompleteCount:
-          profileBuilderResult.incomplete_count,
-        nextLayer: 'Layer 9: Validation & Scoring'
+        approvedCount:
+          validationResult.approved_count,
+        rejectedCount:
+          validationResult.rejected_count,
+        reviewCount: validationResult.review_count,
+        finalDeliveryCount:
+          validationResult.final_delivery_count,
+        nextLayer:
+          'Layer 10: Final Output & Delivery'
       }
     };
   } catch (error) {
