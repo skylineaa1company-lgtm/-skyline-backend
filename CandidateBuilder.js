@@ -1,341 +1,94 @@
 // ────────────────────────────────────────────────────────────────
-// CandidateBuilder.js — Company Extraction from Raw Search Results
+// CandidateBuilder.js — List-Aware Extraction
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
 const OpenAI = require('openai');
-
-// ────────────────────────────────────────────────────────────────
-// CONFIGURATION
-// ────────────────────────────────────────────────────────────────
-
-const openai = new OpenAI({
-    apiKey: process.env.OPENAI_API_KEY,
-});
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
 
-// Target number of candidates. Higher than the final 10 so that
-// downstream stages can drop companies that fail enrichment.
-const TARGET_CANDIDATES = 45;
-
-const FALLBACK_MESSAGE =
-    'Our server is currently experiencing high traffic. Please try again shortly.';
-
-// ────────────────────────────────────────────────────────────────
-// BLOCKED DOMAINS
-// ────────────────────────────────────────────────────────────────
-
-const BLOCKED_DOMAINS = [
-    'linkedin.com',
-    'lnkd.in',
-    'facebook.com',
-    'fb.com',
-    'instagram.com',
-    'x.com',
-    'twitter.com',
-    'youtube.com',
-    'tiktok.com',
-    'crunchbase.com',
-    'clutch.co',
-    'wikipedia.org',
-    'glassdoor.com',
-    'indeed.com',
-    'yelp.com',
-    'g2.com',
-    'capterra.com',
-    'trustpilot.com',
-    'reddit.com',
-    'medium.com',
-];
-
-// ────────────────────────────────────────────────────────────────
-// DOMAIN HELPERS
-// ────────────────────────────────────────────────────────────────
-
-function isBlockedDomain(url) {
-    if (typeof url !== 'string' || url.trim().length === 0) return true;
-
-    try {
-        const hostname = new URL(url).hostname.toLowerCase();
-        return BLOCKED_DOMAINS.some(
-            (b) => hostname === b || hostname.endsWith('.' + b)
-        );
-    } catch (_) {
-        return true;
-    }
-}
-
-function normalizeDomain(rawUrl) {
-    if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) return null;
-
-    let input = rawUrl.trim();
-    if (!/^https?:\/\//i.test(input)) {
-        input = 'https://' + input;
-    }
-
-    try {
-        const parsed = new URL(input);
-        return `${parsed.protocol}//${parsed.hostname.replace(/^www\./i, '')}`;
-    } catch (_) {
-        return null;
-    }
-}
-
-// ────────────────────────────────────────────────────────────────
-// AI INSTRUCTIONS
-// ────────────────────────────────────────────────────────────────
-
 const SYSTEM_INSTRUCTIONS = `
-You are given the raw search results from multiple search queries,
-plus the original user request.
+You are an expert Data Extraction Engineer. You are given search results from specific, trusted directories (e.g., Association members, Award winners).
 
-Your task is to extract a clean list of real companies that could match
-the user's request. These are "candidates" — not verified leads.
+Your task is to extract a list of COMPANIES from these results.
 
-What counts as a company:
+RULES:
+1. IDENTIFY COMPANIES: Look for business names in titles and snippets.
+2. EXTRACT DOMAINS: 
+   - If a snippet contains a link to an external website (NOT the directory site), use it as 'likelyDomain'.
+   - Example: If searching 'site:innovatefinance.com', and you see a link to 'revolut.com', use 'revolut.com'.
+   - If no external link is found, set 'likelyDomain' to null.
+3. IGNORE JUNK: Do not extract the directory itself (e.g., do not extract "Innovate Finance" as a company).
+4. DEDUPLICATE: If a company appears multiple times, keep only the one with the highest score.
 
-- A real business, organization, or firm mentioned by name in the
-  search results.
-- Examples: "Revolut", "Monzo", "Acme Healthcare Ltd",
-  "Bright Path Marketing", "Sunrise Dental Group".
-
-What does NOT count (do NOT extract these):
-
-- Directories or listings (e.g., "Top 10 Companies in X", "Business
-  Directory of Y")
-- News articles, blog posts, listicles, or explainer pages
-- Wikipedia pages
-- Job boards
-- Review platforms (Yelp, Trustpilot, G2, Capterra, Glassdoor)
-- Social media profiles (LinkedIn, Facebook, Instagram, X)
-- Industry reports, market research, or analyst publications
-- Generic category names ("Fintech Companies") without a specific
-  named business
-- Cities, countries, or regions
-
-For each real company you extract, return:
-
-- name: the company's name, exactly as it appears in the result
-- snippet: a 1–2 sentence description from the result content (or the
-  page title if no content is available)
-- sourceUrl: the URL where you found this company
-- likelyDomain:
-    - If the URL clearly belongs to the company itself (e.g.
-      https://www.revolut.com/about), return the base domain as
-      https://www.revolut.com
-    - If the URL is a third-party site (a directory, a news article,
-      a listicle), return null — the real domain will be found later
-- score: 1–10, how well this company matches the user's request
-    - 10 = perfect match
-    - 7–9 = strong match
-    - 4–6 = partial match
-    - 1–3 = weak match
-
-Rules:
-
-- Do NOT invent companies. Only use names that appear in the results.
-- Do NOT extract the same company twice. If the same company appears
-  in multiple results, keep only the entry with the highest score.
-- Be strict about what counts as a company. It is better to return
-  20 real companies than 45 mixed entities.
-- Return up to ${TARGET_CANDIDATES} companies, sorted by score
-  descending.
-
-Return only valid JSON using exactly this format:
-
+Return ONLY valid JSON:
 {
   "companies": [
     {
-      "name": "the company name",
-      "snippet": "short description",
+      "name": "Company Name",
+      "snippet": "Short description...",
       "sourceUrl": "https://...",
-      "likelyDomain": "https://..." or null,
-      "score": 8
+      "likelyDomain": "https://company.com" or null,
+      "score": 9
     }
   ]
 }
-
-Do not explain your answer.
-Do not add extra fields.
-Do not remove any fields.
 `;
 
-// ────────────────────────────────────────────────────────────────
-// AI COMPANY EXTRACTION — WITH RETRIES
-// ────────────────────────────────────────────────────────────────
+async function candidateBuilderRequest(seekerOutput, message) {
+    const startedAt = Date.now();
+    console.log('[CandidateBuilder] Started');
 
-async function extractCompanies(seekerOutput, message) {
+    if (!seekerOutput || typeof seekerOutput.message === 'string') {
+        return { message: seekerOutput?.message || 'No data' };
+    }
+
+    const results = seekerOutput.results || [];
+    if (results.length === 0) return { companies: [] };
+
+    // Flatten all search results into one payload for the AI
+    const allSnippets = [];
+    results.forEach(r => {
+        if (r.response?.results) {
+            r.response.results.forEach(res => {
+                allSnippets.push({
+                    title: res.title,
+                    url: res.url,
+                    content: res.content || res.snippet || ''
+                });
+            });
+        }
+    });
+
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        console.log(`[CandidateBuilder] AI attempt ${attempt}/${MAX_ATTEMPTS}`);
-
         try {
-            const rawResults = {
-                searches: seekerOutput.searches || [],
-                results: (seekerOutput.results || []).map((entry) => ({
-                    search: entry.search,
-                    results: (entry.response?.results || []).map((r) => ({
-                        title: r.title || '',
-                        url: r.url || '',
-                        content: (r.content || '').slice(0, 400),
-                    })),
-                })),
-            };
-
             const completion = await openai.chat.completions.create({
                 model: MODEL,
                 temperature: 0,
                 response_format: { type: 'json_object' },
                 messages: [
                     { role: 'system', content: SYSTEM_INSTRUCTIONS },
-                    {
-                        role: 'user',
-                        content: `User request:\n${message}\n\nRaw search results:\n${JSON.stringify(rawResults, null, 2)}`,
-                    },
+                    { role: 'user', content: `Extract companies from these directory results:\n${JSON.stringify(allSnippets)}` },
                 ],
             });
 
             const content = completion.choices?.[0]?.message?.content;
-            console.log('[CandidateBuilder] AI raw response:', content);
-
-            if (!content) {
-                console.error('[CandidateBuilder] AI returned empty content');
-                continue;
-            }
+            if (!content) continue;
 
             const parsed = JSON.parse(content);
-            const rawCompanies = parsed?.companies;
+            const companies = Array.isArray(parsed?.companies) ? parsed.companies : [];
+            
+            console.log(`[CandidateBuilder] Extracted ${companies.length} candidates`);
+            return { companies, timeMs: Date.now() - startedAt };
 
-            if (!Array.isArray(rawCompanies)) {
-                console.warn('[CandidateBuilder] AI did not return a companies array');
-                continue;
-            }
-
-            const normalized = rawCompanies
-                .filter(
-                    (c) =>
-                        c &&
-                        typeof c === 'object' &&
-                        typeof c.name === 'string' &&
-                        c.name.trim().length > 0
-                )
-                .map((c) => {
-                    const rawDomain =
-                        typeof c.likelyDomain === 'string' ? c.likelyDomain : null;
-
-                    const domain =
-                        rawDomain && !isBlockedDomain(rawDomain)
-                            ? normalizeDomain(rawDomain)
-                            : null;
-
-                    return {
-                        name: c.name.trim(),
-                        snippet: typeof c.snippet === 'string' ? c.snippet.trim() : '',
-                        sourceUrl: typeof c.sourceUrl === 'string' ? c.sourceUrl.trim() : '',
-                        likelyDomain: domain,
-                        score:
-                            Number.isInteger(c.score) && c.score >= 1 && c.score <= 10
-                                ? c.score
-                                : 5,
-                    };
-                })
-                .reduce((acc, cur) => {
-                    const key = cur.name.toLowerCase();
-                    const existing = acc.get(key);
-                    if (!existing || cur.score > existing.score) {
-                        acc.set(key, cur);
-                    }
-                    return acc;
-                }, new Map())
-                .values();
-
-            const candidates = Array.from(normalized)
-                .sort((a, b) => b.score - a.score)
-                .slice(0, TARGET_CANDIDATES);
-
-            if (candidates.length === 0) {
-                console.warn('[CandidateBuilder] AI returned 0 valid companies');
-                continue;
-            }
-
-            const withDomain = candidates.filter((c) => c.likelyDomain).length;
-            const withoutDomain = candidates.length - withDomain;
-
-            console.log(
-                `[CandidateBuilder] Extracted ${candidates.length} candidates ` +
-                `(${withDomain} with domain, ${withoutDomain} without)`
-            );
-
-            return candidates;
         } catch (error) {
-            console.error(
-                `[CandidateBuilder] AI attempt ${attempt} failed:`,
-                error && error.message ? error.message : error
-            );
+            console.error(`[CandidateBuilder] Attempt ${attempt} failed:`, error.message);
         }
     }
 
-    console.warn('[CandidateBuilder] All AI attempts failed');
-    return null;
+    return { companies: [], timeMs: Date.now() - startedAt };
 }
-
-// ────────────────────────────────────────────────────────────────
-// CANDIDATE BUILDER REQUEST — MAIN FUNCTION
-// ────────────────────────────────────────────────────────────────
-
-async function candidateBuilderRequest(seekerOutput, message) {
-    const startedAt = Date.now();
-    console.log('[CandidateBuilder] Started');
-
-    if (typeof message !== 'string' || message.trim().length === 0) {
-        throw new Error('[CandidateBuilder] message must be a non-empty string');
-    }
-
-    if (
-        !seekerOutput ||
-        typeof seekerOutput !== 'object' ||
-        typeof seekerOutput.message === 'string'
-    ) {
-        console.warn(
-            '[CandidateBuilder] Seeker output is a fallback message. Returning it.'
-        );
-        return {
-            message: (seekerOutput && seekerOutput.message) || FALLBACK_MESSAGE,
-        };
-    }
-
-    const results = Array.isArray(seekerOutput.results) ? seekerOutput.results : [];
-    if (results.length === 0) {
-        console.warn(
-            '[CandidateBuilder] Seeker output has no results. Returning fallback message.'
-        );
-        return { message: FALLBACK_MESSAGE };
-    }
-
-    const candidates = await extractCompanies(seekerOutput, message);
-
-    if (!candidates) {
-        const elapsed = Date.now() - startedAt;
-        console.warn(
-            `[CandidateBuilder] Extraction failed — returning fallback message (${elapsed}ms)`
-        );
-        return { message: FALLBACK_MESSAGE };
-    }
-
-    const elapsed = Date.now() - startedAt;
-
-    const output = { companies: candidates };
-
-    console.log(
-        `[CandidateBuilder] Finished — ${candidates.length} candidates in ${elapsed}ms`
-    );
-
-    return output;
-}
-
-// ────────────────────────────────────────────────────────────────
-// EXPORTS
-// ────────────────────────────────────────────────────────────────
 
 module.exports = candidateBuilderRequest;
