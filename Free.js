@@ -1,13 +1,15 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (Layer 1 & 2)
+// Free.js — Orchestrator (Layers 1–4)
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
 const RequestValidator = require('./RequestValidator');
 const IcpBuilder = require('./IcpBuilder');
+const SearchPlanner = require('./SearchPlanner');
+const DiscoveryEngine = require('./DiscoveryEngine');
 const SearchHistory = require('./SearchHistory');
 
-// Mock Dependencies for Layer 1
+// Mock Dependencies
 const quotaService = { reserveSearch: async () => ({ success: true }) };
 const jobRepository = { 
   createJob: async (job) => {
@@ -17,37 +19,28 @@ const jobRepository = {
 
 async function generateFreeResponse(message, history, userProfile, onProgress, options = {}, onStage = () => {}, userId = null, query = null) {
   
-  // --- LAYER 1: SEARCH REQUEST LAYER ---
-  const validation = await RequestValidator.validate(
-    message || query, 
-    { id: userId, plan_id: 'free' }, 
-    { quotaService, jobRepository }
-  );
+  // --- LAYERS 1–3 (Validation, ICP, Planning) ---
+  const validation = await RequestValidator.validate(message || query, { id: userId, plan_id: 'free' }, { quotaService, jobRepository });
+  if (validation.status !== 'valid') return { reply: validation.message, meta: { status: validation.status } };
 
-  if (validation.status !== 'valid') {
-    return { reply: validation.message || 'Request rejected.', meta: { status: validation.status } };
-  }
-
-  // --- LAYER 2: ICP BUILDER LAYER ---
   const icpResult = await IcpBuilder.build(validation.job);
+  if (icpResult.status !== 'ready') return { reply: icpResult.message, meta: { status: icpResult.status } };
 
-  if (icpResult.status === 'needs_clarification') {
-    const questions = icpResult.questions.join(' ');
-    return { 
-      reply: `I need a bit more detail to find the best matches: ${questions}`, 
-      meta: { status: 'needs_clarification' } 
-    };
+  const planResult = await SearchPlanner.plan({ ...validation.job, icp: icpResult.icp });
+  if (planResult.status !== 'ready') return { reply: planResult.message, meta: { status: planResult.status } };
+
+  // --- LAYER 4: DISCOVERY ---
+  const discoveryResult = await DiscoveryEngine.discover({ ...validation.job, search_plan: planResult.plan });
+  
+  if (discoveryResult.status !== 'ready') {
+    return { reply: discoveryResult.message || 'Discovery failed.', meta: { status: discoveryResult.status } };
   }
 
-  if (icpResult.status === 'failed') {
-    return { reply: 'There was an error preparing your research plan.', meta: { status: 'failed' } };
-  }
-
-  // --- END OF LAYER 2 ---
+  // --- END OF LAYER 4 ---
   
   return { 
-    reply: `✅ Research plan created for: ${icpResult.icp.icp_summary}. Starting discovery...`, 
-    meta: { status: 'ready', jobId: validation.job.job_id, icp: icpResult.icp } 
+    reply: `✅ Discovery complete. Found ${discoveryResult.candidate_count} unique candidates. Ready for screening.`, 
+    meta: { status: 'discovery_complete', jobId: validation.job.job_id } 
   };
 }
 
