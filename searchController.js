@@ -1,6 +1,7 @@
 // searchController.js
 const { generateFreeResponse, STAGE_IDS } = require('./Free');
 const { resolveUserId } = require('./auth');
+const SearchHistory = require('./SearchHistory');
 
 // Helper to construct a natural language query from filters
 function buildSearchMessage(query, locations, industries, sizes) {
@@ -47,7 +48,7 @@ exports.handleSearch = async (req, res) => {
 
         const formattedCompanies = rawCompanies.map(company => {
             const name = company.companyName || company.name || "Unknown Company";
-            const domain = company.domain || "";
+            const domain = company.officialWebsite || company.domain || "";
             const logo = company.logo || `https://www.google.com/s2/favicons?domain=${domain}&sz=128`;
 
             return {
@@ -56,11 +57,13 @@ exports.handleSearch = async (req, res) => {
                 logo: logo,
                 industry: company.industry || "Technology",
                 location: company.location || "Global",
-                employeeRange: company.employeeRange || "1-10",
+                employeeRange: company.companySize || "1-10",
                 description: company.companyInformation || company.description || "No description available.",
                 email: company.email || null,
+                emailQuality: company.emailQuality || "UNKNOWN",
                 phone: company.phoneNumber || null,
                 website: domain,
+                confidenceScore: company.confidenceScore || 0,
                 isSaved: false
             };
         });
@@ -69,11 +72,22 @@ exports.handleSearch = async (req, res) => {
             success: true,
             total: formattedCompanies.length,
             companies: formattedCompanies,
-            hasMore: false
+            hasMore: false,
+            creditsUsed: result.meta?.creditsUsed || 0
         });
 
     } catch (error) {
         console.error("[Search Controller] Error:", error);
+        
+        // Handle Budget Guard Errors specifically
+        if (error.message.includes('Insufficient credits')) {
+            return res.status(402).json({
+                success: false,
+                error: "Budget Limit Reached",
+                message: "You have reached your credit limit for this search. Please try a more specific query."
+            });
+        }
+
         res.status(500).json({
             success: false,
             error: "Failed to perform search",
@@ -108,14 +122,23 @@ exports.handleSearchStream = async (req, res) => {
             return { event: 'research_completed', data: {} };
         }
 
-        if (status !== 'completed') return null;
-
-        if (stageId === STAGE_IDS.COMPANY_DATA) {
-            const companies = Array.isArray(data.companies) ? data.companies : [];
-            return { event: 's5', data: { companies } };
+        // Map new State Machine stages to frontend events
+        if (status === 'processing') {
+            if (stageId === STAGE_IDS.DISCOVERING) return { event: 's1', data: { message: 'Understanding request...' } };
+            if (stageId === STAGE_IDS.FILTERING) return { event: 's2', data: { message: 'Filtering candidates...' } };
+            if (stageId === STAGE_IDS.CHECK_BUDGET) return { event: 's3', data: { message: 'Checking budget...' } };
+            if (stageId === STAGE_IDS.EXTRACTING) return { event: 's4', data: { message: 'Extracting company data...' } };
+            if (stageId === STAGE_IDS.VERIFYING) return { event: 's5', data: { message: 'Verifying leads...' } };
         }
 
-        return { event: stageId, data: {} };
+        if (status === 'completed') {
+            if (stageId === STAGE_IDS.EXTRACTING || stageId === STAGE_IDS.VERIFYING) {
+                const companies = Array.isArray(data.companies) ? data.companies : [];
+                return { event: 'partial_results', data: { companies } };
+            }
+        }
+
+        return null;
     };
 
     const onStage = (stageId, payload) => {
