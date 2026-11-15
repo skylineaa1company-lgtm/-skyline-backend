@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// Free.js — Orchestrator (Layers 1–9)
+// Free.js — Orchestrator (Layers 1–10)
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -12,7 +12,9 @@ const IcpScreener = require('./IcpScreener');
 const DeepResearcher = require('./DeepResearcher');
 const ProfileBuilder = require('./ProfileBuilder');
 const ValidationScoringEngine = require('./ValidationScoringEngine');
+const DeliveryEngine = require('./DeliveryEngine');
 const SearchHistory = require('./SearchHistory');
+const Lead = require('./Lead');
 
 const quotaService = {
   reserveSearch: async () => ({ success: true })
@@ -60,6 +62,19 @@ const jobRepository = {
     await SearchHistory.findOneAndUpdate(
       { job_id: id },
       data
+    )
+};
+
+const leadRepository = {
+  upsertLead: async (leadData) =>
+    await Lead.findOneAndUpdate(
+      { jobId: leadData.jobId },
+      leadData,
+      {
+        new: true,
+        upsert: true,
+        setDefaultsOnInsert: true
+      }
     )
 };
 
@@ -288,7 +303,11 @@ async function generateFreeResponse(
       await ValidationScoringEngine.validate(
         {
           ...jobAfterProfileBuilding,
-          icp
+          icp,
+          user_id: userId,
+          requested_company_count:
+            validation.job.requested_company_count ||
+            10
         },
         {
           searchHistoryRepository: jobRepository
@@ -306,22 +325,57 @@ async function generateFreeResponse(
     }
 
     // ──────────────────────────────────────────────
-    // END OF LAYER 9
+    // LAYER 10: DELIVERY ENGINE
     // ──────────────────────────────────────────────
+    const jobAfterValidation = await getJob(jobId);
+
+    const deliveryResult =
+      await DeliveryEngine.deliver(
+        {
+          ...jobAfterValidation,
+          icp,
+          user_id: userId,
+          requested_company_count:
+            validation.job.requested_company_count ||
+            10
+        },
+        {
+          leadRepository
+        }
+      );
+
+    if (deliveryResult.status !== 'ready') {
+      return {
+        reply: 'Result delivery failed.',
+        meta: {
+          status: 'failed',
+          jobId
+        }
+      };
+    }
+
+    const {
+      companies_delivered,
+      companies_requested,
+      delivery_status,
+      lead_id
+    } = deliveryResult;
+
+    const reply =
+      delivery_status === 'completed'
+        ? `✅ Search complete. Delivered ${companies_delivered} verified companies.`
+        : `✅ Search complete. Delivered ${companies_delivered} of ${companies_requested} requested companies that met your quality standard.`;
+
     return {
-      reply: `✅ Validation complete. ${validationResult.final_delivery_count} companies are ready for final delivery.`,
+      reply,
       meta: {
-        status: 'validation_complete',
+        status: 'completed',
         jobId,
-        approvedCount:
-          validationResult.approved_count,
-        rejectedCount:
-          validationResult.rejected_count,
-        reviewCount: validationResult.review_count,
-        finalDeliveryCount:
-          validationResult.final_delivery_count,
-        nextLayer:
-          'Layer 10: Final Output & Delivery'
+        leadId: lead_id,
+        deliveryStatus: delivery_status,
+        companiesDelivered,
+        companiesRequested,
+        nextStep: 'View saved companies or download CSV.'
       }
     };
   } catch (error) {
