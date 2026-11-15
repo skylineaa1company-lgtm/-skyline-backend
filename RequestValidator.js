@@ -1,3 +1,6 @@
+// RequestValidator.js
+// Layer 1: Validates the search request, reserves quota, and creates the job.
+
 'use strict';
 
 const crypto = require('crypto');
@@ -34,22 +37,9 @@ class RequestValidator {
     const job = {
       job_id: jobId,
       user_id: user.id,
-      userId: user.id,
-      query: query.trim(),
-      original_query: query.trim(),
-      requested_company_count: 10,
       plan_id: user.plan_id || 'free',
-      status: 'created',
-      created_at: new Date()
-    };
-
-    await jobRepository.createJob(job);
-
-    return {
-      status: 'valid',
-      job
-    };
-  }
-}
-
-module.exports = RequestValidator;
+      status: 'queued',
+      raw_brief: query.trim(),
+      pipeline_version: 'v1',
+      schema_version: 'v1',
+      created_at: new Da
