@@ -1,0 +1,238 @@
+/**
+ * DeliveryEngine.js
+ * Layer 10: Saves and delivers final approved companies to the user.
+ */
+
+const Lead = require('./Lead');
+
+const DEFAULT_COMPANIES_REQUESTED = 10;
+
+function normalizeWebsite(value) {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+
+  try {
+    const url = new URL(
+      value.startsWith('http')
+        ? value
+        : `https://${value}`
+    );
+
+    return `https://${url.hostname.replace(/^www\./, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeEmail(value) {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+
+  const email = value.trim().toLowerCase();
+
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ? email
+    : null;
+}
+
+function normalizePhone(value) {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+
+  return value.trim();
+}
+
+function normalizeSourceUrls(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const urls = value
+    .filter((url) => typeof url === 'string')
+    .map((url) => url.trim())
+    .filter(Boolean);
+
+  return Array.from(new Set(urls));
+}
+
+function mapCompany(company) {
+  const employeeCount = company.employee_count;
+
+  const companySize =
+    typeof employeeCount === 'number'
+      ? String(employeeCount)
+      : employeeCount || 'Not publicly available.';
+
+  const companySizeStatus =
+    typeof employeeCount === 'number'
+      ? 'verified'
+      : employeeCount && /\d+\s*[-–to]+\s*\d+/i.test(employeeCount)
+        ? 'range_only'
+        : 'unknown';
+
+  const email = normalizeEmail(company.business_email);
+
+  const emailStatus = email
+    ? company.email_validation_status === 'valid'
+      ? 'verified'
+      : company.email_validation_status === 'risky'
+        ? 'unverified'
+        : 'domain_verified'
+    : 'not_found';
+
+  const phone = normalizePhone(company.phone);
+
+  return {
+    candidateId: company.candidate_id || null,
+
+    companyName: company.company_name || '',
+    officialWebsite: normalizeWebsite(
+      company.official_website
+    ),
+
+    companyInformation:
+      company.description || '',
+    description: company.description || '',
+
+    industry: company.industry || '',
+
+    city: company.city || '',
+    country: company.country || '',
+    location: [company.city, company.country]
+      .filter(Boolean)
+      .join(', '),
+
+    email,
+    emailStatus,
+    emailQuality:
+      company.email_quality || null,
+    emailSourceUrl:
+      company.internal?.field_sources
+        ?.business_email || null,
+
+    verificationStatus:
+      company.email_validation_status || null,
+
+    phoneNumber: phone,
+    phoneStatus: phone ? 'verified' : 'not_found',
+    phoneSourceUrl:
+      company.internal?.field_sources?.phone || null,
+
+    companySize,
+    companySizeStatus,
+    companySizeSourceUrl:
+      company.internal?.field_sources
+        ?.employee_count || null,
+
+    whyMatched: company.why_it_matches || '',
+
+    sourceUrls: normalizeSourceUrls(
+      company.supporting_urls
+    ),
+
+    fieldSources: company.internal?.field_sources || {},
+    fieldEvidence: company.internal?.field_evidence || {},
+    fieldConfidence:
+      company.internal?.field_confidence || {},
+
+    qualityScore: company.quality_score || 0,
+    icpFitScore: company.icp_fit_score || 0,
+
+    validationStatus:
+      company.validation_status || 'approved',
+
+    informationStatus:
+      company.quality_score >= 0.85
+        ? 'verified'
+        : company.quality_score >= 0.7
+          ? 'partial'
+          : 'estimated',
+
+    lastVerified: company.last_verified
+      ? new Date(company.last_verified)
+      : null
+  };
+}
+
+class DeliveryEngine {
+  static async deliver(job, dependencies = {}) {
+    const { leadRepository } = dependencies;
+
+    if (!leadRepository) {
+      throw new Error('leadRepository is required.');
+    }
+
+    const finalCompanies =
+      job?.validation?.final_companies || [];
+
+    const companiesRequested =
+      job?.requested_company_count ||
+      DEFAULT_COMPANIES_REQUESTED;
+
+    const companiesDelivered =
+      finalCompanies.length;
+
+    const deliveryStatus =
+      companiesDelivered === 0
+        ? 'failed'
+        : companiesDelivered < companiesRequested
+          ? 'partial'
+          : 'completed';
+
+    const mappedCompanies = finalCompanies.map(
+      mapCompany
+    );
+
+    const leadData = {
+      userId: job.user_id,
+      jobId: job.job_id,
+      query: job.query || job.original_query || '',
+
+      icp: job.icp || {},
+
+      companies: mappedCompanies,
+
+      companiesRequested,
+      companiesDelivered,
+
+      deliveryStatus,
+
+      completedAt:
+        deliveryStatus === 'completed' ||
+        deliveryStatus === 'partial'
+          ? new Date()
+          : null
+    };
+
+    const savedLead =
+      await leadRepository.upsertLead(leadData);
+
+    const result = {
+      job_id: job.job_id,
+      status: 'delivery_complete',
+      delivery_summary: {
+        companies_requested: companiesRequested,
+        companies_delivered: companiesDelivered,
+        delivery_status: deliveryStatus,
+        lead_id: savedLead?._id || null
+      },
+      delivered_at: new Date().toISOString(),
+      companies: mappedCompanies
+    };
+
+    return {
+      status: 'ready',
+      code: 'DELIVERY_COMPLETE',
+      delivery_status: deliveryStatus,
+      companies_delivered: companiesDelivered,
+      companies_requested: companiesRequested,
+      lead_id: savedLead?._id || null,
+      result
+    };
+  }
+}
+
+module.exports = DeliveryEngine;
