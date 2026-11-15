@@ -47,4 +47,4 @@ SearchHistorySchema.index({ userId: 1, createdAt: -1 });
 // Compound index to upsert by (userId + query) without duplicates
 SearchHistorySchema.index({ userId: 1, query: 1 }, { unique: true });
 
-module.exports = mongoose.model('SearchHistory', SearchHistory);
+module.exports = mongoose.model('SearchHistory', SearchHistorySchema);
