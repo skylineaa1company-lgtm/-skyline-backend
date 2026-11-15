@@ -10,25 +10,24 @@ const CompanySchema = new mongoose.Schema({
     companyName:        { type: String, default: '', trim: true },
     companyInformation: { type: String, default: '' },
     email:              { type: String, default: null },
-    emailStatus:        { type: String, default: null },
+    emailStatus:        { type: String, default: 'not_found' }, // verified, not_found, predicted
+    emailQuality:       { type: String, default: null },        // HIGH, MEDIUM, LOW (from EmailValidator)
+    verificationStatus: { type: String, default: null },        // mx_checked, generic_filtered
     phoneNumber:        { type: String, default: null },
-    informationStatus:  { type: String, default: null },
-    domain:             { type: String, default: null },
-
+    informationStatus:  { type: String, default: 'estimated' }, // verified, estimated
+    
     // Existing fields
     industry:           { type: String, default: '' },
     officialWebsite:    { type: String, default: null },
     location:           { type: String, default: '' },
-    companySize:        { type: String, default: '' },
-
-    // Size source: "verified" (from Tavily record or explicit content)
-    //              "estimated" (inferred by AI)
-    sizeStatus:         { type: String, default: null },
+    companySize:        { type: String, default: 'Not confirmed.' },
+    companySizeStatus:  { type: String, default: 'unknown' },   // verified, estimated, unknown
 
     // ✅ NEW FIELDS MATCHING BACKEND
     whyMatched:         { type: String, default: '' },
     sourceUrls:         { type: [String], default: [] },
     lastVerified:       { type: String, default: null },
+    confidenceScore:    { type: Number, default: 0 },           // 0-10 scale based on field completeness
 
 }, { _id: false });
 
