@@ -391,6 +391,7 @@ Return only valid JSON:
 
 Do not explain your answer.
 Do not add extra fields.
+Do not remove any fields.
 `;
 
 // ────────────────────────────────────────────────────────────────
@@ -478,6 +479,14 @@ function normalizeCompany(raw, original, candidates) {
         rawSizeStatus
     );
 
+    // Calculate confidence score
+    let score = 0;
+    if (email) score += 2;
+    if (phoneNumber) score += 1;
+    if (rawSizeStatus === 'verified') score += 2;
+    else if (rawSizeStatus === 'estimated') score += 1;
+    if (cleanString(raw?.companyInformation)) score += 1;
+    
     return {
         companyName:
             cleanString(raw?.companyName) || original.name || null,
@@ -508,6 +517,7 @@ function normalizeCompany(raw, original, candidates) {
                 ? original.sourceUrls
                 : [],
         lastVerified: new Date().toISOString(),
+        confidenceScore: score,
         _sourceName: original.name || '',
         _snippet: original.snippet || '',
         _reason: original.reason || '',
