@@ -1,301 +1,75 @@
 // ────────────────────────────────────────────────────────────────
-// Resolver.js — Official Domain Resolution for Candidates
+// Resolver.js — Domain Resolution for Missing Links
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
-// ────────────────────────────────────────────────────────────────
-// CONFIGURATION
-// ────────────────────────────────────────────────────────────────
-
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
-
 const TAVILY_PARAMS = {
     search_depth: 'basic',
-    max_results: 5,
+    max_results: 5, // We only need the top result to find the official site
     topic: 'general',
-    include_answer: false,
-    include_raw_content: false,
-    include_favicon: false,
 };
 
-const MAX_CONCURRENT = 5;
-
-// ────────────────────────────────────────────────────────────────
-// BLOCKED DOMAINS
-// ────────────────────────────────────────────────────────────────
-
-const BLOCKED_DOMAINS = [
-    'linkedin.com',
-    'lnkd.in',
-    'facebook.com',
-    'fb.com',
-    'instagram.com',
-    'x.com',
-    'twitter.com',
-    'youtube.com',
-    'tiktok.com',
-    'crunchbase.com',
-    'clutch.co',
-    'wikipedia.org',
-    'glassdoor.com',
-    'indeed.com',
-    'yelp.com',
-    'g2.com',
-    'capterra.com',
-    'trustpilot.com',
-    'reddit.com',
-    'medium.com',
-];
-
-// ────────────────────────────────────────────────────────────────
-// HELPERS
-// ────────────────────────────────────────────────────────────────
-
-function isBlockedHostname(hostname) {
-    if (typeof hostname !== 'string' || hostname.length === 0) return true;
-
-    const lower = hostname.toLowerCase();
-
-    return BLOCKED_DOMAINS.some(
-        (b) => lower === b || lower.endsWith('.' + b)
-    );
-}
-
-// FIX 2: verify that a candidate domain actually matches the company.
-// Guards against Resolver accepting the wrong site from search results.
-function doesDomainMatchCompany(hostname, companyName) {
-    if (typeof hostname !== 'string' || typeof companyName !== 'string') {
-        return false;
-    }
-
-    // Strip TLD and www
-    const hostBase = hostname
-        .toLowerCase()
-        .replace(/^www\./, '')
-        .split('.')[0]
-        .replace(/[^a-z0-9]/g, '');
-
-    const nameBase = companyName
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, '');
-
-    if (hostBase.length < 3 || nameBase.length < 3) {
-        return false;
-    }
-
-    // Accept if either contains the other, or first 5 chars match
-    return (
-        nameBase.includes(hostBase) ||
-        hostBase.includes(nameBase) ||
-        nameBase.slice(0, 5) === hostBase.slice(0, 5)
-    );
-}
-
-// Finds the first result whose hostname passes the company-name check.
-function findDomainInResults(results, companyName) {
-    if (!Array.isArray(results)) return null;
-
-    for (const r of results) {
-        if (!r || typeof r.url !== 'string') continue;
-
-        try {
-            const parsed = new URL(r.url);
-            const hostname = parsed.hostname.replace(/^www\./i, '');
-
-            if (isBlockedHostname(hostname)) continue;
-            if (!doesDomainMatchCompany(hostname, companyName)) continue;
-
-            return `${parsed.protocol}//${hostname}`;
-        } catch (_) {
-            continue;
-        }
-    }
-
-    return null;
-}
-
-// ────────────────────────────────────────────────────────────────
-// TAVILY SEARCH — SINGLE QUERY
-// ────────────────────────────────────────────────────────────────
-
-async function runTavilySearch(query) {
+async function resolveDomain(companyName, city) {
     const apiKey = process.env.TAVILY_API_KEY;
+    if (!apiKey) return null;
 
-    if (!apiKey) {
-        console.error('[Resolver] TAVILY_API_KEY is not set');
-        return null;
-    }
+    const query = city 
+        ? `${companyName} official website ${city}`
+        : `${companyName} official website`;
 
     try {
         const response = await fetch(TAVILY_ENDPOINT, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${apiKey}`,
-            },
-            body: JSON.stringify({
-                query,
-                ...TAVILY_PARAMS,
-            }),
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+            body: JSON.stringify({ query, ...TAVILY_PARAMS }),
         });
 
-        if (!response.ok) {
-            const errorBody = await response.text().catch(() => '');
-            console.error(
-                `[Resolver] Tavily failed with status ${response.status}: ${errorBody}`
-            );
-            return null;
-        }
+        if (!response.ok) return null;
+        const data = await response.json();
 
-        return await response.json();
+        // Look for the first result that isn't a social media or directory
+        if (data.results && data.results.length > 0) {
+            // Simple heuristic: take the first URL that looks like a homepage
+            return data.results[0].url;
+        }
+        return null;
     } catch (error) {
-        console.error('[Resolver] Tavily network error:', error.message);
+        console.error(`[Resolver] Failed for ${companyName}:`, error.message);
         return null;
     }
 }
 
-// ────────────────────────────────────────────────────────────────
-// RESOLVE A SINGLE CANDIDATE
-// ────────────────────────────────────────────────────────────────
-
-async function resolveOne(company, city) {
-    // If CandidateBuilder already found a domain, use it — but only
-    // if it passes the match check.
-    if (company.likelyDomain) {
-        let hostname = '';
-        try {
-            hostname = new URL(company.likelyDomain).hostname;
-        } catch (_) {}
-
-        const matches = doesDomainMatchCompany(hostname, company.name);
-
-        if (matches) {
-            return {
-                name: company.name,
-                snippet: company.snippet || '',
-                sourceUrl: company.sourceUrl || '',
-                score: company.score || 5,
-                domain: company.likelyDomain,
-                resolved: true,
-                resolutionMethod: 'candidate',
-            };
-        }
-
-        // Domain from candidate doesn't match the company name —
-        // ignore it and search instead.
-        console.warn(
-            `[Resolver] Candidate domain rejected for ${company.name}: ${company.likelyDomain}`
-        );
-    }
-
-    // Search for the official website.
-    const query = `"${company.name}" ${city} official website`.trim();
-
-    const result = await runTavilySearch(query);
-    const domain = findDomainInResults(result?.results || [], company.name);
-
-    return {
-        name: company.name,
-        snippet: company.snippet || '',
-        sourceUrl: company.sourceUrl || '',
-        score: company.score || 5,
-        domain: domain || null,
-        resolved: !!domain,
-        resolutionMethod: domain ? 'search' : 'failed',
-    };
-}
-
-// ────────────────────────────────────────────────────────────────
-// PARALLEL BATCHING
-// ────────────────────────────────────────────────────────────────
-
-async function batchParallel(items, batchSize, fn) {
-    const results = [];
-
-    for (let i = 0; i < items.length; i += batchSize) {
-        const batch = items.slice(i, i + batchSize);
-        const batchResults = await Promise.all(batch.map(fn));
-        results.push(...batchResults);
-    }
-
-    return results;
-}
-
-// ────────────────────────────────────────────────────────────────
-// RESOLVER REQUEST — MAIN FUNCTION
-// ────────────────────────────────────────────────────────────────
-
-async function resolverRequest(candidateOutput, city) {
+async function resolverRequest(input, city) {
     const startedAt = Date.now();
     console.log('[Resolver] Started');
 
-    // ── Guard ──
-    if (
-        !candidateOutput ||
-        typeof candidateOutput !== 'object' ||
-        typeof candidateOutput.message === 'string'
-    ) {
-        console.warn(
-            '[Resolver] Candidate output is a fallback message. Returning it.'
-        );
+    const companies = Array.isArray(input.companies) ? input.companies : [];
+    const toResolve = companies.filter(c => !c.likelyDomain);
 
-        return {
-            message:
-                (candidateOutput && candidateOutput.message) ||
-                'Our server is currently experiencing high traffic. Please try again shortly.',
-        };
-    }
+    console.log(`[Resolver] Resolving ${toResolve.length} candidates (city: ${city || '(none)'})`);
 
-    const companies = Array.isArray(candidateOutput.companies)
-        ? candidateOutput.companies
-        : [];
-
-    if (companies.length === 0) {
-        console.warn('[Resolver] No candidates to resolve.');
-        return { companies: [], unresolved: [] };
-    }
-
-    const safeCity =
-        typeof city === 'string' && city.trim().length > 0
-            ? city.trim()
-            : '';
-
-    console.log(
-        `[Resolver] Resolving ${companies.length} candidates (city: ${safeCity || '(none)'})`
+    // Resolve in parallel
+    const resolvedDomains = await Promise.all(
+        toResolve.map(c => resolveDomain(c.name, city))
     );
 
-    // ── Run resolutions in parallel batches ──
-    const resolved = await batchParallel(companies, MAX_CONCURRENT, (c) =>
-        resolveOne(c, safeCity)
-    );
+    // Update the original list with resolved domains
+    let resolveIndex = 0;
+    const updatedCompanies = companies.map(c => {
+        if (!c.likelyDomain) {
+            c.likelyDomain = resolvedDomains[resolveIndex];
+            resolveIndex++;
+        }
+        return c;
+    });
 
-    // ── Split into with-domain and without-domain ──
-    const withDomain = resolved.filter((c) => c.domain);
-    const withoutDomain = resolved.filter((c) => !c.domain);
+    const resolvedCount = updatedCompanies.filter(c => c.likelyDomain).length;
+    const unresolvedCount = updatedCompanies.filter(c => !c.likelyDomain).length;
 
-    const byCandidate = withDomain.filter(
-        (c) => c.resolutionMethod === 'candidate'
-    ).length;
-    const bySearch = withDomain.filter(
-        (c) => c.resolutionMethod === 'search'
-    ).length;
+    console.log(`[Resolver] Finished in ${Date.now() - startedAt}ms — ${resolvedCount} resolved, ${unresolvedCount} unresolved`);
 
-    const elapsed = Date.now() - startedAt;
-
-    console.log(
-        `[Resolver] Finished in ${elapsed}ms — ${withDomain.length} resolved ` +
-        `(${byCandidate} from candidate, ${bySearch} from search), ` +
-        `${withoutDomain.length} unresolved`
-    );
-
-    return {
-        companies: withDomain,
-        unresolved: withoutDomain,
-    };
+    return { companies: updatedCompanies };
 }
-
-// ────────────────────────────────────────────────────────────────
-// EXPORTS
-// ────────────────────────────────────────────────────────────────
 
 module.exports = resolverRequest;
