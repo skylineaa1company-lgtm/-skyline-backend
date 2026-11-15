@@ -171,6 +171,8 @@ async function generateFreeResponse(
   userId = null,
   query = null
 ) {
+  let jobId = null;
+
   try {
     // ──────────────────────────────────────────────
     // LAYER 1: REQUEST VALIDATION
@@ -198,8 +200,10 @@ async function generateFreeResponse(
       };
     }
 
-    const jobId = validation.job.job_id;
-    const searchBrief = validation.job.raw_brief;
+    jobId = validation.job.job_id;
+
+    const searchBrief =
+      validation.job.raw_brief;
 
     // ──────────────────────────────────────────────
     // LAYER 2: ICP BUILDER
@@ -506,14 +510,18 @@ async function generateFreeResponse(
       error
     );
 
-    const jobId =
-      validation?.job?.job_id || null;
-
     if (jobId) {
-      await jobRepository.updateJobStatus(
-        jobId,
-        'failed'
-      );
+      try {
+        await jobRepository.updateJobStatus(
+          jobId,
+          'failed'
+        );
+      } catch (updateError) {
+        console.error(
+          '[Orchestrator] Failed to update job status:',
+          updateError
+        );
+      }
     }
 
     return {
