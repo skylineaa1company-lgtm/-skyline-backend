@@ -6,7 +6,6 @@
 const OpenAI = require('openai');
 const BudgetGuard = require('./BudgetGuard');
 const Gate = require('./Gate');
-const LightFetcher = require('./LightFetcher');
 const EmailValidator = require('./EmailValidator');
 
 const seekerRequest           = require('./Seeker');
@@ -20,14 +19,13 @@ const SearchHistory           = require('./SearchHistory');
 
 const TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const TARGET_VALID = 10;
-const MAX_TAVILY_SEARCHES = 50; // Hard cap for safety
+const MAX_CREDITS = 50; // Hard cap
 
 const STAGE_IDS = {
     DISCOVERING:    's1',
     FILTERING:      's2',
-    CHECK_BUDGET:   's3',
-    EXTRACTING:     's4',
-    VERIFYING:      's5',
+    EXTRACTING:     's3',
+    VERIFYING:      's4',
     DONE:           'done',
     ERROR:          'error',
 };
@@ -64,6 +62,7 @@ function missingRequiredFields(c) {
     if (!hasRealText(c.companyInformation)) missing.push('companyInformation');
     if (!hasRealText(c.industry)) missing.push('industry');
     if (!hasRealText(c.location)) missing.push('location');
+    // Email must be verified (not generic) to count as valid
     if (!hasText(c.email) || c.emailStatus !== 'verified') missing.push('email');
     if (!hasText(c.whyMatched)) missing.push('whyMatched');
     if (!Array.isArray(c.sourceUrls) || c.sourceUrls.length === 0) missing.push('sourceUrls');
@@ -96,7 +95,7 @@ function formatReply(companies) {
             `Website: ${c.officialWebsite || 'Not confirmed.'}`,
             `Industry: ${c.industry || 'Not confirmed.'}`,
             `Location: ${c.location || 'Not confirmed.'}`,
-            `Email: ${c.email || 'Not found'} ${c.emailStatus === 'predicted' ? '(predicted)' : ''}`,
+            `Email: ${c.email || 'Not found'} ${c.emailStatus === 'generic' ? '(Generic)' : ''}`,
             `Why it matched: ${c.whyMatched || 'No explanation.'}`,
         ].join('\n'));
     }
@@ -124,17 +123,16 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     const searchId = Math.random().toString(36).slice(2, 10);
     const log = makeLogger(`search:${searchId}`);
     const leadQuery = (query || message || '').trim();
-    const budget = new BudgetGuard(MAX_TAVILY_SEARCHES);
+    const budget = new BudgetGuard(MAX_CREDITS);
     
     log.start('request', { message, userId: userId || 'anonymous' });
     const emit = typeof onStage === 'function' ? onStage : () => {};
 
-    // State Machine Variables
     let state = 'DISCOVERING';
     let candidates = [];
     let validLeads = [];
     let round = 0;
-    const maxRounds = 3; // Prevent infinite loops
+    const maxRounds = 2; // Limit rounds to stay within budget
 
     try {
         await SearchHistory.findOneAndUpdate(
@@ -145,69 +143,44 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
 
         while (state !== 'DONE' && state !== 'ERROR' && validLeads.length < TARGET_VALID && round < maxRounds) {
             round++;
-            log.progress(`Starting Round ${round}`, { state, validCount: validLeads.length });
+            log.progress(`Starting Round ${round}`, { state, validCount: validLeads.length, creditsUsed: budget.getUsed() });
 
             // ── STATE: DISCOVERING ──
             if (state === 'DISCOVERING') {
                 emit(STAGE_IDS.DISCOVERING, { status: 'processing', round });
                 try {
-                    // Reserve credits for Seeker (6 queries)
-                    if (!budget.reserve(6)) throw new Error('Insufficient credits for discovery');
+                    if (!budget.canSpend(6)) throw new Error('Insufficient credits for discovery');
                     
                     const seekerOutput = await seekerRequest(message, { round, excludeCompanies: validLeads.map(l => l.companyName) });
-                    budget.confirmSpend(seekerOutput.searches?.length || 6);
+                    budget.addUsage(6); // 6 queries = 6 credits
 
                     const candidateOutput = await candidateBuilderRequest(seekerOutput, message);
-                    const rawCandidates = candidateOutput.companies || [];
-                    
-                    // Add to pool
-                    candidates = [...candidates, ...rawCandidates];
+                    candidates = [...candidates, ...(candidateOutput.companies || [])];
                     state = 'FILTERING';
-                    emit(STAGE_IDS.DISCOVERING, { status: 'completed', count: rawCandidates.length });
+                    emit(STAGE_IDS.DISCOVERING, { status: 'completed', count: candidateOutput.companies?.length || 0 });
                 } catch (err) {
                     log.fail('discovery', err);
                     state = 'ERROR';
                 }
             }
 
-            // ── STATE: FILTERING (Gate + LightFetcher) ──
+            // ── STATE: FILTERING ──
             if (state === 'FILTERING') {
                 emit(STAGE_IDS.FILTERING, { status: 'processing' });
                 try {
-                    // 1. Gate.js (Cheap string matching)
                     const gatePassed = Gate.filter(candidates);
                     log.progress('Gate filter', { before: candidates.length, after: gatePassed.length });
 
-                    // 2. Resolver (Only for those missing domains)
-                    const toResolve = gatePassed.filter(c => !c.likelyDomain);
-                    if (toResolve.length > 0) {
-                        if (!budget.reserve(toResolve.length)) throw new Error('Insufficient credits for resolution');
-                        const resolved = await resolverRequest({ companies: gatePassed }, '');
-                        budget.confirmSpend(toResolve.length);
-                        // Update candidates with resolved domains
-                        candidates = gatePassed.map(c => {
-                            const r = resolved.companies?.find(rc => rc.name === c.name);
-                            return r || c;
-                        });
-                    } else {
-                        candidates = gatePassed;
-                    }
-
-                    // 3. LightFetcher (Zero-cost HTTP check)
-                    const lightChecked = [];
-                    for (const c of candidates) {
-                        if (c.likelyDomain) {
-                            const check = await LightFetcher.check(`https://${c.likelyDomain}`);
-                            if (check.isValid) lightChecked.push(c);
-                        }
-                    }
-                    candidates = lightChecked;
+                    const resolvedOutput = await resolverRequest({ companies: gatePassed }, '');
+                    // Resolver cost is tracked internally or estimated. For now, we assume ~1 credit per 5 resolves.
+                    // In a real app, Resolver should also report back to BudgetGuard.
                     
-                    // 4. ContactFinder
+                    candidates = resolvedOutput.companies || gatePassed;
+                    
                     const contactOutput = await contactFinderRequest({ companies: candidates });
                     candidates = contactOutput.companies || [];
                     
-                    state = 'CHECK_BUDGET';
+                    state = 'EXTRACTING';
                     emit(STAGE_IDS.FILTERING, { status: 'completed', count: candidates.length });
                 } catch (err) {
                     log.fail('filtering', err);
@@ -215,32 +188,15 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
                 }
             }
 
-            // ── STATE: CHECK_BUDGET ──
-            if (state === 'CHECK_BUDGET') {
-                emit(STAGE_IDS.CHECK_BUDGET, { status: 'processing' });
-                const estimatedCost = Math.ceil((candidates.length * 5) / 20); // 5 URLs per company, 20 per extract call
-                if (budget.canSpend(estimatedCost)) {
-                    budget.reserve(estimatedCost);
-                    state = 'EXTRACTING';
-                    emit(STAGE_IDS.CHECK_BUDGET, { status: 'completed', reserved: estimatedCost });
-                } else {
-                    log.progress('Budget insufficient for extraction', { available: budget.getAvailable(), needed: estimatedCost });
-                    state = 'DONE'; // Stop gracefully
-                }
-            }
-
             // ── STATE: EXTRACTING ──
             if (state === 'EXTRACTING') {
                 emit(STAGE_IDS.EXTRACTING, { status: 'processing' });
                 try {
-                    const extractOutput = await batchExtractRequest({ companies: candidates });
+                    // Pass budgetGuard to BatchExtract to track actual URL successes
+                    const extractOutput = await batchExtractRequest({ companies: candidates }, budget);
                     const parserOutput = await fieldParserRequest(extractOutput, message);
                     
                     const parsedLeads = parserOutput.companies || [];
-                    const cost = Math.ceil((candidates.length * 5) / 20);
-                    budget.confirmSpend(cost);
-                    
-                    // Add to valid pool if they meet criteria
                     const newValid = parsedLeads.filter(isValidLead);
                     validLeads = [...validLeads, ...newValid];
                     
@@ -248,7 +204,6 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
                     emit(STAGE_IDS.EXTRACTING, { status: 'completed', parsed: parsedLeads.length, valid: newValid.length });
                 } catch (err) {
                     log.fail('extraction', err);
-                    budget.release(Math.ceil((candidates.length * 5) / 20)); // Release reserved credits on failure
                     state = 'ERROR';
                 }
             }
@@ -257,28 +212,22 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
             if (state === 'VERIFYING') {
                 emit(STAGE_IDS.VERIFYING, { status: 'processing' });
                 try {
-                    // Email Validation
+                    // Email Validation (MX Check)
                     const emailsToCheck = validLeads.map(l => l.email).filter(Boolean);
                     if (emailsToCheck.length > 0) {
                         const validationResults = await EmailValidator.validateBatch(emailsToCheck);
-                        // Update leads with validation status
                         validLeads.forEach(lead => {
                             const result = validationResults.find(r => r.email === lead.email);
-                            if (result) {
-                                lead.emailQuality = result.quality;
-                                if (result.quality === 'LOW') lead.emailStatus = 'unverified';
-                            }
+                            if (result && result.quality === 'LOW') lead.emailStatus = 'unverified';
                         });
                     }
                     
-                    // Final Dedup and Cap
                     validLeads = dedupeCompanies(validLeads).slice(0, TARGET_VALID);
                     
                     if (validLeads.length >= TARGET_VALID) {
                         state = 'DONE';
                     } else {
-                        // Loop back to discovery if we need more
-                        state = 'DISCOVERING';
+                        state = 'DISCOVERING'; // Loop back if we need more
                     }
                     emit(STAGE_IDS.VERIFYING, { status: 'completed', finalCount: validLeads.length });
                 } catch (err) {
@@ -292,7 +241,14 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
         await saveLeadBeforeEmit(userId, leadQuery, validLeads, log);
         emit(STAGE_IDS.DONE, { completed: true, companies: validLeads });
         
-        return { reply: formatReply(validLeads), meta: { count: validLeads.length, creditsUsed: MAX_TAVILY_SEARCHES - budget.getAvailable() } };
+        return { 
+            reply: formatReply(validLeads), 
+            meta: { 
+                count: validLeads.length, 
+                creditsUsed: budget.getUsed(),
+                remainingCredits: budget.getRemaining()
+            } 
+        };
 
     } catch (error) {
         log.fail('request', error);
