@@ -1,0 +1,575 @@
+/**
+ * DeepResearcher.js
+ * Layer 7: Researches approved candidates to build evidence-backed dossiers.
+ */
+
+const OpenAI = require('openai');
+
+const TAVILY_API_KEY = process.env.TAVILY_API_KEY;
+const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
+
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY
+});
+
+const MODEL = 'gpt-4o-mini';
+
+const REQUEST_TIMEOUT_MS = 30000;
+const MAX_RETRIES = 2;
+const CONCURRENCY_LIMIT = 3;
+const MAX_SEARCHES_PER_COMPANY = 4;
+const MAX_EVIDENCE_LENGTH = 500;
+
+const REQUIRED_FIELDS = [
+  'company_name',
+  'website',
+  'description',
+  'industry',
+  'city',
+  'country',
+  'business_email',
+  'why_it_matches',
+  'supporting_sources',
+  'last_verified'
+];
+
+const RESEARCH_SYSTEM_PROMPT = `
+You are a careful B2B company researcher.
+
+TASK:
+Extract only facts that are explicitly supported by the provided search results.
+
+RULES:
+1. Never invent, infer, or guess information.
+2. Use only information explicitly stated in the supplied search results.
+3. For every extracted field, provide value, confidence, source_url, and evidence.
+4. If a field is not supported, return null for value and 0 for confidence.
+5. Prefer the company's official website over directories.
+6. For business_email, only accept an email explicitly shown in a source.
+7. Do not treat a generic Gmail, Yahoo, or Outlook address as official unless it is the only publicly listed business contact.
+8. For employee_count, return a number only if a source explicitly states an employee count or range.
+9. For why_it_matches, explain ICP fit using only evidence found in the search results.
+10. Do not include unsupported claims in icp_match_evidence.
+11. Do not include URLs that do not appear in the supplied search results.
+
+Return only valid JSON using this exact schema:
+{
+  "description": {
+    "value": "string or null",
+    "confidence": 0,
+    "source_url": "string or null",
+    "evidence": "string"
+  },
+  "industry": {
+    "value": "string or null",
+    "confidence": 0,
+    "source_url": "string or null",
+    "evidence": "string"
+  },
+  "city": {
+    "value": "string or null",
+    "confidence": 0,
+    "source_url": "string or null",
+    "evidence": "string"
+  },
+  "country": {
+    "value": "string or null",
+    "confidence": 0,
+    "source_url": "string or null",
+    "evidence": "string"
+  },
+  "business_email": {
+    "value": "string or null",
+    "confidence": 0,
+    "source_url": "string or null",
+    "evidence": "string"
+  },
+  "phone": {
+    "value": "string or null",
+    "confidence": 0,
+    "source_url": "string or null",
+    "evidence": "string"
+  },
+  "employee_count": {
+    "value": "number or null",
+    "confidence": 0,
+    "source_url": "string or null",
+    "evidence": "string"
+  },
+  "icp_match_evidence": ["string"],
+  "supporting_sources": ["string"]
+}
+`;
+
+function normalizeDomain(value) {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+
+  try {
+    const url = new URL(
+      value.startsWith('http') ? value : `https://${value}`
+    );
+
+    return url.hostname
+      .toLowerCase()
+      .replace(/^www\./, '');
+  } catch {
+    return null;
+  }
+}
+
+function isValidEmail(email) {
+  if (typeof email !== 'string') {
+    return false;
+  }
+
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isValidUrl(url) {
+  if (typeof url !== 'string') {
+    return false;
+  }
+
+  try {
+    new URL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function truncateEvidence(value) {
+  if (typeof value !== 'string') {
+    return '';
+  }
+
+  return value.slice(0, MAX_EVIDENCE_LENGTH);
+}
+
+function normalizeConfidence(value) {
+  const confidence = Number(value);
+
+  if (!Number.isFinite(confidence)) {
+    return 0;
+  }
+
+  return Math.min(Math.max(confidence, 0), 1);
+}
+
+function normalizeFinding(finding) {
+  if (!finding || typeof finding !== 'object') {
+    return {
+      value: null,
+      confidence: 0,
+      source_url: null,
+      evidence: ''
+    };
+  }
+
+  const value = finding.value ?? null;
+  const sourceUrl = finding.source_url ?? null;
+
+  return {
+    value,
+    confidence: normalizeConfidence(finding.confidence),
+    source_url: isValidUrl(sourceUrl) ? sourceUrl : null,
+    evidence: truncateEvidence(finding.evidence)
+  };
+}
+
+function validateFindings(findings, allowedSourceUrls) {
+  if (!findings || typeof findings !== 'object') {
+    return null;
+  }
+
+  const normalized = {
+    description: normalizeFinding(findings.description),
+    industry: normalizeFinding(findings.industry),
+    city: normalizeFinding(findings.city),
+    country: normalizeFinding(findings.country),
+    business_email: normalizeFinding(findings.business_email),
+    phone: normalizeFinding(findings.phone),
+    employee_count: normalizeFinding(findings.employee_count)
+  };
+
+  if (
+    normalized.business_email.value &&
+    !isValidEmail(normalized.business_email.value)
+  ) {
+    normalized.business_email = {
+      value: null,
+      confidence: 0,
+      source_url: null,
+      evidence: 'Email failed validation.'
+    };
+  }
+
+  if (
+    normalized.business_email.source_url &&
+    !allowedSourceUrls.has(normalized.business_email.source_url)
+  ) {
+    normalized.business_email.source_url = null;
+    normalized.business_email.confidence = 0;
+  }
+
+  const icpMatchEvidence = Array.isArray(
+    findings.icp_match_evidence
+  )
+    ? findings.icp_match_evidence
+        .filter((item) => typeof item === 'string')
+        .slice(0, 10)
+    : [];
+
+  const supportingSources = Array.isArray(
+    findings.supporting_sources
+  )
+    ? findings.supporting_sources
+        .filter((url) => isValidUrl(url))
+        .filter((url) => allowedSourceUrls.has(url))
+        .slice(0, 10)
+    : [];
+
+  return {
+    ...normalized,
+    icp_match_evidence: icpMatchEvidence,
+    supporting_sources: supportingSources
+  };
+}
+
+function getResearchStatus(findings) {
+  if (!findings) {
+    return 'failed';
+  }
+
+  const hasDescription = Boolean(findings.description.value);
+  const hasIndustry = Boolean(findings.industry.value);
+  const hasCity = Boolean(findings.city.value);
+  const hasCountry = Boolean(findings.country.value);
+  const hasEmail = Boolean(findings.business_email.value);
+  const hasSources = findings.supporting_sources.length > 0;
+  const hasIcpEvidence = findings.icp_match_evidence.length > 0;
+
+  const coreFieldsFound =
+    hasDescription &&
+    hasIndustry &&
+    hasCity &&
+    hasCountry &&
+    hasSources;
+
+  if (coreFieldsFound && hasEmail && hasIcpEvidence) {
+    return 'completed';
+  }
+
+  if (hasDescription || hasIndustry || hasCity || hasCountry) {
+    return 'partial';
+  }
+
+  return 'needs_more_research';
+}
+
+async function fetchWithTimeout(url, options) {
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(),
+    REQUEST_TIMEOUT_MS
+  );
+
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function runTavilySearch(payload) {
+  let attempt = 0;
+
+  while (attempt <= MAX_RETRIES) {
+    try {
+      const response = await fetchWithTimeout(
+        TAVILY_ENDPOINT,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${TAVILY_API_KEY}`
+          },
+          body: JSON.stringify(payload)
+        }
+      );
+
+      if (response.ok) {
+        const data = await response.json();
+        return data.results || [];
+      }
+
+      const retryable =
+        response.status === 429 || response.status >= 500;
+
+      if (!retryable || attempt === MAX_RETRIES) {
+        return [];
+      }
+
+      attempt++;
+      await new Promise((resolve) =>
+        setTimeout(resolve, 1000 * attempt)
+      );
+    } catch {
+      attempt++;
+
+      if (attempt > MAX_RETRIES) {
+        return [];
+      }
+
+      await new Promise((resolve) =>
+        setTimeout(resolve, 1000 * attempt)
+      );
+    }
+  }
+
+  return [];
+}
+
+function buildSearchQueries(candidate, icp) {
+  const companyName = candidate.company_name;
+  const domain = candidate.domain;
+
+  const queries = [
+    {
+      name: 'official_company',
+      query: `${companyName} about services industry`,
+      include_domains: domain ? [domain] : []
+    },
+    {
+      name: 'official_contact',
+      query: `${companyName} contact email phone location address`,
+      include_domains: domain ? [domain] : []
+    }
+  ];
+
+  if (
+    icp?.firmographics?.company_size?.requirement ===
+    'must_have'
+  ) {
+    queries.push({
+      name: 'employee_count',
+      query: `${companyName} employees company size LinkedIn`,
+      include_domains: []
+    });
+  }
+
+  return queries.slice(0, MAX_SEARCHES_PER_COMPANY);
+}
+
+async function researchCandidate(candidate, icp) {
+  const domain = normalizeDomain(
+    candidate.domain || candidate.website
+  );
+
+  if (!domain) {
+    return {
+      ...candidate,
+      research_status: 'failed',
+      failure_reason: 'missing_or_invalid_website_domain',
+      findings: null,
+      researched_at: new Date().toISOString()
+    };
+  }
+
+  const queries = buildSearchQueries(candidate, icp);
+  const allResults = [];
+  const searchLogs = [];
+
+  const searchPromises = queries.map(async (queryConfig) => {
+    const results = await runTavilySearch({
+      query: queryConfig.query,
+      max_results: 5,
+      search_depth: 'basic',
+      include_raw_content: false,
+      include_domains: queryConfig.include_domains
+    });
+
+    searchLogs.push({
+      query_name: queryConfig.name,
+      query: queryConfig.query,
+      result_count: results.length
+    });
+
+    return results;
+  });
+
+  const resultGroups = await Promise.all(searchPromises);
+
+  for (const results of resultGroups) {
+    allResults.push(...results);
+  }
+
+  if (allResults.length === 0) {
+    return {
+      ...candidate,
+      research_status: 'needs_more_research',
+      failure_reason: 'no_search_results',
+      findings: null,
+      search_logs: searchLogs,
+      researched_at: new Date().toISOString()
+    };
+  }
+
+  const allowedSourceUrls = new Set(
+    allResults.map((result) => result.url)
+  );
+
+  const searchContext = allResults.map((result) => ({
+    title: result.title,
+    url: result.url,
+    content: result.content
+  }));
+
+  try {
+    const completion = await openai.chat.completions.create({
+      model: MODEL,
+      temperature: 0,
+      response_format: { type: 'json_object' },
+      messages: [
+        {
+          role: 'system',
+          content: RESEARCH_SYSTEM_PROMPT
+        },
+        {
+          role: 'user',
+          content: `Company: ${candidate.company_name}
+Official domain: ${domain}
+ICP context: ${JSON.stringify(icp.firmographics)}
+
+Search results:
+${JSON.stringify(searchContext)}`
+        }
+      ]
+    });
+
+    const rawFindings = JSON.parse(
+      completion.choices?.[0]?.message?.content || '{}'
+    );
+
+    const findings = validateFindings(
+      rawFindings,
+      allowedSourceUrls
+    );
+
+    const researchStatus = getResearchStatus(findings);
+
+    return {
+      ...candidate,
+      research_status: researchStatus,
+      findings,
+      search_logs: searchLogs,
+      researched_at: new Date().toISOString()
+    };
+  } catch {
+    return {
+      ...candidate,
+      research_status: 'partial',
+      failure_reason: 'ai_extraction_failed',
+      findings: null,
+      search_logs: searchLogs,
+      researched_at: new Date().toISOString()
+    };
+  }
+}
+
+async function runWithConcurrency(items, worker, limit) {
+  const results = [];
+  let index = 0;
+
+  async function runNext() {
+    while (index < items.length) {
+      const currentIndex = index++;
+      results[currentIndex] = await worker(items[currentIndex]);
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, runNext)
+  );
+
+  return results;
+}
+
+class DeepResearcher {
+  static async research(job, dependencies = {}) {
+    const { searchHistoryRepository } = dependencies;
+
+    if (!searchHistoryRepository) {
+      throw new Error('searchHistoryRepository is required.');
+    }
+
+    const candidates = job?.research_candidates || [];
+    const icp = job?.icp;
+
+    if (!Array.isArray(candidates)) {
+      return {
+        status: 'failed',
+        code: 'INVALID_RESEARCH_CANDIDATES',
+        message: 'Research candidates must be an array.'
+      };
+    }
+
+    if (!icp?.firmographics) {
+      return {
+        status: 'failed',
+        code: 'INVALID_ICP',
+        message: 'ICP firmographics are required.'
+      };
+    }
+
+    const dossiers = await runWithConcurrency(
+      candidates,
+      (candidate) => researchCandidate(candidate, icp),
+      CONCURRENCY_LIMIT
+    );
+
+    const completed = dossiers.filter(
+      (dossier) => dossier.research_status === 'completed'
+    ).length;
+
+    const result = {
+      job_id: job.job_id,
+      status: 'research_complete',
+      research_summary: {
+        input_candidates: candidates.length,
+        completed: completed,
+        partial: dossiers.filter(
+          (dossier) => dossier.research_status === 'partial'
+        ).length,
+        needs_more_research: dossiers.filter(
+          (dossier) =>
+            dossier.research_status === 'needs_more_research'
+        ).length,
+        failed: dossiers.filter(
+          (dossier) => dossier.research_status === 'failed'
+        ).length
+      },
+      research_dossiers: dossiers,
+      updated_at: new Date().toISOString()
+    };
+
+    await searchHistoryRepository.updateResearchResult(
+      job.job_id,
+      result
+    );
+
+    return {
+      status: 'ready',
+      code: 'RESEARCH_COMPLETE',
+      researched_count: dossiers.length,
+      completed_count: completed
+    };
+  }
+}
+
+module.exports = DeepResearcher;
