@@ -1,5 +1,5 @@
 // ────────────────────────────────────────────────────────────────
-// Seeker.js — High-Yield List Discovery
+// Seeker.js — Site-Specific High-Yield Discovery
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -15,12 +15,12 @@ const openai = new OpenAI({
 
 const MODEL = 'gpt-4o-mini';
 const MAX_ATTEMPTS = 4;
-const QUERY_COUNT = 6; // The "Sweet Spot" for diversity vs cost
+const QUERY_COUNT = 6;
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
 const TAVILY_PARAMS = {
     search_depth: 'basic',
-    max_results: 25, // Maximize results per query to find long lists
+    max_results: 25,
     topic: 'general',
     include_answer: false,
     include_raw_content: false,
@@ -30,40 +30,39 @@ const TAVILY_PARAMS = {
 const FALLBACK_MESSAGE = 'Our server is currently experiencing high traffic. Please try again shortly.';
 
 // ────────────────────────────────────────────────────────────────
-// AI INSTRUCTIONS — THE "POWERFUL QUERY" ENGINE
+// AI INSTRUCTIONS — THE "SITE-SPECIFIC" ENGINE
 // ────────────────────────────────────────────────────────────────
 
 const SYSTEM_INSTRUCTIONS = `
-You are a Senior Lead Generation Engineer. Your goal is to find 15-20 HIGH-QUALITY, VERIFIED companies matching a user request.
+You are a Senior Lead Generation Engineer. Your goal is to find 15-20 HIGH-QUALITY companies by searching specific, trusted directories and registers.
 
-DO NOT search for general information, news, or blogs. ONLY search for structured lists, directories, and registers where companies are already vetted.
+DO NOT perform general web searches. You MUST use the "site:" operator to target specific high-trust sources.
 
-You must generate EXACTLY ${QUERY_COUNT} queries using these specific patterns:
+Generate EXACTLY ${QUERY_COUNT} queries using these templates:
 
-1. ASSOCIATION: "{industry} association members {location}"
-   (Target: Industry bodies like "Innovate Finance" or "TechUK")
+1. ASSOCIATION: "site:innovatefinance.com member directory {location}"
+   (Or other major industry bodies like "techuk.org")
 
-2. AWARDS: "{industry} awards {location} winners {current_year}"
-   (Target: Official award ceremonies like "Fintech Awards London")
+2. ACCELERATOR: "site:ycombinator.com companies {industry} {location}"
+   (Or "site:techstars.com", "site:seedcamp.com")
 
-3. ACCELERATORS: "{industry} startups {location} accelerator alumni"
-   (Target: Y Combinator, Techstars, or local hub alumni lists)
+3. GOVERNMENT/REGULATOR: "site:fca.org.uk register {industry} firms {location}"
+   (Or local government business registers)
 
-4. REGISTERS: "{location} {industry} regulatory register firms"
-   (Target: Official government or body registers like "FCA Register")
+4. AWARDS: "site:fintechawardslondon.com winners {year}"
+   (Target official award ceremony archives)
 
-5. NICHE DIRECTORY: "top {niche} companies {location} directory"
-   (Target: Specialized B2B directories, not Yelp/YellowPages)
+5. TECH HUB: "site:level39.co members {industry}"
+   (Or local innovation hubs like "site:stationf.co")
 
-6. LOCAL HUB: "{location} tech hub member companies"
-   (Target: Local innovation centers or co-working member lists)
+6. NICHE DIRECTORY: "site:crunchbase.com {industry} companies {location}"
+   (Use Crunchbase only as a last resort for niche lists)
 
 CRITICAL RULES:
-- Each query MUST include the location if provided.
-- NEVER use "news", "blog", "article", "review", or "press release".
-- NEVER use "LinkedIn", "Facebook", "Twitter", "Instagram", or "YouTube".
-- AVOID "site:crunchbase.com" unless it is the only option for a niche.
-- Prioritize queries that return a SINGLE PAGE containing a LIST of many companies.
+- Every query MUST start with "site:" followed by a trusted domain.
+- NEVER use general terms like "news", "blog", or "article".
+- NEVER use social media sites (LinkedIn, Twitter, etc.).
+- If the user's location is not specified, use "UK" or "Global" as a default for these sites.
 
 Return only valid JSON using exactly this format:
 {
@@ -197,7 +196,7 @@ async function seekerRequest(message, options = {}) {
     const searches = await generateQueries(message, options);
     if (!searches) return { message: FALLBACK_MESSAGE };
 
-    console.log('[Seeker] Using powerful queries:', searches);
+    console.log('[Seeker] Using site-specific queries:', searches);
 
     const responses = await Promise.all(searches.map(q => runTavilySearch(q)));
     const results = [];
