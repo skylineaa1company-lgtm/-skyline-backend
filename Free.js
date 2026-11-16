@@ -251,10 +251,31 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 2: ICP BUILDER
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer2] Starting ICP Builder:',
+      jobId
+    );
+
     const icpResult =
       await IcpBuilder.build(
         validation.job
       );
+
+    console.log(
+      '[Layer2] ICP Builder result:',
+      JSON.stringify(
+        {
+          status: icpResult.status,
+          code: icpResult.code,
+          message: icpResult.message,
+          hasIcp: Boolean(
+            icpResult.icp
+          )
+        },
+        null,
+        2
+      )
+    );
 
     if (
       icpResult.status !== 'ready'
