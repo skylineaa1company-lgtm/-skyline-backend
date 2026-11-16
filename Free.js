@@ -16,14 +16,31 @@ const DeliveryEngine = require('./DeliveryEngine');
 
 const SearchJob = require('./SearchJob');
 const Lead = require('./Lead');
+const BudgetGuard = require('./BudgetGuard');
+
+const budgetGuard = new BudgetGuard(50);
 
 const quotaService = {
-  reserveSearch: async () => ({
-    success: true
-  }),
-  rollbackSearch: async () => ({
-    success: true
-  })
+  reserveSearch: async (userId) =>
+    budgetGuard.reserveSearch(userId),
+
+  rollbackSearch: async (
+    userId,
+    amount
+  ) =>
+    budgetGuard.rollbackSearch(
+      userId,
+      amount
+    ),
+
+  confirmUsage: async (
+    userId,
+    amount
+  ) =>
+    budgetGuard.confirmUsage(
+      userId,
+      amount
+    )
 };
 
 const jobRepository = {
@@ -37,8 +54,10 @@ const jobRepository = {
           query: job.query,
           planId: job.planId,
           status: job.status,
-          pipelineVersion: job.pipelineVersion || 'v1',
-          schemaVersion: job.schemaVersion || 'v1',
+          pipelineVersion:
+            job.pipelineVersion || 'v1',
+          schemaVersion:
+            job.schemaVersion || 'v1',
           createdAt: job.createdAt,
           updatedAt: new Date()
         }
@@ -50,7 +69,10 @@ const jobRepository = {
       }
     ),
 
-  updateJobStatus: async (jobId, status) =>
+  updateJobStatus: async (
+    jobId,
+    status
+  ) =>
     await SearchJob.findOneAndUpdate(
       { jobId },
       {
@@ -62,7 +84,10 @@ const jobRepository = {
       { new: true }
     ),
 
-  updateDiscoveryResult: async (jobId, data) =>
+  updateDiscoveryResult: async (
+    jobId,
+    data
+  ) =>
     await SearchJob.findOneAndUpdate(
       { jobId },
       {
@@ -74,7 +99,10 @@ const jobRepository = {
       { new: true }
     ),
 
-  updateDeduplicationResult: async (jobId, data) =>
+  updateDeduplicationResult: async (
+    jobId,
+    data
+  ) =>
     await SearchJob.findOneAndUpdate(
       { jobId },
       {
@@ -86,7 +114,10 @@ const jobRepository = {
       { new: true }
     ),
 
-  updateScreeningResult: async (jobId, data) =>
+  updateScreeningResult: async (
+    jobId,
+    data
+  ) =>
     await SearchJob.findOneAndUpdate(
       { jobId },
       {
@@ -98,7 +129,10 @@ const jobRepository = {
       { new: true }
     ),
 
-  updateResearchResult: async (jobId, data) =>
+  updateResearchResult: async (
+    jobId,
+    data
+  ) =>
     await SearchJob.findOneAndUpdate(
       { jobId },
       {
@@ -110,7 +144,10 @@ const jobRepository = {
       { new: true }
     ),
 
-  updateProfileBuilderResult: async (jobId, data) =>
+  updateProfileBuilderResult: async (
+    jobId,
+    data
+  ) =>
     await SearchJob.findOneAndUpdate(
       { jobId },
       {
@@ -122,7 +159,10 @@ const jobRepository = {
       { new: true }
     ),
 
-  updateValidationResult: async (jobId, data) =>
+  updateValidationResult: async (
+    jobId,
+    data
+  ) =>
     await SearchJob.findOneAndUpdate(
       { jobId },
       {
@@ -196,7 +236,9 @@ async function generateFreeResponse(
         reply: validation.message,
         meta: {
           status: validation.status,
-          jobId: validation.job?.jobId || null
+          jobId:
+            validation.job?.jobId ||
+            null
         }
       };
     }
@@ -209,11 +251,14 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 2: ICP BUILDER
     // ──────────────────────────────────────────────
-    const icpResult = await IcpBuilder.build(
-      validation.job
-    );
+    const icpResult =
+      await IcpBuilder.build(
+        validation.job
+      );
 
-    if (icpResult.status !== 'ready') {
+    if (
+      icpResult.status !== 'ready'
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
@@ -233,12 +278,15 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 3: SEARCH PLANNER
     // ──────────────────────────────────────────────
-    const planResult = await SearchPlanner.plan({
-      ...validation.job,
-      icp
-    });
+    const planResult =
+      await SearchPlanner.plan({
+        ...validation.job,
+        icp
+      });
 
-    if (planResult.status !== 'ready') {
+    if (
+      planResult.status !== 'ready'
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
@@ -264,20 +312,26 @@ async function generateFreeResponse(
           searchPlan: planResult.plan
         },
         {
-          searchJobRepository: jobRepository
+          searchJobRepository:
+            jobRepository
         }
       );
 
-    if (discoveryResult.status !== 'ready') {
+    if (
+      discoveryResult.status !==
+      'ready'
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
       return {
-        reply: discoveryResult.message,
+        reply:
+          discoveryResult.message,
         meta: {
-          status: discoveryResult.status,
+          status:
+            discoveryResult.status,
           jobId
         }
       };
@@ -286,24 +340,30 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 5: DEDUPLICATION ENGINE
     // ──────────────────────────────────────────────
-    const jobAfterDiscovery = await getJob(jobId);
+    const jobAfterDiscovery =
+      await getJob(jobId);
 
     const deduplicationResult =
       await DeduplicationEngine.deduplicate(
         jobAfterDiscovery,
         {
-          searchJobRepository: jobRepository
+          searchJobRepository:
+            jobRepository
         }
       );
 
-    if (deduplicationResult.status !== 'ready') {
+    if (
+      deduplicationResult.status !==
+      'ready'
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
       return {
-        reply: 'Deduplication failed.',
+        reply:
+          'Deduplication failed.',
         meta: {
           status: 'failed',
           jobId
@@ -324,18 +384,23 @@ async function generateFreeResponse(
           icp
         },
         {
-          searchJobRepository: jobRepository
+          searchJobRepository:
+            jobRepository
         }
       );
 
-    if (screeningResult.status !== 'ready') {
+    if (
+      screeningResult.status !==
+      'ready'
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
       return {
-        reply: 'ICP screening failed.',
+        reply:
+          'ICP screening failed.',
         meta: {
           status: 'failed',
           jobId
@@ -346,7 +411,8 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 7: DEEP RESEARCHER
     // ──────────────────────────────────────────────
-    const jobAfterScreening = await getJob(jobId);
+    const jobAfterScreening =
+      await getJob(jobId);
 
     const researchResult =
       await DeepResearcher.research(
@@ -355,18 +421,23 @@ async function generateFreeResponse(
           icp
         },
         {
-          searchJobRepository: jobRepository
+          searchJobRepository:
+            jobRepository
         }
       );
 
-    if (researchResult.status !== 'ready') {
+    if (
+      researchResult.status !==
+      'ready'
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
       return {
-        reply: 'Deep research failed.',
+        reply:
+          'Deep research failed.',
         meta: {
           status: 'failed',
           jobId
@@ -377,7 +448,8 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 8: PROFILE BUILDER
     // ──────────────────────────────────────────────
-    const jobAfterResearch = await getJob(jobId);
+    const jobAfterResearch =
+      await getJob(jobId);
 
     const profileBuilderResult =
       await ProfileBuilder.buildProfiles(
@@ -386,18 +458,23 @@ async function generateFreeResponse(
           icp
         },
         {
-          searchJobRepository: jobRepository
+          searchJobRepository:
+            jobRepository
         }
       );
 
-    if (profileBuilderResult.status !== 'ready') {
+    if (
+      profileBuilderResult.status !==
+      'ready'
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
       return {
-        reply: 'Profile building failed.',
+        reply:
+          'Profile building failed.',
         meta: {
           status: 'failed',
           jobId
@@ -421,18 +498,23 @@ async function generateFreeResponse(
             icp.targetCount || 10
         },
         {
-          searchJobRepository: jobRepository
+          searchJobRepository:
+            jobRepository
         }
       );
 
-    if (validationResult.status !== 'ready') {
+    if (
+      validationResult.status !==
+      'ready'
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
       return {
-        reply: 'Validation and scoring failed.',
+        reply:
+          'Validation and scoring failed.',
         meta: {
           status: 'failed',
           jobId
@@ -443,7 +525,8 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 10: DELIVERY ENGINE
     // ──────────────────────────────────────────────
-    const jobAfterValidation = await getJob(jobId);
+    const jobAfterValidation =
+      await getJob(jobId);
 
     const deliveryResult =
       await DeliveryEngine.deliver(
@@ -460,14 +543,18 @@ async function generateFreeResponse(
         }
       );
 
-    if (deliveryResult.status !== 'ready') {
+    if (
+      deliveryResult.status !==
+      'ready'
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
       return {
-        reply: 'Result delivery failed.',
+        reply:
+          'Result delivery failed.',
         meta: {
           status: 'failed',
           jobId
@@ -494,6 +581,7 @@ async function generateFreeResponse(
 
     return {
       reply,
+
       meta: {
         status: 'completed',
         jobId,
