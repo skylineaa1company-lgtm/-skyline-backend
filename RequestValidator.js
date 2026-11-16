@@ -38,26 +38,27 @@ class RequestValidator {
     // Step 4: Generate job ID
     const jobId = `srch_${crypto.randomUUID()}`;
 
-    const job = {
-      job_id: jobId,
-      user_id: user.id,
-      plan_id: user.plan_id || 'free',
+    // ✅ FIXED: Use camelCase field names matching MongoDB schema
+    const jobData = {
+      jobId: jobId,              // NOT job_id
+      userId: user.id,           // NOT user_id
+      query: query.trim(),       // NOT raw_brief
+      planId: user.plan_id || 'free',
       status: 'queued',
-      raw_brief: query.trim(),
-      pipeline_version: 'v1',
-      schema_version: 'v1',
-      created_at: new Date()
+      pipelineVersion: 'v1',
+      schemaVersion: 'v1',
+      createdAt: new Date()
     };
 
-    // Step 5: Save job to MongoDB with diagnostic logging & rollback
+    // Step 5: Save job to MongoDB with diagnostic logging & safe rollback
     let savedJob;
     try {
-      savedJob = await jobRepository.createJob(job);
-      console.log(`[Layer1] ✅ Job saved successfully: ${job.job_id}`);
+      savedJob = await jobRepository.createJob(jobData);
+      console.log(`[Layer1] ✅ Job saved successfully: ${jobId}`);
     } catch (dbError) {
       console.error(`[Layer1] ❌ MongoDB save failed`, {
-        jobId: job.job_id,
-        userId: job.user_id,
+        jobId,
+        userId: user.id,
         errorName: dbError.name,
         errorCode: dbError.code,
         errorMessage: dbError.message,
@@ -65,12 +66,16 @@ class RequestValidator {
         stack: dbError.stack
       });
 
-      // Rollback reserved quota since job creation failed
-      try {
-        await quotaService.rollbackSearch(user.id, quota.reservedAmount);
-        console.log(`[Layer1] 🔄 Quota rolled back for user: ${user.id}`);
-      } catch (rollbackErr) {
-        console.error(`[Layer1] ⚠️ Quota rollback FAILED for user: ${user.id}`, rollbackErr);
+      // ✅ FIXED: Safe rollback with method existence check
+      if (typeof quotaService.rollbackSearch === 'function') {
+        try {
+          await quotaService.rollbackSearch(user.id, quota.reservedAmount);
+          console.log(`[Layer1] 🔄 Quota rolled back for user: ${user.id}`);
+        } catch (rollbackErr) {
+          console.error(`[Layer1] ⚠️ Quota rollback FAILED for user: ${user.id}`, rollbackErr);
+        }
+      } else {
+        console.warn(`[Layer1] ⚠️ quotaService.rollbackSearch not implemented`);
       }
 
       return {
