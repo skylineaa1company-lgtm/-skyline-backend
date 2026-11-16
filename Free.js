@@ -14,32 +14,33 @@ const ProfileBuilder = require('./ProfileBuilder');
 const ValidationScoringEngine = require('./ValidationScoringEngine');
 const DeliveryEngine = require('./DeliveryEngine');
 
-const SearchHistory = require('./SearchHistory');
+const SearchJob = require('./SearchJob');
 const Lead = require('./Lead');
 
 const quotaService = {
   reserveSearch: async () => ({
+    success: true
+  }),
+  rollbackSearch: async () => ({
     success: true
   })
 };
 
 const jobRepository = {
   createJob: async (job) =>
-    await SearchHistory.findOneAndUpdate(
-      { job_id: job.job_id },
+    await SearchJob.findOneAndUpdate(
+      { jobId: job.jobId },
       {
         $set: {
-          job_id: job.job_id,
-          user_id: job.user_id,
-          plan_id: job.plan_id,
+          jobId: job.jobId,
+          userId: job.userId,
+          query: job.query,
+          planId: job.planId,
           status: job.status,
-          raw_brief: job.raw_brief,
-          pipeline_version:
-            job.pipeline_version || 'v1',
-          schema_version:
-            job.schema_version || 'v1',
-          created_at: job.created_at,
-          updated_at: new Date()
+          pipelineVersion: job.pipelineVersion || 'v1',
+          schemaVersion: job.schemaVersion || 'v1',
+          createdAt: job.createdAt,
+          updatedAt: new Date()
         }
       },
       {
@@ -50,84 +51,84 @@ const jobRepository = {
     ),
 
   updateJobStatus: async (jobId, status) =>
-    await SearchHistory.findOneAndUpdate(
-      { job_id: jobId },
+    await SearchJob.findOneAndUpdate(
+      { jobId },
       {
         $set: {
           status,
-          updated_at: new Date()
+          updatedAt: new Date()
         }
       },
       { new: true }
     ),
 
   updateDiscoveryResult: async (jobId, data) =>
-    await SearchHistory.findOneAndUpdate(
-      { job_id: jobId },
+    await SearchJob.findOneAndUpdate(
+      { jobId },
       {
         $set: {
           ...data,
-          updated_at: new Date()
+          updatedAt: new Date()
         }
       },
       { new: true }
     ),
 
   updateDeduplicationResult: async (jobId, data) =>
-    await SearchHistory.findOneAndUpdate(
-      { job_id: jobId },
+    await SearchJob.findOneAndUpdate(
+      { jobId },
       {
         $set: {
           ...data,
-          updated_at: new Date()
+          updatedAt: new Date()
         }
       },
       { new: true }
     ),
 
   updateScreeningResult: async (jobId, data) =>
-    await SearchHistory.findOneAndUpdate(
-      { job_id: jobId },
+    await SearchJob.findOneAndUpdate(
+      { jobId },
       {
         $set: {
           ...data,
-          updated_at: new Date()
+          updatedAt: new Date()
         }
       },
       { new: true }
     ),
 
   updateResearchResult: async (jobId, data) =>
-    await SearchHistory.findOneAndUpdate(
-      { job_id: jobId },
+    await SearchJob.findOneAndUpdate(
+      { jobId },
       {
         $set: {
           ...data,
-          updated_at: new Date()
+          updatedAt: new Date()
         }
       },
       { new: true }
     ),
 
   updateProfileBuilderResult: async (jobId, data) =>
-    await SearchHistory.findOneAndUpdate(
-      { job_id: jobId },
+    await SearchJob.findOneAndUpdate(
+      { jobId },
       {
         $set: {
           ...data,
-          updated_at: new Date()
+          updatedAt: new Date()
         }
       },
       { new: true }
     ),
 
   updateValidationResult: async (jobId, data) =>
-    await SearchHistory.findOneAndUpdate(
-      { job_id: jobId },
+    await SearchJob.findOneAndUpdate(
+      { jobId },
       {
         $set: {
           ...data,
-          updated_at: new Date()
+          updatedAt: new Date()
         }
       },
       { new: true }
@@ -148,8 +149,8 @@ const leadRepository = {
 };
 
 async function getJob(jobId) {
-  const job = await SearchHistory.findOne({
-    job_id: jobId
+  const job = await SearchJob.findOne({
+    jobId
   });
 
   if (!job) {
@@ -182,7 +183,7 @@ async function generateFreeResponse(
         message || query,
         {
           id: userId,
-          plan_id: 'free'
+          planId: 'free'
         },
         {
           quotaService,
@@ -195,15 +196,15 @@ async function generateFreeResponse(
         reply: validation.message,
         meta: {
           status: validation.status,
-          jobId: validation.job?.job_id || null
+          jobId: validation.job?.jobId || null
         }
       };
     }
 
-    jobId = validation.job.job_id;
+    jobId = validation.job.jobId;
 
     const searchBrief =
-      validation.job.raw_brief;
+      validation.job.query;
 
     // ──────────────────────────────────────────────
     // LAYER 2: ICP BUILDER
@@ -260,10 +261,10 @@ async function generateFreeResponse(
         {
           ...validation.job,
           icp,
-          search_plan: planResult.plan
+          searchPlan: planResult.plan
         },
         {
-          searchHistoryRepository: jobRepository
+          searchJobRepository: jobRepository
         }
       );
 
@@ -291,7 +292,7 @@ async function generateFreeResponse(
       await DeduplicationEngine.deduplicate(
         jobAfterDiscovery,
         {
-          searchHistoryRepository: jobRepository
+          searchJobRepository: jobRepository
         }
       );
 
@@ -323,7 +324,7 @@ async function generateFreeResponse(
           icp
         },
         {
-          searchHistoryRepository: jobRepository
+          searchJobRepository: jobRepository
         }
       );
 
@@ -354,7 +355,7 @@ async function generateFreeResponse(
           icp
         },
         {
-          searchHistoryRepository: jobRepository
+          searchJobRepository: jobRepository
         }
       );
 
@@ -385,7 +386,7 @@ async function generateFreeResponse(
           icp
         },
         {
-          searchHistoryRepository: jobRepository
+          searchJobRepository: jobRepository
         }
       );
 
@@ -415,12 +416,12 @@ async function generateFreeResponse(
         {
           ...jobAfterProfileBuilding,
           icp,
-          user_id: userId,
-          requested_company_count:
-            icp.target_count || 10
+          userId,
+          requestedCompanyCount:
+            icp.targetCount || 10
         },
         {
-          searchHistoryRepository: jobRepository
+          searchJobRepository: jobRepository
         }
       );
 
@@ -449,10 +450,10 @@ async function generateFreeResponse(
         {
           ...jobAfterValidation,
           icp,
-          user_id: userId,
+          userId,
           query: searchBrief,
-          requested_company_count:
-            icp.target_count || 10
+          requestedCompanyCount:
+            icp.targetCount || 10
         },
         {
           leadRepository
@@ -480,24 +481,24 @@ async function generateFreeResponse(
     );
 
     const {
-      companies_delivered,
-      companies_requested,
-      delivery_status,
-      lead_id
+      companiesDelivered,
+      companiesRequested,
+      deliveryStatus,
+      leadId
     } = deliveryResult;
 
     const reply =
-      delivery_status === 'completed'
-        ? `✅ Search complete. Delivered ${companies_delivered} verified companies.`
-        : `✅ Search complete. Delivered ${companies_delivered} of ${companies_requested} requested companies that met your quality standard.`;
+      deliveryStatus === 'completed'
+        ? `✅ Search complete. Delivered ${companiesDelivered} verified companies.`
+        : `✅ Search complete. Delivered ${companiesDelivered} of ${companiesRequested} requested companies that met your quality standard.`;
 
     return {
       reply,
       meta: {
         status: 'completed',
         jobId,
-        leadId: lead_id,
-        deliveryStatus: delivery_status,
+        leadId,
+        deliveryStatus,
         companiesDelivered,
         companiesRequested,
         nextStep:
