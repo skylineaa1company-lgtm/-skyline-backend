@@ -70,7 +70,11 @@ function normalizeSourceUrl(value) {
   try {
     const url = new URL(value.trim());
 
-    if (!['http:', 'https:'].includes(url.protocol)) {
+    if (
+      !['http:', 'https:'].includes(
+        url.protocol
+      )
+    ) {
       return null;
     }
 
@@ -87,7 +91,9 @@ function isValidEmail(value) {
     return false;
   }
 
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
+    value.trim()
+  );
 }
 
 function normalizePhone(value, country) {
@@ -95,7 +101,10 @@ function normalizePhone(value, country) {
     return null;
   }
 
-  const digits = value.replace(/[^\d+]/g, '');
+  const digits = value.replace(
+    /[^\d+]/g,
+    ''
+  );
 
   if (!digits) {
     return null;
@@ -109,7 +118,10 @@ function normalizePhone(value, country) {
     return `+${digits.slice(2)}`;
   }
 
-  if (country === 'Nigeria' && digits.startsWith('0')) {
+  if (
+    country === 'Nigeria' &&
+    digits.startsWith('0')
+  ) {
     return `+234${digits.slice(1)}`;
   }
 
@@ -117,18 +129,27 @@ function normalizePhone(value, country) {
 }
 
 function normalizeEmployeeCount(value) {
-  if (value === null || value === undefined || value === '') {
+  if (
+    value === null ||
+    value === undefined ||
+    value === ''
+  ) {
     return {
       employee_count: null,
-      employee_count_status: NOT_PUBLICLY_AVAILABLE,
+      employee_count_status:
+        NOT_PUBLICLY_AVAILABLE,
       employee_count_range: null
     };
   }
 
-  if (typeof value === 'number' && Number.isFinite(value)) {
+  if (
+    typeof value === 'number' &&
+    Number.isFinite(value)
+  ) {
     return {
       employee_count: value,
-      employee_count_status: 'verified',
+      employee_count_status:
+        'verified',
       employee_count_range: null
     };
   }
@@ -136,7 +157,8 @@ function normalizeEmployeeCount(value) {
   if (typeof value !== 'string') {
     return {
       employee_count: null,
-      employee_count_status: 'invalid',
+      employee_count_status:
+        'invalid',
       employee_count_range: null
     };
   }
@@ -148,46 +170,72 @@ function normalizeEmployeeCount(value) {
   if (rangeMatch) {
     return {
       employee_count: null,
-      employee_count_status: 'range_only',
+      employee_count_status:
+        'range_only',
       employee_count_range: `${rangeMatch[1]}-${rangeMatch[2]}`
     };
   }
 
-  const numberMatch = value.match(/\d+/);
+  const numberMatch = value.match(
+    /\d+/
+  );
 
   if (numberMatch) {
     return {
-      employee_count: Number(numberMatch[0]),
-      employee_count_status: 'verified',
+      employee_count: Number(
+        numberMatch[0]
+      ),
+      employee_count_status:
+        'verified',
       employee_count_range: null
     };
   }
 
   return {
     employee_count: null,
-    employee_count_status: 'invalid',
+    employee_count_status:
+      'invalid',
     employee_count_range: null
   };
 }
 
-function getStrongestFinding(findings, fieldName) {
-  const finding = findings?.[fieldName];
+function getStrongestFinding(
+  findings,
+  fieldName
+) {
+  const finding =
+    findings?.[fieldName];
 
-  if (!finding || finding.value === null || finding.value === undefined) {
+  if (
+    !finding ||
+    finding.value === null ||
+    finding.value === undefined
+  ) {
     return null;
   }
 
-  const confidence = Number(finding.confidence);
+  const confidence = Number(
+    finding.confidence
+  );
 
   return {
     value: finding.value,
-    confidence: Number.isFinite(confidence) ? confidence : 0,
-    source_url: finding.source_url || null,
-    evidence: finding.evidence || ''
+    confidence: Number.isFinite(
+      confidence
+    )
+      ? confidence
+      : 0,
+    source_url:
+      finding.source_url || null,
+    evidence:
+      finding.evidence || ''
   };
 }
 
-function chooseBestValue(current, next) {
+function chooseBestValue(
+  current,
+  next
+) {
   if (!current) {
     return next;
   }
@@ -196,45 +244,72 @@ function chooseBestValue(current, next) {
     return current;
   }
 
-  return next.confidence > current.confidence ? next : current;
+  return next.confidence >
+    current.confidence
+    ? next
+    : current;
 }
 
-function buildWhyItMatches(dossier, icp) {
-  const evidence = dossier?.icp_match_evidence || [];
+function buildWhyItMatches(
+  dossier,
+  icp
+) {
+  const evidence =
+    dossier?.icp_match_evidence || [];
 
-  if (!Array.isArray(evidence) || evidence.length === 0) {
+  if (
+    !Array.isArray(evidence) ||
+    evidence.length === 0
+  ) {
     return null;
   }
 
   const targetIndustries =
-    icp?.firmographics?.industries?.primary || [];
+    icp?.firmographics?.industries
+      ?.primary || [];
 
   const targetLocations =
-    icp?.firmographics?.locations?.must_have || [];
+    icp?.firmographics?.locations
+      ?.must_have || [];
 
   const industry = targetIndustries[0]
     ? `industry: ${targetIndustries[0]}`
     : null;
 
-  const location = targetLocations[0]
-    ? `location: ${
-        targetLocations[0].city || ''
-      }${targetLocations[0].city && targetLocations[0].country ? ', ' : ''}${
-        targetLocations[0].country || ''
-      }`
-    : null;
+  const location =
+    targetLocations[0]
+      ? `location: ${
+          targetLocations[0].city || ''
+        }${
+          targetLocations[0].city &&
+          targetLocations[0].country
+            ? ', '
+            : ''
+        }${
+          targetLocations[0].country ||
+            ''
+        }`
+      : null;
 
   const matchedParts = evidence
-    .filter((item) => typeof item === 'string' && item.trim())
+    .filter(
+      (item) =>
+        typeof item === 'string' &&
+        item.trim()
+    )
     .slice(0, 4);
 
-  const explanation = matchedParts.join('; ');
+  const explanation =
+    matchedParts.join('; ');
 
   if (!explanation) {
     return null;
   }
 
-  const context = [industry, location]
+  const context = [
+    industry,
+    location
+  ]
     .filter(Boolean)
     .join(' and ');
 
@@ -252,64 +327,81 @@ function validateDossier(dossier) {
 }
 
 function buildProfile(dossier, icp) {
-  const findings = dossier.findings || {};
+  const findings =
+    dossier.findings || {};
 
-  const description = getStrongestFinding(
-    findings,
-    'description'
-  );
+  const description =
+    getStrongestFinding(
+      findings,
+      'description'
+    );
 
-  const industry = getStrongestFinding(
-    findings,
-    'industry'
-  );
+  const industry =
+    getStrongestFinding(
+      findings,
+      'industry'
+    );
 
   const city = getStrongestFinding(
     findings,
     'city'
   );
 
-  const country = getStrongestFinding(
-    findings,
-    'country'
-  );
+  const country =
+    getStrongestFinding(
+      findings,
+      'country'
+    );
 
-  const businessEmail = getStrongestFinding(
-    findings,
-    'business_email'
-  );
+  const businessEmail =
+    getStrongestFinding(
+      findings,
+      'business_email'
+    );
 
   const phone = getStrongestFinding(
     findings,
     'phone'
   );
 
-  const employeeCount = getStrongestFinding(
-    findings,
-    'employee_count'
-  );
+  const employeeCount =
+    getStrongestFinding(
+      findings,
+      'employee_count'
+    );
 
-  const officialWebsite = normalizeWebsite(
-    dossier.website || dossier.findings?.website?.value
-  );
+  const officialWebsite =
+    normalizeWebsite(
+      dossier.website ||
+        dossier.findings?.website
+          ?.value
+    );
 
   const normalizedEmail =
-    businessEmail && isValidEmail(businessEmail.value)
+    businessEmail &&
+    isValidEmail(
+      businessEmail.value
+    )
       ? businessEmail.value.trim()
       : null;
 
-  const normalizedPhone = normalizePhone(
-    phone?.value,
-    country?.value
-  );
+  const normalizedPhone =
+    normalizePhone(
+      phone?.value,
+      country?.value
+    );
 
-  const employeeCountResult = normalizeEmployeeCount(
-    employeeCount?.value
-  );
+  const employeeCountResult =
+    normalizeEmployeeCount(
+      employeeCount?.value
+    );
 
   const supportingUrls = Array.from(
     new Set(
-      (dossier.supporting_sources || [])
+      (
+        dossier.supporting_sources ||
+        []
+      )
         .map(normalizeSourceUrl)
         .filter(Boolean)
     )
@@ -319,69 +411,111 @@ function buildProfile(dossier, icp) {
   const fieldEvidence = {};
   const fieldConfidence = {};
 
-  function recordField(fieldName, finding) {
+  function recordField(
+    fieldName,
+    finding
+  ) {
     if (!finding) {
       return;
     }
 
-    fieldSources[fieldName] = finding.source_url;
-    fieldEvidence[fieldName] = finding.evidence;
-    fieldConfidence[fieldName] = finding.confidence;
+    fieldSources[fieldName] =
+      finding.source_url;
+
+    fieldEvidence[fieldName] =
+      finding.evidence;
+
+    fieldConfidence[fieldName] =
+      finding.confidence;
   }
 
-  recordField('description', description);
+  recordField(
+    'description',
+    description
+  );
+
   recordField('industry', industry);
   recordField('city', city);
   recordField('country', country);
-  recordField('business_email', businessEmail);
-  recordField('phone', phone);
-  recordField('employee_count', employeeCount);
 
-  const whyItMatches = buildWhyItMatches(
-    dossier,
-    icp
+  recordField(
+    'business_email',
+    businessEmail
   );
+
+  recordField('phone', phone);
+
+  recordField(
+    'employee_count',
+    employeeCount
+  );
+
+  const whyItMatches =
+    buildWhyItMatches(
+      dossier,
+      icp
+    );
 
   const missingRequiredFields = [];
 
   if (!dossier.company_name) {
-    missingRequiredFields.push('company_name');
+    missingRequiredFields.push(
+      'company_name'
+    );
   }
 
   if (!officialWebsite) {
-    missingRequiredFields.push('official_website');
+    missingRequiredFields.push(
+      'official_website'
+    );
   }
 
   if (!description?.value) {
-    missingRequiredFields.push('description');
+    missingRequiredFields.push(
+      'description'
+    );
   }
 
   if (!industry?.value) {
-    missingRequiredFields.push('industry');
+    missingRequiredFields.push(
+      'industry'
+    );
   }
 
   if (!city?.value) {
-    missingRequiredFields.push('city');
+    missingRequiredFields.push(
+      'city'
+    );
   }
 
   if (!country?.value) {
-    missingRequiredFields.push('country');
+    missingRequiredFields.push(
+      'country'
+    );
   }
 
   if (!normalizedEmail) {
-    missingRequiredFields.push('business_email');
+    missingRequiredFields.push(
+      'business_email'
+    );
   }
 
   if (!whyItMatches) {
-    missingRequiredFields.push('why_it_matches');
+    missingRequiredFields.push(
+      'why_it_matches'
+    );
   }
 
   if (supportingUrls.length === 0) {
-    missingRequiredFields.push('supporting_urls');
+    missingRequiredFields.push(
+      'supporting_urls'
+    );
   }
 
   if (!dossier.researched_at) {
-    missingRequiredFields.push('last_verified');
+    missingRequiredFields.push(
+      'last_verified'
+    );
   }
 
   const profileStatus =
@@ -390,62 +524,109 @@ function buildProfile(dossier, icp) {
       : 'incomplete';
 
   return {
-    candidate_id: dossier.candidate_id,
+    candidate_id:
+      dossier.candidate_id,
+
     canonical_company_id:
-      dossier.canonical_company_id || null,
+      dossier.canonical_company_id ||
+      null,
 
-    company_name: dossier.company_name,
-    official_website: officialWebsite,
-    description: description?.value || null,
-    industry: industry?.value || null,
+    company_name:
+      dossier.company_name,
+
+    official_website:
+      officialWebsite,
+
+    description:
+      description?.value || null,
+
+    industry:
+      industry?.value || null,
+
     city: city?.value || null,
-    country: country?.value || null,
 
-    business_email: normalizedEmail || NOT_PUBLICLY_AVAILABLE,
-    phone: normalizedPhone || NOT_PUBLICLY_AVAILABLE,
+    country:
+      country?.value || null,
+
+    business_email:
+      normalizedEmail ||
+      NOT_PUBLICLY_AVAILABLE,
+
+    phone:
+      normalizedPhone ||
+      NOT_PUBLICLY_AVAILABLE,
 
     employee_count:
       employeeCountResult.employee_count ||
       employeeCountResult.employee_count_range ||
       NOT_PUBLICLY_AVAILABLE,
+
     employee_count_status:
       employeeCountResult.employee_count_status,
+
     employee_count_range:
       employeeCountResult.employee_count_range,
 
-    why_it_matches: whyItMatches,
-    supporting_urls: supportingUrls,
-    last_verified: dossier.researched_at || null,
+    why_it_matches:
+      whyItMatches,
+
+    supporting_urls:
+      supportingUrls,
+
+    last_verified:
+      dossier.researched_at || null,
 
     profile_status: profileStatus,
-    missing_required_fields: missingRequiredFields,
+
+    missing_required_fields:
+      missingRequiredFields,
 
     internal: {
-      research_status: dossier.research_status || 'unknown',
+      research_status:
+        dossier.research_status ||
+        'unknown',
+
       field_sources: fieldSources,
-      field_evidence: fieldEvidence,
-      field_confidence: fieldConfidence,
-      extraction_version: 'layer8_v1'
+
+      field_evidence:
+        fieldEvidence,
+
+      field_confidence:
+        fieldConfidence,
+
+      extraction_version:
+        'layer8_v1'
     }
   };
 }
 
 class ProfileBuilder {
-  static async buildProfiles(job, dependencies = {}) {
-    const { searchHistoryRepository } = dependencies;
+  static async buildProfiles(
+    job,
+    dependencies = {}
+  ) {
+    const { searchJobRepository } =
+      dependencies;
 
-    if (!searchHistoryRepository) {
-      throw new Error('searchHistoryRepository is required.');
+    if (!searchJobRepository) {
+      throw new Error(
+        'searchJobRepository is required.'
+      );
     }
 
-    const dossiers = job?.research_dossiers || [];
+    const dossiers =
+      job?.researchResult
+        ?.research_dossiers || [];
+
     const icp = job?.icp;
 
     if (!Array.isArray(dossiers)) {
       return {
         status: 'failed',
-        code: 'INVALID_RESEARCH_DOSSIERS',
-        message: 'Research dossiers must be an array.'
+        code:
+          'INVALID_RESEARCH_DOSSIERS',
+        message:
+          'Research dossiers must be an array.'
       };
     }
 
@@ -453,60 +634,74 @@ class ProfileBuilder {
       return {
         status: 'failed',
         code: 'INVALID_ICP',
-        message: 'ICP firmographics are required.'
+        message:
+          'ICP firmographics are required.'
       };
     }
 
-    const validDossiers = dossiers.filter(validateDossier);
+    const validDossiers =
+      dossiers.filter(validateDossier);
 
     if (validDossiers.length === 0) {
       return {
         status: 'ready',
         code: 'NO_PROFILES',
-        profile_count: 0,
-        ready_for_validation_count: 0,
-        incomplete_count: 0
+        profileCount: 0,
+        readyForValidationCount: 0,
+        incompleteCount: 0
       };
     }
 
-    const profiles = validDossiers.map((dossier) =>
-      buildProfile(dossier, icp)
+    const profiles = validDossiers.map(
+      (dossier) =>
+        buildProfile(dossier, icp)
     );
 
-    const readyForValidation = profiles.filter(
-      (profile) =>
-        profile.profile_status === 'ready_for_validation'
-    );
+    const readyForValidation =
+      profiles.filter(
+        (profile) =>
+          profile.profile_status ===
+          'ready_for_validation'
+      );
 
     const incomplete = profiles.filter(
-      (profile) => profile.profile_status === 'incomplete'
+      (profile) =>
+        profile.profile_status ===
+        'incomplete'
     );
 
     const result = {
-      job_id: job.job_id,
-      status: 'profile_building_complete',
+      jobId: job.jobId,
+      status:
+        'profile_building_complete',
       profile_summary: {
-        input_dossiers: validDossiers.length,
-        profiles_created: profiles.length,
-        ready_for_validation: readyForValidation.length,
+        input_dossiers:
+          validDossiers.length,
+        profiles_created:
+          profiles.length,
+        ready_for_validation:
+          readyForValidation.length,
         incomplete: incomplete.length
       },
       company_profiles: profiles,
-      updated_at: new Date().toISOString()
+      updatedAt:
+        new Date().toISOString()
     };
 
-    await searchHistoryRepository.updateProfileBuilderResult(
-      job.job_id,
+    await searchJobRepository.updateProfileBuilderResult(
+      job.jobId,
       result
     );
 
     return {
       status: 'ready',
-      code: 'PROFILE_BUILDING_COMPLETE',
-      profile_count: profiles.length,
-      ready_for_validation_count:
+      code:
+        'PROFILE_BUILDING_COMPLETE',
+      profileCount: profiles.length,
+      readyForValidationCount:
         readyForValidation.length,
-      incomplete_count: incomplete.length
+      incompleteCount:
+        incomplete.length
     };
   }
 }
