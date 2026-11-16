@@ -93,6 +93,7 @@ function validateSearchPlan(
   icp
 ) {
   const errors = [];
+  const warnings = [];
 
   if (
     !plan ||
@@ -234,15 +235,16 @@ function validateSearchPlan(
       );
 
     if (!industryMatch) {
-      errors.push(
-        'At least one query must include the required industry.'
+      warnings.push(
+        `The ICP industry "${icpIndustry}" was not found literally in the generated queries. Continuing because the plan may use valid industry synonyms.`
       );
     }
   }
 
   return {
     isValid: errors.length === 0,
-    errors
+    errors,
+    warnings
   };
 }
 
@@ -306,6 +308,12 @@ class SearchPlanner {
       };
     }
 
+    console.log(
+      '[SearchPlanner] ICP industry:',
+      job.icp?.firmographics
+        ?.industries?.primary
+    );
+
     let lastError = null;
 
     for (
@@ -359,6 +367,16 @@ class SearchPlanner {
           );
 
           continue;
+        }
+
+        if (
+          validation.warnings.length >
+          0
+        ) {
+          console.warn(
+            '[SearchPlanner] Search plan warnings:',
+            validation.warnings
+          );
         }
 
         console.log(
