@@ -96,20 +96,26 @@ function validateSearchPlan(plan, icp) {
     );
   }
 
-  if (!plan.maxCandidates || plan.maxCandidates < 10) {
+  if (
+    !plan.max_candidates ||
+    plan.max_candidates < 10
+  ) {
     errors.push(
-      'maxCandidates must be at least 10.'
+      'max_candidates must be at least 10.'
     );
   }
 
-  if (!plan.maxSearches || plan.maxSearches < 4) {
+  if (
+    !plan.max_searches ||
+    plan.max_searches < 4
+  ) {
     errors.push(
-      'maxSearches must be at least 4.'
+      'max_searches must be at least 4.'
     );
   }
 
-  if (!plan.stopCondition) {
-    errors.push('stopCondition is required.');
+  if (!plan.stop_condition) {
+    errors.push('stop_condition is required.');
   }
 
   if (
