@@ -199,7 +199,7 @@ async function getJob(jobId) {
     );
   }
 
-  return job;
+  return job.toObject();
 }
 
 function logLayerResult(
@@ -216,7 +216,7 @@ function logLayerResult(
         hasData: Boolean(
           result?.icp ||
             result?.plan ||
-            result?.candidate_count ||
+            result?.candidateCount ||
             result?.uniqueCount ||
             result?.approvedCount ||
             result?.researchedCount ||
@@ -295,6 +295,9 @@ async function generateFreeResponse(
     const searchBrief =
       validation.job.query;
 
+    const jobData =
+      validation.job.toObject();
+
     // ──────────────────────────────────────────────
     // LAYER 2: ICP BUILDER
     // ──────────────────────────────────────────────
@@ -304,9 +307,7 @@ async function generateFreeResponse(
     );
 
     const icpResult =
-      await IcpBuilder.build(
-        validation.job
-      );
+      await IcpBuilder.build(jobData);
 
     logLayerResult(
       'Layer2',
@@ -342,7 +343,7 @@ async function generateFreeResponse(
 
     const planResult =
       await SearchPlanner.plan({
-        ...validation.job,
+        ...jobData,
         icp
       });
 
@@ -379,7 +380,7 @@ async function generateFreeResponse(
     const discoveryResult =
       await DiscoveryEngine.discover(
         {
-          ...validation.job,
+          ...jobData,
           icp,
           searchPlan: planResult.plan
         },
