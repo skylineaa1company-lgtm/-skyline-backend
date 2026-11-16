@@ -7,7 +7,7 @@
 const dns = require('node:dns/promises');
 
 const APPROVAL_THRESHOLD = 0.75;
-const REVIEW_THRESHOLD = 0.60;
+const REVIEW_THRESHOLD = 0.6;
 const MAX_FINAL_COMPANIES = 10;
 const REQUEST_TIMEOUT_MS = 10000;
 
@@ -44,7 +44,9 @@ function normalizeDomain(value) {
 
   try {
     const url = new URL(
-      value.startsWith('http') ? value : `https://${value}`
+      value.startsWith('http')
+        ? value
+        : `https://${value}`
     );
 
     return url.hostname
@@ -63,7 +65,9 @@ function isValidUrl(value) {
   try {
     const url = new URL(value);
 
-    return ['http:', 'https:'].includes(url.protocol);
+    return ['http:', 'https:'].includes(
+      url.protocol
+    );
   } catch {
     return false;
   }
@@ -74,7 +78,9 @@ function isValidEmail(value) {
     return false;
   }
 
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
+    value.trim()
+  );
 }
 
 function isValidTimestamp(value) {
@@ -82,11 +88,18 @@ function isValidTimestamp(value) {
     return false;
   }
 
-  return !Number.isNaN(new Date(value).getTime());
+  return !Number.isNaN(
+    new Date(value).getTime()
+  );
 }
 
-async function fetchWithTimeout(url, options = {}) {
-  const controller = new AbortController();
+async function fetchWithTimeout(
+  url,
+  options = {}
+) {
+  const controller =
+    new AbortController();
+
   const timeout = setTimeout(
     () => controller.abort(),
     REQUEST_TIMEOUT_MS
@@ -113,13 +126,16 @@ async function checkWebsite(website) {
   }
 
   try {
-    const response = await fetchWithTimeout(website, {
-      method: 'GET'
-    });
+    const response =
+      await fetchWithTimeout(website, {
+        method: 'GET'
+      });
 
     return {
       valid: response.ok,
-      status: response.ok ? 'reachable' : 'http_error',
+      status: response.ok
+        ? 'reachable'
+        : 'http_error',
       http_status: response.status
     };
   } catch {
@@ -131,7 +147,9 @@ async function checkWebsite(website) {
   }
 }
 
-async function checkEmailDomain(email) {
+async function checkEmailDomain(
+  email
+) {
   if (!isValidEmail(email)) {
     return {
       valid: false,
@@ -143,7 +161,8 @@ async function checkEmailDomain(email) {
   const domain = email.split('@')[1];
 
   try {
-    const mxRecords = await dns.resolveMx(domain);
+    const mxRecords =
+      await dns.resolveMx(domain);
 
     return {
       valid: mxRecords.length > 0,
@@ -156,7 +175,8 @@ async function checkEmailDomain(email) {
   } catch {
     return {
       valid: false,
-      status: 'domain_lookup_failed',
+      status:
+        'domain_lookup_failed',
       mx_records: 0
     };
   }
@@ -172,7 +192,8 @@ function hasRequiredFields(profile) {
       value === null ||
       value === undefined ||
       value === '' ||
-      value === 'Not publicly available';
+      value ===
+        'Not publicly available';
 
     if (isEmpty) {
       missing.push(field);
@@ -185,93 +206,152 @@ function hasRequiredFields(profile) {
   };
 }
 
-function checkSourceEvidence(profile) {
-  const supportingUrls = profile.supporting_urls || [];
+function checkSourceEvidence(
+  profile
+) {
+  const supportingUrls =
+    profile.supporting_urls || [];
 
-  if (!Array.isArray(supportingUrls) || supportingUrls.length === 0) {
+  if (
+    !Array.isArray(supportingUrls) ||
+    supportingUrls.length === 0
+  ) {
     return {
       passed: false,
-      reason: 'no_supporting_sources'
+      reason:
+        'no_supporting_sources'
     };
   }
 
-  const validUrls = supportingUrls.filter(isValidUrl);
+  const validUrls =
+    supportingUrls.filter(isValidUrl);
 
   if (validUrls.length === 0) {
     return {
       passed: false,
-      reason: 'no_valid_supporting_sources'
+      reason:
+        'no_valid_supporting_sources'
     };
   }
 
   return {
     passed: true,
-    reason: 'supporting_sources_present',
-    valid_source_count: validUrls.length
+    reason:
+      'supporting_sources_present',
+    valid_source_count:
+      validUrls.length
   };
 }
 
-function checkIcpFit(profile, icp) {
-  const profileIndustry = normalizeText(profile.industry);
-  const profileCity = normalizeText(profile.city);
-  const profileCountry = normalizeText(profile.country);
+function checkIcpFit(
+  profile,
+  icp
+) {
+  const profileIndustry =
+    normalizeText(profile.industry);
 
-  const targetIndustries =
-    icp?.firmographics?.industries?.primary || [];
-
-  const targetLocations =
-    icp?.firmographics?.locations?.must_have || [];
-
-  const industryMatch = targetIndustries.some((industry) =>
-    profileIndustry.includes(normalizeText(industry))
+  const profileCity = normalizeText(
+    profile.city
   );
 
-  const locationMatch = targetLocations.some((location) => {
-    const targetCity = normalizeText(location.city);
-    const targetCountry = normalizeText(location.country);
+  const profileCountry =
+    normalizeText(profile.country);
 
-    const cityMatches =
-      targetCity && profileCity === targetCity;
+  const targetIndustries =
+    icp?.firmographics?.industries
+      ?.primary || [];
 
-    const countryMatches =
-      targetCountry && profileCountry === targetCountry;
+  const targetLocations =
+    icp?.firmographics?.locations
+      ?.must_have || [];
 
-    return cityMatches || countryMatches;
-  });
+  const industryMatch =
+    targetIndustries.some(
+      (industry) =>
+        profileIndustry.includes(
+          normalizeText(industry)
+        )
+    );
 
-  const employeeCount = profile.employee_count;
+  const locationMatch =
+    targetLocations.some(
+      (location) => {
+        const targetCity =
+          normalizeText(
+            location.city
+          );
+
+        const targetCountry =
+          normalizeText(
+            location.country
+          );
+
+        const cityMatches =
+          targetCity &&
+          profileCity === targetCity;
+
+        const countryMatches =
+          targetCountry &&
+          profileCountry ===
+            targetCountry;
+
+        return (
+          cityMatches || countryMatches
+        );
+      }
+    );
+
+  const employeeCount =
+    profile.employee_count;
+
   const minEmployees =
-    icp?.firmographics?.company_size?.min_employees;
+    icp?.firmographics?.company_size
+      ?.min_employees;
+
   const maxEmployees =
-    icp?.firmographics?.company_size?.max_employees;
+    icp?.firmographics?.company_size
+      ?.max_employees;
 
   const sizeRequirement =
-    icp?.firmographics?.company_size?.requirement;
+    icp?.firmographics?.company_size
+      ?.requirement;
 
   let sizeMatch = true;
 
   if (
-    typeof employeeCount === 'number' &&
+    typeof employeeCount ===
+      'number' &&
     (minEmployees || maxEmployees)
   ) {
     sizeMatch =
-      (!minEmployees || employeeCount >= minEmployees) &&
-      (!maxEmployees || employeeCount <= maxEmployees);
+      (!minEmployees ||
+        employeeCount >=
+          minEmployees) &&
+      (!maxEmployees ||
+        employeeCount <=
+          maxEmployees);
   }
 
   const score =
     (industryMatch ? 0.4 : 0) +
     (locationMatch ? 0.3 : 0) +
     (sizeMatch ? 0.15 : 0) +
-    (profile.why_it_matches ? 0.15 : 0);
+    (profile.why_it_matches
+      ? 0.15
+      : 0);
 
   return {
-    score: Number(score.toFixed(2)),
+    score: Number(
+      score.toFixed(2)
+    ),
     industry_match: industryMatch,
-    location_match: locationMatch,
+    location_match:
+      locationMatch,
     company_size_match: sizeMatch,
     hard_fail:
-      (sizeRequirement === 'must_have' && !sizeMatch) ||
+      (sizeRequirement ===
+        'must_have' &&
+        !sizeMatch) ||
       !industryMatch ||
       !locationMatch
   };
@@ -318,7 +398,9 @@ function calculateQualityScore({
     score += 0.05;
   }
 
-  return Number(score.toFixed(2));
+  return Number(
+    score.toFixed(2)
+  );
 }
 
 function createValidationRecord(
@@ -330,32 +412,47 @@ function createValidationRecord(
 ) {
   return {
     ...profile,
+
     quality_score: qualityScore,
+
     icp_fit_score: icpFitScore,
+
     validation_status: decision,
-    validation_checks: validationChecks,
-    validated_at: new Date().toISOString()
+
+    validation_checks:
+      validationChecks,
+
+    validated_at:
+      new Date().toISOString()
   };
 }
 
 class ValidationScoringEngine {
-  static async validate(job, dependencies = {}) {
-    const { searchHistoryRepository } = dependencies;
+  static async validate(
+    job,
+    dependencies = {}
+  ) {
+    const { searchJobRepository } =
+      dependencies;
 
-    if (!searchHistoryRepository) {
+    if (!searchJobRepository) {
       throw new Error(
-        'searchHistoryRepository is required.'
+        'searchJobRepository is required.'
       );
     }
 
-    const profiles = job?.company_profiles || [];
+    const profiles =
+      job?.profileBuilderResult
+        ?.company_profiles || [];
+
     const icp = job?.icp;
 
     if (!Array.isArray(profiles)) {
       return {
         status: 'failed',
         code: 'INVALID_PROFILES',
-        message: 'Company profiles must be an array.'
+        message:
+          'Company profiles must be an array.'
       };
     }
 
@@ -363,7 +460,8 @@ class ValidationScoringEngine {
       return {
         status: 'failed',
         code: 'INVALID_ICP',
-        message: 'ICP firmographics are required.'
+        message:
+          'ICP firmographics are required.'
       };
     }
 
@@ -374,7 +472,8 @@ class ValidationScoringEngine {
     const seenDomains = new Set();
 
     for (const profile of profiles) {
-      const completeness = hasRequiredFields(profile);
+      const completeness =
+        hasRequiredFields(profile);
 
       if (!completeness.complete) {
         needsMoreResearch.push(
@@ -385,7 +484,8 @@ class ValidationScoringEngine {
             0,
             {
               completeness,
-              reason: 'missing_required_fields'
+              reason:
+                'missing_required_fields'
             }
           )
         );
@@ -393,9 +493,10 @@ class ValidationScoringEngine {
         continue;
       }
 
-      const domain = normalizeDomain(
-        profile.official_website
-      );
+      const domain =
+        normalizeDomain(
+          profile.official_website
+        );
 
       if (!domain) {
         rejected.push(
@@ -405,7 +506,8 @@ class ValidationScoringEngine {
             0,
             0,
             {
-              reason: 'invalid_official_website'
+              reason:
+                'invalid_official_website'
             }
           )
         );
@@ -421,7 +523,8 @@ class ValidationScoringEngine {
             0,
             0,
             {
-              reason: 'duplicate_company_domain'
+              reason:
+                'duplicate_company_domain'
             }
           )
         );
@@ -442,7 +545,8 @@ class ValidationScoringEngine {
             0,
             0,
             {
-              source_evidence: sourceEvidence
+              source_evidence:
+                sourceEvidence
             }
           )
         );
@@ -452,11 +556,18 @@ class ValidationScoringEngine {
 
       const [websiteCheck, emailCheck] =
         await Promise.all([
-          checkWebsite(profile.official_website),
-          checkEmailDomain(profile.business_email)
+          checkWebsite(
+            profile.official_website
+          ),
+          checkEmailDomain(
+            profile.business_email
+          )
         ]);
 
-      const icpFit = checkIcpFit(profile, icp);
+      const icpFit = checkIcpFit(
+        profile,
+        icp
+      );
 
       if (icpFit.hard_fail) {
         rejected.push(
@@ -466,8 +577,10 @@ class ValidationScoringEngine {
             0,
             icpFit.score,
             {
-              website_check: websiteCheck,
-              email_check: emailCheck,
+              website_check:
+                websiteCheck,
+              email_check:
+                emailCheck,
               icp_fit: icpFit,
               reason: 'icp_hard_fail'
             }
@@ -477,25 +590,30 @@ class ValidationScoringEngine {
         continue;
       }
 
-      const qualityScore = calculateQualityScore({
-        completeness,
-        sourceEvidence,
-        websiteCheck,
-        emailCheck,
-        icpFit,
-        lastVerified: profile.last_verified
-      });
+      const qualityScore =
+        calculateQualityScore({
+          completeness,
+          sourceEvidence,
+          websiteCheck,
+          emailCheck,
+          icpFit,
+          lastVerified:
+            profile.last_verified
+        });
 
       const validationChecks = {
         completeness,
-        source_evidence: sourceEvidence,
-        website_check: websiteCheck,
+        source_evidence:
+          sourceEvidence,
+        website_check:
+          websiteCheck,
         email_check: emailCheck,
         icp_fit: icpFit
       };
 
       if (
-        qualityScore >= APPROVAL_THRESHOLD &&
+        qualityScore >=
+          APPROVAL_THRESHOLD &&
         emailCheck.valid
       ) {
         approved.push(
@@ -511,7 +629,10 @@ class ValidationScoringEngine {
         continue;
       }
 
-      if (qualityScore >= REVIEW_THRESHOLD) {
+      if (
+        qualityScore >=
+        REVIEW_THRESHOLD
+      ) {
         needsReview.push(
           createValidationRecord(
             profile,
@@ -533,7 +654,8 @@ class ValidationScoringEngine {
           icpFit.score,
           {
             ...validationChecks,
-            reason: 'low_quality_score'
+            reason:
+              'low_quality_score'
           }
         )
       );
@@ -541,46 +663,68 @@ class ValidationScoringEngine {
 
     const finalCompanies = approved
       .sort((a, b) => {
-        if (b.icp_fit_score !== a.icp_fit_score) {
-          return b.icp_fit_score - a.icp_fit_score;
+        if (
+          b.icp_fit_score !==
+          a.icp_fit_score
+        ) {
+          return (
+            b.icp_fit_score -
+            a.icp_fit_score
+          );
         }
 
-        return b.quality_score - a.quality_score;
+        return (
+          b.quality_score -
+          a.quality_score
+        );
       })
-      .slice(0, MAX_FINAL_COMPANIES);
+      .slice(
+        0,
+        MAX_FINAL_COMPANIES
+      );
 
     const result = {
-      job_id: job.job_id,
+      jobId: job.jobId,
       status: 'validation_complete',
       validation_summary: {
-        input_profiles: profiles.length,
+        input_profiles:
+          profiles.length,
         approved: approved.length,
         rejected: rejected.length,
-        needs_review: needsReview.length,
-        needs_more_research: needsMoreResearch.length,
+        needs_review:
+          needsReview.length,
+        needs_more_research:
+          needsMoreResearch.length,
         final_delivery_candidates:
           finalCompanies.length
       },
-      final_companies: finalCompanies,
+      final_companies:
+        finalCompanies,
       approved_profiles: approved,
       rejected_profiles: rejected,
       review_profiles: needsReview,
-      more_research_profiles: needsMoreResearch,
-      updated_at: new Date().toISOString()
+      more_research_profiles:
+        needsMoreResearch,
+      updatedAt:
+        new Date().toISOString()
     };
 
-    await searchHistoryRepository.updateValidationResult(
-      job.job_id,
+    await searchJobRepository.updateValidationResult(
+      job.jobId,
       result
     );
 
     return {
       status: 'ready',
       code: 'VALIDATION_COMPLETE',
-      approved_count: approved.length,
-      rejected_count: rejected.length,
-      review_count: needsReview.length,
-      final_delivery_count: finalCompanies.length
+      approvedCount:
+        approved.length,
+      rejectedCount:
+        rejected.length,
+      reviewCount:
+        needsReview.length,
+      finalDeliveryCount:
+        finalCompanies.length
     };
   }
 }
