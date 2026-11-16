@@ -235,6 +235,7 @@ function logLayerResult(
         hasData: Boolean(
           result?.icp ||
             result?.plan ||
+            result?.candidate_count ||
             result?.candidateCount ||
             result?.uniqueCount ||
             result?.approvedCount ||
@@ -413,7 +414,9 @@ async function generateFreeResponse(
     if (
       !isLayerSuccess(
         discoveryResult
-      )
+      ) ||
+      discoveryResult.code ===
+        'NO_CANDIDATES_FOUND'
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -423,10 +426,12 @@ async function generateFreeResponse(
       return {
         reply:
           discoveryResult.message ||
-          'Company discovery failed.',
+          'No matching companies were found during discovery.',
         meta: {
           status:
             discoveryResult.status,
+          code:
+            discoveryResult.code,
           jobId
         }
       };
@@ -460,7 +465,9 @@ async function generateFreeResponse(
     if (
       !isLayerSuccess(
         deduplicationResult
-      )
+      ) ||
+      deduplicationResult.code ===
+        'NO_CANDIDATES'
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -469,11 +476,10 @@ async function generateFreeResponse(
 
       return {
         reply:
-          deduplicationResult.message ||
-          'Deduplication failed.',
+          'No matching companies were found during discovery. Please try a broader search.',
         meta: {
-          status:
-            deduplicationResult.status,
+          status: 'no_candidates',
+          code: 'NO_CANDIDATES',
           jobId
         }
       };
@@ -510,7 +516,9 @@ async function generateFreeResponse(
     if (
       !isLayerSuccess(
         screeningResult
-      )
+      ) ||
+      screeningResult.code ===
+        'NO_CANDIDATES'
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -519,11 +527,11 @@ async function generateFreeResponse(
 
       return {
         reply:
-          screeningResult.message ||
-          'ICP screening failed.',
+          'No companies passed ICP screening. Please try a broader search.',
         meta: {
-          status:
-            screeningResult.status,
+          status: 'no_candidates',
+          code:
+            screeningResult.code,
           jobId
         }
       };
@@ -548,6 +556,8 @@ async function generateFreeResponse(
         },
         {
           searchJobRepository:
+            jobRepository,
+          searchHistoryRepository:
             jobRepository
         }
       );
