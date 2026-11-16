@@ -6,8 +6,8 @@
 
 const dns = require('node:dns/promises');
 
-const APPROVAL_THRESHOLD = 0.75;
-const REVIEW_THRESHOLD = 0.6;
+const APPROVAL_THRESHOLD = 0.45;
+const REVIEW_THRESHOLD = 0.3;
 const MAX_FINAL_COMPANIES = 10;
 const REQUEST_TIMEOUT_MS = 10000;
 
@@ -38,7 +38,10 @@ function normalizeText(value) {
 }
 
 function normalizeDomain(value) {
-  if (!value || typeof value !== 'string') {
+  if (
+    !value ||
+    typeof value !== 'string'
+  ) {
     return null;
   }
 
@@ -58,7 +61,10 @@ function normalizeDomain(value) {
 }
 
 function isValidUrl(value) {
-  if (!value || typeof value !== 'string') {
+  if (
+    !value ||
+    typeof value !== 'string'
+  ) {
     return false;
   }
 
@@ -74,7 +80,10 @@ function isValidUrl(value) {
 }
 
 function isValidEmail(value) {
-  if (!value || typeof value !== 'string') {
+  if (
+    !value ||
+    typeof value !== 'string'
+  ) {
     return false;
   }
 
@@ -116,7 +125,9 @@ async function fetchWithTimeout(
   }
 }
 
-async function checkWebsite(website) {
+async function checkWebsite(
+  website
+) {
   if (!isValidUrl(website)) {
     return {
       valid: false,
@@ -127,16 +138,20 @@ async function checkWebsite(website) {
 
   try {
     const response =
-      await fetchWithTimeout(website, {
-        method: 'GET'
-      });
+      await fetchWithTimeout(
+        website,
+        {
+          method: 'GET'
+        }
+      );
 
     return {
       valid: response.ok,
       status: response.ok
         ? 'reachable'
         : 'http_error',
-      http_status: response.status
+      http_status:
+        response.status
     };
   } catch {
     return {
@@ -158,19 +173,22 @@ async function checkEmailDomain(
     };
   }
 
-  const domain = email.split('@')[1];
+  const domain =
+    email.split('@')[1];
 
   try {
     const mxRecords =
       await dns.resolveMx(domain);
 
     return {
-      valid: mxRecords.length > 0,
+      valid:
+        mxRecords.length > 0,
       status:
         mxRecords.length > 0
           ? 'domain_valid'
           : 'no_mx_records',
-      mx_records: mxRecords.length
+      mx_records:
+        mxRecords.length
     };
   } catch {
     return {
@@ -182,7 +200,9 @@ async function checkEmailDomain(
   }
 }
 
-function hasRequiredFields(profile) {
+function hasRequiredFields(
+  profile
+) {
   const missing = [];
 
   for (const field of REQUIRED_FIELDS) {
@@ -201,7 +221,8 @@ function hasRequiredFields(profile) {
   }
 
   return {
-    complete: missing.length === 0,
+    complete:
+      missing.length === 0,
     missing_fields: missing
   };
 }
@@ -213,7 +234,9 @@ function checkSourceEvidence(
     profile.supporting_urls || [];
 
   if (
-    !Array.isArray(supportingUrls) ||
+    !Array.isArray(
+      supportingUrls
+    ) ||
     supportingUrls.length === 0
   ) {
     return {
@@ -224,7 +247,9 @@ function checkSourceEvidence(
   }
 
   const validUrls =
-    supportingUrls.filter(isValidUrl);
+    supportingUrls.filter(
+      isValidUrl
+    );
 
   if (validUrls.length === 0) {
     return {
@@ -248,14 +273,17 @@ function checkIcpFit(
   icp
 ) {
   const profileIndustry =
-    normalizeText(profile.industry);
+    normalizeText(
+      profile.industry
+    );
 
-  const profileCity = normalizeText(
-    profile.city
-  );
+  const profileCity =
+    normalizeText(profile.city);
 
   const profileCountry =
-    normalizeText(profile.country);
+    normalizeText(
+      profile.country
+    );
 
   const targetIndustries =
     icp?.firmographics?.industries
@@ -288,7 +316,8 @@ function checkIcpFit(
 
         const cityMatches =
           targetCity &&
-          profileCity === targetCity;
+          profileCity ===
+            targetCity;
 
         const countryMatches =
           targetCountry &&
@@ -296,7 +325,8 @@ function checkIcpFit(
             targetCountry;
 
         return (
-          cityMatches || countryMatches
+          cityMatches ||
+          countryMatches
         );
       }
     );
@@ -305,15 +335,18 @@ function checkIcpFit(
     profile.employee_count;
 
   const minEmployees =
-    icp?.firmographics?.company_size
+    icp?.firmographics
+      ?.company_size
       ?.min_employees;
 
   const maxEmployees =
-    icp?.firmographics?.company_size
+    icp?.firmographics
+      ?.company_size
       ?.max_employees;
 
   const sizeRequirement =
-    icp?.firmographics?.company_size
+    icp?.firmographics
+      ?.company_size
       ?.requirement;
 
   let sizeMatch = true;
@@ -340,20 +373,22 @@ function checkIcpFit(
       ? 0.15
       : 0);
 
+  const hardFail =
+    sizeRequirement ===
+      'must_have' &&
+    !sizeMatch;
+
   return {
     score: Number(
       score.toFixed(2)
     ),
-    industry_match: industryMatch,
+    industry_match:
+      industryMatch,
     location_match:
       locationMatch,
-    company_size_match: sizeMatch,
-    hard_fail:
-      (sizeRequirement ===
-        'must_have' &&
-        !sizeMatch) ||
-      !industryMatch ||
-      !locationMatch
+    company_size_match:
+      sizeMatch,
+    hard_fail: hardFail
   };
 }
 
@@ -368,19 +403,19 @@ function calculateQualityScore({
   let score = 0;
 
   if (completeness.complete) {
-    score += 0.25;
+    score += 0.15;
   }
 
   if (sourceEvidence.passed) {
-    score += 0.2;
+    score += 0.25;
   }
 
   if (websiteCheck.valid) {
-    score += 0.15;
+    score += 0.25;
   }
 
   if (emailCheck.valid) {
-    score += 0.15;
+    score += 0.1;
   }
 
   if (icpFit.industry_match) {
@@ -393,7 +428,9 @@ function calculateQualityScore({
 
   if (
     lastVerified &&
-    isValidTimestamp(lastVerified)
+    isValidTimestamp(
+      lastVerified
+    )
   ) {
     score += 0.05;
   }
@@ -413,11 +450,14 @@ function createValidationRecord(
   return {
     ...profile,
 
-    quality_score: qualityScore,
+    quality_score:
+      qualityScore,
 
-    icp_fit_score: icpFitScore,
+    icp_fit_score:
+      icpFitScore,
 
-    validation_status: decision,
+    validation_status:
+      decision,
 
     validation_checks:
       validationChecks,
@@ -432,10 +472,13 @@ class ValidationScoringEngine {
     job,
     dependencies = {}
   ) {
-    const { searchJobRepository } =
-      dependencies;
+    const {
+      searchJobRepository
+    } = dependencies;
 
-    if (!searchJobRepository) {
+    if (
+      !searchJobRepository
+    ) {
       throw new Error(
         'searchJobRepository is required.'
       );
@@ -447,10 +490,23 @@ class ValidationScoringEngine {
 
     const icp = job?.icp;
 
-    if (!Array.isArray(profiles)) {
+    console.log(
+      '[ValidationScoringEngine] validate() called',
+      {
+        jobId: job?.jobId,
+        profileCount:
+          profiles.length,
+        hasIcp: Boolean(icp)
+      }
+    );
+
+    if (
+      !Array.isArray(profiles)
+    ) {
       return {
         status: 'failed',
-        code: 'INVALID_PROFILES',
+        code:
+          'INVALID_PROFILES',
         message:
           'Company profiles must be an array.'
       };
@@ -473,25 +529,9 @@ class ValidationScoringEngine {
 
     for (const profile of profiles) {
       const completeness =
-        hasRequiredFields(profile);
-
-      if (!completeness.complete) {
-        needsMoreResearch.push(
-          createValidationRecord(
-            profile,
-            'needs_more_research',
-            0,
-            0,
-            {
-              completeness,
-              reason:
-                'missing_required_fields'
-            }
-          )
+        hasRequiredFields(
+          profile
         );
-
-        continue;
-      }
 
       const domain =
         normalizeDomain(
@@ -515,11 +555,13 @@ class ValidationScoringEngine {
         continue;
       }
 
-      if (seenDomains.has(domain)) {
+      if (
+        seenDomains.has(domain)
+      ) {
         rejected.push(
           createValidationRecord(
             profile,
-            'duplicate',
+            'rejected',
             0,
             0,
             {
@@ -535,9 +577,13 @@ class ValidationScoringEngine {
       seenDomains.add(domain);
 
       const sourceEvidence =
-        checkSourceEvidence(profile);
+        checkSourceEvidence(
+          profile
+        );
 
-      if (!sourceEvidence.passed) {
+      if (
+        !sourceEvidence.passed
+      ) {
         rejected.push(
           createValidationRecord(
             profile,
@@ -554,20 +600,30 @@ class ValidationScoringEngine {
         continue;
       }
 
-      const [websiteCheck, emailCheck] =
-        await Promise.all([
-          checkWebsite(
-            profile.official_website
-          ),
-          checkEmailDomain(
-            profile.business_email
-          )
-        ]);
+      const websiteCheck =
+        await checkWebsite(
+          profile.official_website
+        );
 
-      const icpFit = checkIcpFit(
-        profile,
-        icp
-      );
+      const emailCheck =
+        isValidEmail(
+          profile.business_email
+        )
+          ? await checkEmailDomain(
+              profile.business_email
+            )
+          : {
+              valid: false,
+              status:
+                'not_publicly_available',
+              mx_records: 0
+            };
+
+      const icpFit =
+        checkIcpFit(
+          profile,
+          icp
+        );
 
       if (icpFit.hard_fail) {
         rejected.push(
@@ -582,7 +638,8 @@ class ValidationScoringEngine {
               email_check:
                 emailCheck,
               icp_fit: icpFit,
-              reason: 'icp_hard_fail'
+              reason:
+                'icp_hard_fail'
             }
           )
         );
@@ -607,14 +664,15 @@ class ValidationScoringEngine {
           sourceEvidence,
         website_check:
           websiteCheck,
-        email_check: emailCheck,
+        email_check:
+          emailCheck,
         icp_fit: icpFit
       };
 
       if (
         qualityScore >=
           APPROVAL_THRESHOLD &&
-        emailCheck.valid
+        websiteCheck.valid
       ) {
         approved.push(
           createValidationRecord(
@@ -646,22 +704,25 @@ class ValidationScoringEngine {
         continue;
       }
 
-      rejected.push(
+      needsMoreResearch.push(
         createValidationRecord(
           profile,
-          'rejected',
+          'needs_more_research',
           qualityScore,
           icpFit.score,
           {
             ...validationChecks,
             reason:
-              'low_quality_score'
+              'insufficient_quality_evidence'
           }
         )
       );
     }
 
-    const finalCompanies = approved
+    const finalCompanies = [
+      ...approved,
+      ...needsReview
+    ]
       .sort((a, b) => {
         if (
           b.icp_fit_score !==
@@ -685,38 +746,78 @@ class ValidationScoringEngine {
 
     const result = {
       jobId: job.jobId,
-      status: 'validation_complete',
+      status:
+        'validation_complete',
       validation_summary: {
         input_profiles:
           profiles.length,
-        approved: approved.length,
-        rejected: rejected.length,
+        approved:
+          approved.length,
+        rejected:
+          rejected.length,
         needs_review:
           needsReview.length,
         needs_more_research:
-          needsMoreResearch.length,
+          needsMoreResearch
+            .length,
         final_delivery_candidates:
           finalCompanies.length
       },
       final_companies:
         finalCompanies,
-      approved_profiles: approved,
-      rejected_profiles: rejected,
-      review_profiles: needsReview,
+      approved_profiles:
+        approved,
+      rejected_profiles:
+        rejected,
+      review_profiles:
+        needsReview,
       more_research_profiles:
         needsMoreResearch,
       updatedAt:
         new Date().toISOString()
     };
 
+    console.log(
+      '[ValidationScoringEngine] Saving validation result',
+      {
+        jobId: job.jobId,
+        inputProfiles:
+          profiles.length,
+        approved:
+          approved.length,
+        rejected:
+          rejected.length,
+        needsReview:
+          needsReview.length,
+        needsMoreResearch:
+          needsMoreResearch
+            .length,
+        finalDeliveryCandidates:
+          finalCompanies.length
+      }
+    );
+
     await searchJobRepository.updateValidationResult(
       job.jobId,
-      result
+      {
+        validationResult:
+          result
+      }
+    );
+
+    console.log(
+      '[ValidationScoringEngine] Validation result saved',
+      {
+        jobId: job.jobId,
+        finalDeliveryCandidates:
+          finalCompanies.length
+      }
     );
 
     return {
       status: 'ready',
-      code: 'VALIDATION_COMPLETE',
+      code:
+        'VALIDATION_COMPLETE',
       approvedCount:
         approved.length,
       rejectedCount:
