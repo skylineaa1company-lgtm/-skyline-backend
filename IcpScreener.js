@@ -6,20 +6,6 @@
 const APPROVE_THRESHOLD = 0.75;
 const REVIEW_THRESHOLD = 0.55;
 
-const LEGAL_SUFFIXES = [
-  'inc',
-  'incorporated',
-  'llc',
-  'ltd',
-  'limited',
-  'corp',
-  'corporation',
-  'gmbh',
-  'plc',
-  'co',
-  'company'
-];
-
 function normalizeText(value) {
   if (typeof value !== 'string') {
     return '';
@@ -31,6 +17,21 @@ function normalizeText(value) {
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function toArray(value) {
+  if (Array.isArray(value)) {
+    return value;
+  }
+
+  if (
+    value &&
+    typeof value === 'string'
+  ) {
+    return [value];
+  }
+
+  return [];
 }
 
 function containsWord(text, term) {
@@ -55,19 +56,21 @@ function containsWord(text, term) {
 }
 
 function validateIcp(icp) {
+  const industries = toArray(
+    icp?.firmographics?.industries
+      ?.primary
+  );
+
+  const locations = toArray(
+    icp?.firmographics?.locations
+      ?.must_have
+  );
+
   return Boolean(
     icp &&
     icp.firmographics &&
-    Array.isArray(
-      icp.firmographics.industries?.primary
-    ) &&
-    icp.firmographics.industries.primary
-      .length > 0 &&
-    Array.isArray(
-      icp.firmographics.locations?.must_have
-    ) &&
-    icp.firmographics.locations.must_have
-      .length > 0
+    industries.length > 0 &&
+    locations.length > 0
   );
 }
 
@@ -144,12 +147,15 @@ function checkIndustryMatch(
   const searchableText =
     getSearchableText(candidate);
 
-  const primaryIndustries =
-    icp.firmographics.industries.primary || [];
-
-  const subIndustries =
+  const primaryIndustries = toArray(
     icp.firmographics.industries
-      .sub_industries || [];
+      .primary
+  );
+
+  const subIndustries = toArray(
+    icp.firmographics.industries
+      .sub_industries
+  );
 
   for (const industry of primaryIndustries) {
     if (
@@ -204,17 +210,18 @@ function checkLocationMatch(
   const searchableText =
     getSearchableText(candidate);
 
-  const targetLocations =
-    icp.firmographics.locations.must_have ||
-    [];
+  const targetLocations = toArray(
+    icp.firmographics.locations
+      .must_have
+  );
 
   for (const location of targetLocations) {
     const targetCity = normalizeText(
-      location.city
+      location?.city
     );
 
     const targetCountry = normalizeText(
-      location.country
+      location?.country
     );
 
     const cityMatches =
@@ -354,8 +361,9 @@ function checkPositiveSignals(
   candidate,
   icp
 ) {
-  const positiveSignals =
-    icp.positive_signals || [];
+  const positiveSignals = toArray(
+    icp.positive_signals
+  );
 
   const searchableText =
     getSearchableText(candidate);
@@ -494,6 +502,16 @@ class IcpScreener {
 
     const icp = job?.icp;
 
+    console.log(
+      '[IcpScreener] screen() called',
+      {
+        jobId: job?.jobId,
+        hasIcp: Boolean(icp),
+        candidateCount:
+          candidates.length
+      }
+    );
+
     if (!Array.isArray(candidates)) {
       return {
         status: 'failed',
@@ -504,6 +522,21 @@ class IcpScreener {
     }
 
     if (!validateIcp(icp)) {
+      console.error(
+        '[IcpScreener] Invalid ICP shape',
+        {
+          hasFirmographics: Boolean(
+            icp?.firmographics
+          ),
+          industries:
+            icp?.firmographics
+              ?.industries,
+          locations:
+            icp?.firmographics
+              ?.locations
+        }
+      );
+
       return {
         status: 'failed',
         code: 'INVALID_ICP',
