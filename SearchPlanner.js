@@ -77,6 +77,17 @@ Preserve all explicit requirements.
 `;
 }
 
+function normalizeText(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(
+      /[^a-z0-9\s]/g,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function validateSearchPlan(
   plan,
   icp
@@ -112,7 +123,9 @@ function validateSearchPlan(
 
   const queryTexts = plan.queries.map(
     (query) =>
-      query.query?.toLowerCase().trim()
+      normalizeText(
+        query?.query
+      )
   );
 
   const uniqueQueries = new Set(
@@ -176,34 +189,55 @@ function validateSearchPlan(
     icp?.firmographics?.locations
       ?.must_have?.[0];
 
-  if (
-    icpLocation?.city &&
-    !queryTexts.some((query) =>
-      query.includes(
-        icpLocation.city.toLowerCase()
-      )
-    )
-  ) {
-    errors.push(
-      'At least one query must include the required city.'
-    );
+  if (icpLocation?.city) {
+    const city =
+      normalizeText(
+        icpLocation.city
+      );
+
+    const cityMatch =
+      queryTexts.some((query) =>
+        query.includes(city)
+      );
+
+    if (!cityMatch) {
+      errors.push(
+        'At least one query must include the required city.'
+      );
+    }
   }
 
   const icpIndustry =
     icp?.firmographics?.industries
       ?.primary;
 
-  if (
-    icpIndustry &&
-    !queryTexts.some((query) =>
-      query.includes(
-        icpIndustry.toLowerCase()
-      )
-    )
-  ) {
-    errors.push(
-      'At least one query must include the required industry.'
-    );
+  if (icpIndustry) {
+    const industryWords =
+      normalizeText(icpIndustry)
+        .split(' ')
+        .filter(
+          (word) =>
+            word.length > 2 &&
+            ![
+              'and',
+              'the',
+              'for',
+              'with'
+            ].includes(word)
+        );
+
+    const industryMatch =
+      queryTexts.some((query) =>
+        industryWords.some((word) =>
+          query.includes(word)
+        )
+      );
+
+    if (!industryMatch) {
+      errors.push(
+        'At least one query must include the required industry.'
+      );
+    }
   }
 
   return {
@@ -291,6 +325,15 @@ class SearchPlanner {
 
         console.log(
           '[SearchPlanner] OpenAI response received'
+        );
+
+        console.log(
+          '[SearchPlanner] Generated search plan:',
+          JSON.stringify(
+            plan,
+            null,
+            2
+          )
         );
 
         const validation =
