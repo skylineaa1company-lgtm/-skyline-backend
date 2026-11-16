@@ -77,7 +77,8 @@ function validateIcp(icp) {
 function validateCandidate(candidate) {
   return Boolean(
     candidate &&
-    candidate.candidate_id &&
+    (candidate.candidate_id ||
+      candidate.canonical_company_id) &&
     candidate.company_name
   );
 }
@@ -548,6 +549,16 @@ class IcpScreener {
     const validCandidates =
       candidates.filter(validateCandidate);
 
+    console.log(
+      '[IcpScreener] Valid candidates after ID validation',
+      {
+        inputCandidates:
+          candidates.length,
+        validCandidates:
+          validCandidates.length
+      }
+    );
+
     if (validCandidates.length === 0) {
       return {
         status: 'ready',
@@ -704,9 +715,34 @@ class IcpScreener {
         new Date().toISOString()
     };
 
+    console.log(
+      '[IcpScreener] Saving screening result',
+      {
+        jobId: job.jobId,
+        inputCandidates:
+          validCandidates.length,
+        approved: approved.length,
+        rejected: rejected.length,
+        needsReview:
+          needsReview.length,
+        needsMoreData:
+          needsMoreData.length
+      }
+    );
+
     await searchJobRepository.updateScreeningResult(
       job.jobId,
-      result
+      {
+        screeningResult: result
+      }
+    );
+
+    console.log(
+      '[IcpScreener] Screening result saved',
+      {
+        jobId: job.jobId,
+        approved: approved.length
+      }
     );
 
     return {
