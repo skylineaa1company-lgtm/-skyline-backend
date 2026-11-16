@@ -3,7 +3,8 @@
  * Layer 8: Formats Layer 7 research dossiers into structured 11-field company profiles.
  */
 
-const NOT_PUBLICLY_AVAILABLE = 'Not publicly available';
+const NOT_PUBLICLY_AVAILABLE =
+  'Not publicly available';
 
 const REQUIRED_FIELDS = [
   'company_name',
@@ -35,20 +36,27 @@ function normalizeText(value) {
 }
 
 function normalizeWebsite(value) {
-  if (!value || typeof value !== 'string') {
+  if (
+    !value ||
+    typeof value !== 'string'
+  ) {
     return null;
   }
 
   let candidate = value.trim();
 
-  if (!/^https?:\/\//i.test(candidate)) {
+  if (
+    !/^https?:\/\//i.test(candidate)
+  ) {
     candidate = `https://${candidate}`;
   }
 
   try {
     const url = new URL(candidate);
 
-    if (!url.hostname.includes('.')) {
+    if (
+      !url.hostname.includes('.')
+    ) {
       return null;
     }
 
@@ -63,12 +71,17 @@ function normalizeWebsite(value) {
 }
 
 function normalizeSourceUrl(value) {
-  if (!value || typeof value !== 'string') {
+  if (
+    !value ||
+    typeof value !== 'string'
+  ) {
     return null;
   }
 
   try {
-    const url = new URL(value.trim());
+    const url = new URL(
+      value.trim()
+    );
 
     if (
       !['http:', 'https:'].includes(
@@ -96,8 +109,14 @@ function isValidEmail(value) {
   );
 }
 
-function normalizePhone(value, country) {
-  if (!value || typeof value !== 'string') {
+function normalizePhone(
+  value,
+  country
+) {
+  if (
+    !value ||
+    typeof value !== 'string'
+  ) {
     return null;
   }
 
@@ -128,7 +147,9 @@ function normalizePhone(value, country) {
   return value.trim();
 }
 
-function normalizeEmployeeCount(value) {
+function normalizeEmployeeCount(
+  value
+) {
   if (
     value === null ||
     value === undefined ||
@@ -232,30 +253,13 @@ function getStrongestFinding(
   };
 }
 
-function chooseBestValue(
-  current,
-  next
-) {
-  if (!current) {
-    return next;
-  }
-
-  if (!next) {
-    return current;
-  }
-
-  return next.confidence >
-    current.confidence
-    ? next
-    : current;
-}
-
 function buildWhyItMatches(
   dossier,
   icp
 ) {
   const evidence =
-    dossier?.icp_match_evidence || [];
+    dossier?.icp_match_evidence ||
+    [];
 
   if (
     !Array.isArray(evidence) ||
@@ -272,22 +276,26 @@ function buildWhyItMatches(
     icp?.firmographics?.locations
       ?.must_have || [];
 
-  const industry = targetIndustries[0]
-    ? `industry: ${targetIndustries[0]}`
-    : null;
+  const industry =
+    targetIndustries[0]
+      ? `industry: ${targetIndustries[0]}`
+      : null;
 
   const location =
     targetLocations[0]
       ? `location: ${
-          targetLocations[0].city || ''
+          targetLocations[0]
+            .city || ''
         }${
-          targetLocations[0].city &&
-          targetLocations[0].country
+          targetLocations[0]
+            .city &&
+          targetLocations[0]
+            .country
             ? ', '
             : ''
         }${
-          targetLocations[0].country ||
-            ''
+          targetLocations[0]
+            .country || ''
         }`
       : null;
 
@@ -321,12 +329,16 @@ function buildWhyItMatches(
 function validateDossier(dossier) {
   return Boolean(
     dossier &&
-    dossier.candidate_id &&
+    (dossier.candidate_id ||
+      dossier.canonical_company_id) &&
     dossier.company_name
   );
 }
 
-function buildProfile(dossier, icp) {
+function buildProfile(
+  dossier,
+  icp
+) {
   const findings =
     dossier.findings || {};
 
@@ -359,10 +371,11 @@ function buildProfile(dossier, icp) {
       'business_email'
     );
 
-  const phone = getStrongestFinding(
-    findings,
-    'phone'
-  );
+  const phone =
+    getStrongestFinding(
+      findings,
+      'phone'
+    );
 
   const employeeCount =
     getStrongestFinding(
@@ -396,16 +409,17 @@ function buildProfile(dossier, icp) {
       employeeCount?.value
     );
 
-  const supportingUrls = Array.from(
-    new Set(
-      (
-        dossier.supporting_sources ||
-        []
+  const supportingUrls =
+    Array.from(
+      new Set(
+        (
+          dossier.supporting_sources ||
+          []
+        )
+          .map(normalizeSourceUrl)
+          .filter(Boolean)
       )
-        .map(normalizeSourceUrl)
-        .filter(Boolean)
-    )
-  );
+    );
 
   const fieldSources = {};
   const fieldEvidence = {};
@@ -434,9 +448,17 @@ function buildProfile(dossier, icp) {
     description
   );
 
-  recordField('industry', industry);
+  recordField(
+    'industry',
+    industry
+  );
+
   recordField('city', city);
-  recordField('country', country);
+
+  recordField(
+    'country',
+    country
+  );
 
   recordField(
     'business_email',
@@ -456,7 +478,8 @@ function buildProfile(dossier, icp) {
       icp
     );
 
-  const missingRequiredFields = [];
+  const missingRequiredFields =
+    [];
 
   if (!dossier.company_name) {
     missingRequiredFields.push(
@@ -506,7 +529,9 @@ function buildProfile(dossier, icp) {
     );
   }
 
-  if (supportingUrls.length === 0) {
+  if (
+    supportingUrls.length === 0
+  ) {
     missingRequiredFields.push(
       'supporting_urls'
     );
@@ -519,13 +544,14 @@ function buildProfile(dossier, icp) {
   }
 
   const profileStatus =
-    missingRequiredFields.length === 0
+    missingRequiredFields.length ===
+    0
       ? 'ready_for_validation'
       : 'incomplete';
 
   return {
     candidate_id:
-      dossier.candidate_id,
+      dossier.candidate_id || null,
 
     canonical_company_id:
       dossier.canonical_company_id ||
@@ -557,15 +583,19 @@ function buildProfile(dossier, icp) {
       NOT_PUBLICLY_AVAILABLE,
 
     employee_count:
-      employeeCountResult.employee_count ||
-      employeeCountResult.employee_count_range ||
+      employeeCountResult
+        .employee_count ||
+      employeeCountResult
+        .employee_count_range ||
       NOT_PUBLICLY_AVAILABLE,
 
     employee_count_status:
-      employeeCountResult.employee_count_status,
+      employeeCountResult
+        .employee_count_status,
 
     employee_count_range:
-      employeeCountResult.employee_count_range,
+      employeeCountResult
+        .employee_count_range,
 
     why_it_matches:
       whyItMatches,
@@ -574,9 +604,11 @@ function buildProfile(dossier, icp) {
       supportingUrls,
 
     last_verified:
-      dossier.researched_at || null,
+      dossier.researched_at ||
+      null,
 
-    profile_status: profileStatus,
+    profile_status:
+      profileStatus,
 
     missing_required_fields:
       missingRequiredFields,
@@ -586,7 +618,8 @@ function buildProfile(dossier, icp) {
         dossier.research_status ||
         'unknown',
 
-      field_sources: fieldSources,
+      field_sources:
+        fieldSources,
 
       field_evidence:
         fieldEvidence,
@@ -605,8 +638,9 @@ class ProfileBuilder {
     job,
     dependencies = {}
   ) {
-    const { searchJobRepository } =
-      dependencies;
+    const {
+      searchJobRepository
+    } = dependencies;
 
     if (!searchJobRepository) {
       throw new Error(
@@ -620,7 +654,19 @@ class ProfileBuilder {
 
     const icp = job?.icp;
 
-    if (!Array.isArray(dossiers)) {
+    console.log(
+      '[ProfileBuilder] buildProfiles() called',
+      {
+        jobId: job?.jobId,
+        dossierCount:
+          dossiers.length,
+        hasIcp: Boolean(icp)
+      }
+    );
+
+    if (
+      !Array.isArray(dossiers)
+    ) {
       return {
         status: 'failed',
         code:
@@ -640,9 +686,23 @@ class ProfileBuilder {
     }
 
     const validDossiers =
-      dossiers.filter(validateDossier);
+      dossiers.filter(
+        validateDossier
+      );
 
-    if (validDossiers.length === 0) {
+    console.log(
+      '[ProfileBuilder] Valid dossiers after ID validation',
+      {
+        inputDossiers:
+          dossiers.length,
+        validDossiers:
+          validDossiers.length
+      }
+    );
+
+    if (
+      validDossiers.length === 0
+    ) {
       return {
         status: 'ready',
         code: 'NO_PROFILES',
@@ -652,10 +712,14 @@ class ProfileBuilder {
       };
     }
 
-    const profiles = validDossiers.map(
-      (dossier) =>
-        buildProfile(dossier, icp)
-    );
+    const profiles =
+      validDossiers.map(
+        (dossier) =>
+          buildProfile(
+            dossier,
+            icp
+          )
+      );
 
     const readyForValidation =
       profiles.filter(
@@ -664,11 +728,12 @@ class ProfileBuilder {
           'ready_for_validation'
       );
 
-    const incomplete = profiles.filter(
-      (profile) =>
-        profile.profile_status ===
-        'incomplete'
-    );
+    const incomplete =
+      profiles.filter(
+        (profile) =>
+          profile.profile_status ===
+          'incomplete'
+      );
 
     const result = {
       jobId: job.jobId,
@@ -681,23 +746,52 @@ class ProfileBuilder {
           profiles.length,
         ready_for_validation:
           readyForValidation.length,
-        incomplete: incomplete.length
+        incomplete:
+          incomplete.length
       },
       company_profiles: profiles,
       updatedAt:
         new Date().toISOString()
     };
 
+    console.log(
+      '[ProfileBuilder] Saving profile result',
+      {
+        jobId: job.jobId,
+        inputDossiers:
+          validDossiers.length,
+        profilesCreated:
+          profiles.length,
+        readyForValidation:
+          readyForValidation.length,
+        incomplete:
+          incomplete.length
+      }
+    );
+
     await searchJobRepository.updateProfileBuilderResult(
       job.jobId,
-      result
+      {
+        profileBuilderResult:
+          result
+      }
+    );
+
+    console.log(
+      '[ProfileBuilder] Profile result saved',
+      {
+        jobId: job.jobId,
+        profilesCreated:
+          profiles.length
+      }
     );
 
     return {
       status: 'ready',
       code:
         'PROFILE_BUILDING_COMPLETE',
-      profileCount: profiles.length,
+      profileCount:
+        profiles.length,
       readyForValidationCount:
         readyForValidation.length,
       incompleteCount:
