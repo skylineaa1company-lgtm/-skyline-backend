@@ -4,7 +4,6 @@
  */
 
 const OpenAI = require('openai');
-const { ICP_SCHEMA } = require('./IcpSchema');
 const SearchJob = require('./SearchJob');
 
 const openai = new OpenAI({
@@ -14,7 +13,6 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 const PROMPT_VERSION = 'icp_v1';
 const MAX_RETRIES = 1;
-const REQUEST_TIMEOUT_MS = 30000;
 
 const SYSTEM_PROMPT = `
 You are a B2B market-research strategist.
@@ -218,10 +216,7 @@ async function callOpenAI(job) {
           type: 'json_object'
         },
 
-        temperature: 0,
-
-        timeout:
-          REQUEST_TIMEOUT_MS
+        temperature: 0
       }
     );
 
