@@ -4,7 +4,7 @@
  */
 
 const APPROVE_THRESHOLD = 0.75;
-const REVIEW_THRESHOLD = 0.55;
+const REVIEW_THRESHOLD = 0.25;
 
 function normalizeText(value) {
   if (typeof value !== 'string') {
@@ -620,6 +620,11 @@ class IcpScreener {
         continue;
       }
 
+      const hasWebsite = Boolean(
+        candidate.domain ||
+          candidate.website
+      );
+
       if (
         screening.score >=
         APPROVE_THRESHOLD
@@ -641,7 +646,8 @@ class IcpScreener {
 
       if (
         screening.score >=
-        REVIEW_THRESHOLD
+          REVIEW_THRESHOLD &&
+        hasWebsite
       ) {
         needsReview.push(
           createScreeningRecord(
@@ -650,7 +656,7 @@ class IcpScreener {
             screening.score,
             screening.matchedSignals,
             screening.missingEvidence,
-            'partial_icp_match_requires_review',
+            'partial_icp_match_requires_deep_research',
             screening.ruleResults
           )
         );
@@ -658,20 +664,15 @@ class IcpScreener {
         continue;
       }
 
-      const hasWebsite = Boolean(
-        candidate.domain ||
-          candidate.website
-      );
-
-      if (!hasWebsite) {
-        needsMoreData.push(
+      if (hasWebsite) {
+        needsReview.push(
           createScreeningRecord(
             candidate,
-            'needs_more_data',
+            'needs_review',
             screening.score,
             screening.matchedSignals,
             screening.missingEvidence,
-            'insufficient_data_to_confirm_icp_fit',
+            'insufficient_discovery_evidence_requires_deep_research',
             screening.ruleResults
           )
         );
@@ -679,14 +680,14 @@ class IcpScreener {
         continue;
       }
 
-      rejected.push(
+      needsMoreData.push(
         createScreeningRecord(
           candidate,
-          'rejected',
+          'needs_more_data',
           screening.score,
           screening.matchedSignals,
           screening.missingEvidence,
-          'low_screening_score',
+          'insufficient_data_to_confirm_icp_fit',
           screening.ruleResults
         )
       );
@@ -707,8 +708,8 @@ class IcpScreener {
           needsMoreData.length
       },
       research_candidates: approved,
-      rejected_candidates: rejected,
       review_candidates: needsReview,
+      rejected_candidates: rejected,
       more_data_candidates:
         needsMoreData,
       updatedAt:
@@ -741,7 +742,9 @@ class IcpScreener {
       '[IcpScreener] Screening result saved',
       {
         jobId: job.jobId,
-        approved: approved.length
+        approved: approved.length,
+        needsReview:
+          needsReview.length
       }
     );
 
