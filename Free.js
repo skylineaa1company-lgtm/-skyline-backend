@@ -202,6 +202,25 @@ async function getJob(jobId) {
   return job.toObject();
 }
 
+function isLayerSuccess(result) {
+  const successStatuses = [
+    'ready',
+    'complete',
+    'completed',
+    'discovery_complete',
+    'deduplication_complete',
+    'screening_complete',
+    'research_complete',
+    'profile_complete',
+    'validation_complete',
+    'delivery_complete'
+  ];
+
+  return successStatuses.includes(
+    result?.status
+  );
+}
+
 function logLayerResult(
   layerName,
   result
@@ -314,9 +333,7 @@ async function generateFreeResponse(
       icpResult
     );
 
-    if (
-      icpResult.status !== 'ready'
-    ) {
+    if (!isLayerSuccess(icpResult)) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
@@ -352,9 +369,7 @@ async function generateFreeResponse(
       planResult
     );
 
-    if (
-      planResult.status !== 'ready'
-    ) {
+    if (!isLayerSuccess(planResult)) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
@@ -396,8 +411,9 @@ async function generateFreeResponse(
     );
 
     if (
-      discoveryResult.status !==
-      'ready'
+      !isLayerSuccess(
+        discoveryResult
+      )
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -406,7 +422,8 @@ async function generateFreeResponse(
 
       return {
         reply:
-          discoveryResult.message,
+          discoveryResult.message ||
+          'Company discovery failed.',
         meta: {
           status:
             discoveryResult.status,
@@ -441,8 +458,9 @@ async function generateFreeResponse(
     );
 
     if (
-      deduplicationResult.status !==
-      'ready'
+      !isLayerSuccess(
+        deduplicationResult
+      )
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -451,9 +469,11 @@ async function generateFreeResponse(
 
       return {
         reply:
+          deduplicationResult.message ||
           'Deduplication failed.',
         meta: {
-          status: 'failed',
+          status:
+            deduplicationResult.status,
           jobId
         }
       };
@@ -488,8 +508,9 @@ async function generateFreeResponse(
     );
 
     if (
-      screeningResult.status !==
-      'ready'
+      !isLayerSuccess(
+        screeningResult
+      )
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -498,9 +519,11 @@ async function generateFreeResponse(
 
       return {
         reply:
+          screeningResult.message ||
           'ICP screening failed.',
         meta: {
-          status: 'failed',
+          status:
+            screeningResult.status,
           jobId
         }
       };
@@ -535,8 +558,9 @@ async function generateFreeResponse(
     );
 
     if (
-      researchResult.status !==
-      'ready'
+      !isLayerSuccess(
+        researchResult
+      )
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -545,9 +569,11 @@ async function generateFreeResponse(
 
       return {
         reply:
+          researchResult.message ||
           'Deep research failed.',
         meta: {
-          status: 'failed',
+          status:
+            researchResult.status,
           jobId
         }
       };
@@ -582,8 +608,9 @@ async function generateFreeResponse(
     );
 
     if (
-      profileBuilderResult.status !==
-      'ready'
+      !isLayerSuccess(
+        profileBuilderResult
+      )
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -592,9 +619,11 @@ async function generateFreeResponse(
 
       return {
         reply:
+          profileBuilderResult.message ||
           'Profile building failed.',
         meta: {
-          status: 'failed',
+          status:
+            profileBuilderResult.status,
           jobId
         }
       };
@@ -632,8 +661,9 @@ async function generateFreeResponse(
     );
 
     if (
-      validationResult.status !==
-      'ready'
+      !isLayerSuccess(
+        validationResult
+      )
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -642,9 +672,11 @@ async function generateFreeResponse(
 
       return {
         reply:
+          validationResult.message ||
           'Validation and scoring failed.',
         meta: {
-          status: 'failed',
+          status:
+            validationResult.status,
           jobId
         }
       };
@@ -682,8 +714,9 @@ async function generateFreeResponse(
     );
 
     if (
-      deliveryResult.status !==
-      'ready'
+      !isLayerSuccess(
+        deliveryResult
+      )
     ) {
       await jobRepository.updateJobStatus(
         jobId,
@@ -692,9 +725,11 @@ async function generateFreeResponse(
 
       return {
         reply:
+          deliveryResult.message ||
           'Result delivery failed.',
         meta: {
-          status: 'failed',
+          status:
+            deliveryResult.status,
           jobId
         }
       };
