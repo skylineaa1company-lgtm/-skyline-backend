@@ -202,6 +202,35 @@ async function getJob(jobId) {
   return job;
 }
 
+function logLayerResult(
+  layerName,
+  result
+) {
+  console.log(
+    `[${layerName}] Result:`,
+    JSON.stringify(
+      {
+        status: result?.status,
+        code: result?.code,
+        message: result?.message,
+        hasData: Boolean(
+          result?.icp ||
+            result?.plan ||
+            result?.candidate_count ||
+            result?.uniqueCount ||
+            result?.approvedCount ||
+            result?.researchedCount ||
+            result?.profileCount ||
+            result?.finalDeliveryCount ||
+            result?.companiesDelivered
+        )
+      },
+      null,
+      2
+    )
+  );
+}
+
 async function generateFreeResponse(
   message,
   history,
@@ -218,6 +247,10 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 1: REQUEST VALIDATION
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer1] Starting Request Validator'
+    );
+
     const validation =
       await RequestValidator.validate(
         message || query,
@@ -230,6 +263,20 @@ async function generateFreeResponse(
           jobRepository
         }
       );
+
+    console.log(
+      '[Layer1] Result:',
+      JSON.stringify(
+        {
+          status: validation.status,
+          jobId:
+            validation.job?.jobId ||
+            null
+        },
+        null,
+        2
+      )
+    );
 
     if (validation.status !== 'valid') {
       return {
@@ -261,20 +308,9 @@ async function generateFreeResponse(
         validation.job
       );
 
-    console.log(
-      '[Layer2] ICP Builder result:',
-      JSON.stringify(
-        {
-          status: icpResult.status,
-          code: icpResult.code,
-          message: icpResult.message,
-          hasIcp: Boolean(
-            icpResult.icp
-          )
-        },
-        null,
-        2
-      )
+    logLayerResult(
+      'Layer2',
+      icpResult
     );
 
     if (
@@ -299,11 +335,21 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 3: SEARCH PLANNER
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer3] Starting Search Planner:',
+      jobId
+    );
+
     const planResult =
       await SearchPlanner.plan({
         ...validation.job,
         icp
       });
+
+    logLayerResult(
+      'Layer3',
+      planResult
+    );
 
     if (
       planResult.status !== 'ready'
@@ -325,6 +371,11 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 4: DISCOVERY ENGINE
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer4] Starting Discovery Engine:',
+      jobId
+    );
+
     const discoveryResult =
       await DiscoveryEngine.discover(
         {
@@ -337,6 +388,11 @@ async function generateFreeResponse(
             jobRepository
         }
       );
+
+    logLayerResult(
+      'Layer4',
+      discoveryResult
+    );
 
     if (
       discoveryResult.status !==
@@ -361,6 +417,11 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 5: DEDUPLICATION ENGINE
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer5] Starting Deduplication Engine:',
+      jobId
+    );
+
     const jobAfterDiscovery =
       await getJob(jobId);
 
@@ -372,6 +433,11 @@ async function generateFreeResponse(
             jobRepository
         }
       );
+
+    logLayerResult(
+      'Layer5',
+      deduplicationResult
+    );
 
     if (
       deduplicationResult.status !==
@@ -395,6 +461,11 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 6: ICP SCREENER
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer6] Starting ICP Screener:',
+      jobId
+    );
+
     const jobAfterDeduplication =
       await getJob(jobId);
 
@@ -409,6 +480,11 @@ async function generateFreeResponse(
             jobRepository
         }
       );
+
+    logLayerResult(
+      'Layer6',
+      screeningResult
+    );
 
     if (
       screeningResult.status !==
@@ -432,6 +508,11 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 7: DEEP RESEARCHER
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer7] Starting Deep Researcher:',
+      jobId
+    );
+
     const jobAfterScreening =
       await getJob(jobId);
 
@@ -446,6 +527,11 @@ async function generateFreeResponse(
             jobRepository
         }
       );
+
+    logLayerResult(
+      'Layer7',
+      researchResult
+    );
 
     if (
       researchResult.status !==
@@ -469,6 +555,11 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 8: PROFILE BUILDER
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer8] Starting Profile Builder:',
+      jobId
+    );
+
     const jobAfterResearch =
       await getJob(jobId);
 
@@ -483,6 +574,11 @@ async function generateFreeResponse(
             jobRepository
         }
       );
+
+    logLayerResult(
+      'Layer8',
+      profileBuilderResult
+    );
 
     if (
       profileBuilderResult.status !==
@@ -506,6 +602,11 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 9: VALIDATION & SCORING
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer9] Starting Validation & Scoring:',
+      jobId
+    );
+
     const jobAfterProfileBuilding =
       await getJob(jobId);
 
@@ -523,6 +624,11 @@ async function generateFreeResponse(
             jobRepository
         }
       );
+
+    logLayerResult(
+      'Layer9',
+      validationResult
+    );
 
     if (
       validationResult.status !==
@@ -546,6 +652,11 @@ async function generateFreeResponse(
     // ──────────────────────────────────────────────
     // LAYER 10: DELIVERY ENGINE
     // ──────────────────────────────────────────────
+    console.log(
+      '[Layer10] Starting Delivery Engine:',
+      jobId
+    );
+
     const jobAfterValidation =
       await getJob(jobId);
 
@@ -563,6 +674,11 @@ async function generateFreeResponse(
           leadRepository
         }
       );
+
+    logLayerResult(
+      'Layer10',
+      deliveryResult
+    );
 
     if (
       deliveryResult.status !==
@@ -586,6 +702,11 @@ async function generateFreeResponse(
     await jobRepository.updateJobStatus(
       jobId,
       'completed'
+    );
+
+    console.log(
+      '[Pipeline] Completed:',
+      jobId
     );
 
     const {
