@@ -65,18 +65,26 @@ function validateIcp(icp) {
   if (!icp || typeof icp !== 'object') {
     return {
       isValid: false,
-      errors: ['ICP is missing or not an object']
+      errors: [
+        'ICP is missing or not an object'
+      ]
     };
   }
 
   if (
-    typeof icp.icp_summary !== 'string' ||
+    typeof icp.icp_summary !==
+      'string' ||
     icp.icp_summary.length < 10
   ) {
-    errors.push('icp_summary is missing or too short');
+    errors.push(
+      'icp_summary is missing or too short'
+    );
   }
 
-  if (!icp.firmographics?.industries?.primary) {
+  if (
+    !icp.firmographics?.industries
+      ?.primary
+  ) {
     errors.push(
       'firmographics.industries.primary is missing'
     );
@@ -84,7 +92,8 @@ function validateIcp(icp) {
 
   if (
     !Array.isArray(
-      icp.firmographics?.locations?.must_have
+      icp.firmographics?.locations
+        ?.must_have
     )
   ) {
     errors.push(
@@ -92,40 +101,60 @@ function validateIcp(icp) {
     );
   }
 
-  if (!Array.isArray(icp.positive_signals)) {
-    errors.push('positive_signals is missing');
-  }
-
-  if (!Array.isArray(icp.exclusions)) {
-    errors.push('exclusions is missing');
+  if (
+    !Array.isArray(
+      icp.positive_signals
+    )
+  ) {
+    errors.push(
+      'positive_signals is missing'
+    );
   }
 
   if (
-    !Array.isArray(icp.match_evidence_required)
+    !Array.isArray(icp.exclusions)
+  ) {
+    errors.push(
+      'exclusions is missing'
+    );
+  }
+
+  if (
+    !Array.isArray(
+      icp.match_evidence_required
+    )
   ) {
     errors.push(
       'match_evidence_required is missing'
     );
   }
 
-  if (!icp.search_intent?.primary_goal) {
+  if (
+    !icp.search_intent?.primary_goal
+  ) {
     errors.push(
       'search_intent.primary_goal is missing'
     );
   }
 
   if (
-    typeof icp.confidence !== 'number' ||
+    typeof icp.confidence !==
+      'number' ||
     icp.confidence < 0 ||
     icp.confidence > 1
   ) {
-    errors.push('confidence is invalid');
+    errors.push(
+      'confidence is invalid'
+    );
   }
 
   if (
-    typeof icp.clarification_required !== 'boolean'
+    typeof icp.clarification_required !==
+    'boolean'
   ) {
-    errors.push('clarification_required is invalid');
+    errors.push(
+      'clarification_required is invalid'
+    );
   }
 
   return {
@@ -137,6 +166,7 @@ function validateIcp(icp) {
 async function callOpenAI(job) {
   return openai.chat.completions.parse({
     model: MODEL,
+
     messages: [
       {
         role: 'system',
@@ -147,6 +177,7 @@ async function callOpenAI(job) {
         content: buildUserPrompt(job)
       }
     ],
+
     response_format: {
       type: 'json_schema',
       json_schema: {
@@ -155,17 +186,42 @@ async function callOpenAI(job) {
         strict: true
       }
     },
+
     timeout: REQUEST_TIMEOUT_MS
   });
 }
 
 class IcpBuilder {
   static async build(job) {
+    console.log(
+      '[IcpBuilder] build() called',
+      {
+        jobId: job?.jobId,
+        hasQuery: Boolean(
+          job?.query
+        ),
+        hasParsedBrief: Boolean(
+          job?.parsedBrief
+        )
+      }
+    );
+
     if (!job?.jobId || !job?.query) {
+      console.error(
+        '[IcpBuilder] Invalid job',
+        {
+          jobId: job?.jobId,
+          hasQuery: Boolean(
+            job?.query
+          )
+        }
+      );
+
       return {
         status: 'failed',
         code: 'INVALID_JOB',
-        message: 'A valid Layer 1 job is required.'
+        message:
+          'A valid Layer 1 job is required.'
       };
     }
 
@@ -177,29 +233,69 @@ class IcpBuilder {
       attempt++
     ) {
       try {
-        const completion = await callOpenAI(job);
-        const icp =
-          completion.choices?.[0]?.message?.parsed;
+        console.log(
+          `[IcpBuilder] Calling OpenAI (attempt ${
+            attempt + 1
+          })...`
+        );
 
-        const validation = validateIcp(icp);
+        const completion =
+          await callOpenAI(job);
+
+        console.log(
+          '[IcpBuilder] OpenAI response received'
+        );
+
+        const icp =
+          completion.choices?.[0]
+            ?.message?.parsed;
+
+        console.log(
+          '[IcpBuilder] Parsed ICP received:',
+          Boolean(icp)
+        );
+
+        const validation =
+          validateIcp(icp);
+
+        console.log(
+          '[IcpBuilder] ICP validation result:',
+          JSON.stringify(
+            validation,
+            null,
+            2
+          )
+        );
 
         if (!validation.isValid) {
           lastError = new Error(
-            `ICP validation failed: ${validation.errors.join(', ')}`
+            `ICP validation failed: ${validation.errors.join(
+              ', '
+            )}`
           );
+
           continue;
         }
 
-        if (icp.clarification_required) {
+        if (
+          icp.clarification_required
+        ) {
+          console.log(
+            '[IcpBuilder] ICP needs clarification'
+          );
+
           await SearchJob.updateOne(
             { jobId: job.jobId },
             {
               $set: {
-                status: 'needs_clarification',
-                icpStatus: 'needs_clarification',
+                status:
+                  'needs_clarification',
+                icpStatus:
+                  'needs_clarification',
                 icpAmbiguities:
                   icp.ambiguities || [],
-                promptVersion: PROMPT_VERSION,
+                promptVersion:
+                  PROMPT_VERSION,
                 modelVersion: MODEL,
                 updatedAt: new Date()
               }
@@ -207,13 +303,20 @@ class IcpBuilder {
           );
 
           return {
-            status: 'needs_clarification',
-            code: 'ICP_NEEDS_CLARIFICATION',
-            questions: icp.ambiguities || [],
+            status:
+              'needs_clarification',
+            code:
+              'ICP_NEEDS_CLARIFICATION',
+            questions:
+              icp.ambiguities || [],
             message:
               'We need a little more information before researching companies.'
           };
         }
+
+        console.log(
+          '[IcpBuilder] Updating SearchJob with ready ICP...'
+        );
 
         const updateResult =
           await SearchJob.updateOne(
@@ -231,14 +334,28 @@ class IcpBuilder {
                 status: 'ready',
                 icpStatus: 'ready',
                 icp,
-                promptVersion: PROMPT_VERSION,
+                promptVersion:
+                  PROMPT_VERSION,
                 modelVersion: MODEL,
                 updatedAt: new Date()
               }
             }
           );
 
-        if (updateResult.matchedCount === 0) {
+        console.log(
+          '[IcpBuilder] SearchJob update result:',
+          {
+            matchedCount:
+              updateResult.matchedCount,
+            modifiedCount:
+              updateResult.modifiedCount
+          }
+        );
+
+        if (
+          updateResult.matchedCount ===
+          0
+        ) {
           return {
             status: 'failed',
             code: 'JOB_NOT_FOUND',
@@ -247,15 +364,31 @@ class IcpBuilder {
           };
         }
 
+        console.log(
+          '[IcpBuilder] ICP ready'
+        );
+
         return {
           status: 'ready',
           code: 'ICP_READY',
           icp
         };
       } catch (error) {
+        console.error(
+          `[IcpBuilder] OpenAI attempt ${
+            attempt + 1
+          } failed:`,
+          error
+        );
+
         lastError = error;
       }
     }
+
+    console.error(
+      '[IcpBuilder] ICP generation failed after retries:',
+      lastError
+    );
 
     await SearchJob.updateOne(
       { jobId: job.jobId },
@@ -265,7 +398,8 @@ class IcpBuilder {
           icpStatus: 'failed',
           failureReason:
             'ICP_GENERATION_FAILED',
-          promptVersion: PROMPT_VERSION,
+          promptVersion:
+            PROMPT_VERSION,
           modelVersion: MODEL,
           updatedAt: new Date()
         }
