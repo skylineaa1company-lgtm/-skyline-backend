@@ -275,6 +275,22 @@ function checkSourceEvidence(
   };
 }
 
+function toArray(value) {
+  if (Array.isArray(value)) {
+    return value;
+  }
+
+  if (
+    value === null ||
+    value === undefined ||
+    value === ''
+  ) {
+    return [];
+  }
+
+  return [value];
+}
+
 function checkIcpFit(
   profile,
   icp
@@ -294,14 +310,19 @@ function checkIcpFit(
       profile.country
     );
 
+  const rawIndustries =
+    icp?.firmographics?.industries
+      ?.primary;
+
   const targetIndustries =
-    icp?.firmographics
-      ?.industries?.primary || [];
+    toArray(rawIndustries);
+
+  const rawLocations =
+    icp?.firmographics?.locations
+      ?.must_have;
 
   const targetLocations =
-    icp?.firmographics
-      ?.locations?.must_have ||
-    [];
+    toArray(rawLocations);
 
   const industryMatch =
     targetIndustries.some(
@@ -316,12 +337,12 @@ function checkIcpFit(
       (location) => {
         const targetCity =
           normalizeText(
-            location.city
+            location?.city
           );
 
         const targetCountry =
           normalizeText(
-            location.country
+            location?.country
           );
 
         const cityMatches =
