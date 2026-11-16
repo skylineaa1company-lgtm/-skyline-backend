@@ -58,10 +58,16 @@ function validateIcp(icp) {
   return Boolean(
     icp &&
     icp.firmographics &&
-    Array.isArray(icp.firmographics.industries?.primary) &&
-    icp.firmographics.industries.primary.length > 0 &&
-    Array.isArray(icp.firmographics.locations?.must_have) &&
-    icp.firmographics.locations.must_have.length > 0
+    Array.isArray(
+      icp.firmographics.industries?.primary
+    ) &&
+    icp.firmographics.industries.primary
+      .length > 0 &&
+    Array.isArray(
+      icp.firmographics.locations?.must_have
+    ) &&
+    icp.firmographics.locations.must_have
+      .length > 0
   );
 }
 
@@ -89,8 +95,12 @@ function getSearchableText(candidate) {
     .join(' ');
 }
 
-function checkHardExclusions(candidate, icp) {
-  const searchableText = getSearchableText(candidate);
+function checkHardExclusions(
+  candidate,
+  icp
+) {
+  const searchableText =
+    getSearchableText(candidate);
 
   for (const exclusion of icp.exclusions || []) {
     const exclusionTerm =
@@ -102,12 +112,20 @@ function checkHardExclusions(candidate, icp) {
       continue;
     }
 
-    if (containsWord(searchableText, exclusionTerm)) {
+    if (
+      containsWord(
+        searchableText,
+        exclusionTerm
+      )
+    ) {
       return {
         rejected: true,
-        reason: `hard_exclusion_${normalizeText(exclusionTerm).replace(/\s+/g, '_')}`,
+        reason: `hard_exclusion_${normalizeText(
+          exclusionTerm
+        ).replace(/\s+/g, '_')}`,
         evidence: {
-          matched_exclusion: exclusionTerm,
+          matched_exclusion:
+            exclusionTerm,
           matched_text: searchableText
         }
       };
@@ -119,30 +137,45 @@ function checkHardExclusions(candidate, icp) {
   };
 }
 
-function checkIndustryMatch(candidate, icp) {
-  const searchableText = getSearchableText(candidate);
+function checkIndustryMatch(
+  candidate,
+  icp
+) {
+  const searchableText =
+    getSearchableText(candidate);
 
   const primaryIndustries =
     icp.firmographics.industries.primary || [];
 
   const subIndustries =
-    icp.firmographics.industries.sub_industries || [];
+    icp.firmographics.industries
+      .sub_industries || [];
 
   for (const industry of primaryIndustries) {
-    if (containsWord(searchableText, industry)) {
+    if (
+      containsWord(
+        searchableText,
+        industry
+      )
+    ) {
       return {
         matched: true,
-        confidence: 0.30,
+        confidence: 0.3,
         evidence: `Primary industry term found: ${industry}`
       };
     }
   }
 
   for (const subIndustry of subIndustries) {
-    if (containsWord(searchableText, subIndustry)) {
+    if (
+      containsWord(
+        searchableText,
+        subIndustry
+      )
+    ) {
       return {
         matched: true,
-        confidence: 0.20,
+        confidence: 0.2,
         evidence: `Sub-industry term found: ${subIndustry}`
       };
     }
@@ -151,21 +184,38 @@ function checkIndustryMatch(candidate, icp) {
   return {
     matched: false,
     confidence: 0,
-    evidence: 'No industry evidence found in available candidate data.'
+    evidence:
+      'No industry evidence found in available candidate data.'
   };
 }
 
-function checkLocationMatch(candidate, icp) {
-  const candidateCity = normalizeText(candidate.city);
-  const candidateCountry = normalizeText(candidate.country);
-  const searchableText = getSearchableText(candidate);
+function checkLocationMatch(
+  candidate,
+  icp
+) {
+  const candidateCity = normalizeText(
+    candidate.city
+  );
+
+  const candidateCountry = normalizeText(
+    candidate.country
+  );
+
+  const searchableText =
+    getSearchableText(candidate);
 
   const targetLocations =
-    icp.firmographics.locations.must_have || [];
+    icp.firmographics.locations.must_have ||
+    [];
 
   for (const location of targetLocations) {
-    const targetCity = normalizeText(location.city);
-    const targetCountry = normalizeText(location.country);
+    const targetCity = normalizeText(
+      location.city
+    );
+
+    const targetCountry = normalizeText(
+      location.country
+    );
 
     const cityMatches =
       candidateCity &&
@@ -179,11 +229,17 @@ function checkLocationMatch(candidate, icp) {
 
     const textCityMatches =
       targetCity &&
-      containsWord(searchableText, targetCity);
+      containsWord(
+        searchableText,
+        targetCity
+      );
 
     const textCountryMatches =
       targetCountry &&
-      containsWord(searchableText, targetCountry);
+      containsWord(
+        searchableText,
+        targetCountry
+      );
 
     if (cityMatches || countryMatches) {
       return {
@@ -193,7 +249,10 @@ function checkLocationMatch(candidate, icp) {
       };
     }
 
-    if (textCityMatches || textCountryMatches) {
+    if (
+      textCityMatches ||
+      textCountryMatches
+    ) {
       return {
         matched: true,
         confidence: 0.15,
@@ -205,54 +264,71 @@ function checkLocationMatch(candidate, icp) {
   return {
     matched: false,
     confidence: 0,
-    evidence: 'No location evidence found in available candidate data.'
+    evidence:
+      'No location evidence found in available candidate data.'
   };
 }
 
 function checkWebsite(candidate) {
-  if (candidate.domain || candidate.website) {
+  if (
+    candidate.domain ||
+    candidate.website
+  ) {
     return {
       matched: true,
       confidence: 0.15,
-      evidence: 'Candidate has a usable website or domain.'
+      evidence:
+        'Candidate has a usable website or domain.'
     };
   }
 
   return {
     matched: false,
     confidence: 0,
-    evidence: 'No usable website or domain found.'
+    evidence:
+      'No usable website or domain found.'
   };
 }
 
-function checkCompanySize(candidate, icp) {
-  const employeeCount = Number(candidate.employee_count);
+function checkCompanySize(
+  candidate,
+  icp
+) {
+  const employeeCount = Number(
+    candidate.employee_count
+  );
 
   if (!Number.isFinite(employeeCount)) {
     return {
       matched: false,
       confidence: 0,
-      evidence: 'Employee count is unknown; do not reject solely on this basis.'
+      evidence:
+        'Employee count is unknown; do not reject solely on this basis.'
     };
   }
 
   const minEmployees =
-    icp.firmographics.company_size?.min_employees;
+    icp.firmographics.company_size
+      ?.min_employees;
 
   const maxEmployees =
-    icp.firmographics.company_size?.max_employees;
+    icp.firmographics.company_size
+      ?.max_employees;
 
   const requirement =
-    icp.firmographics.company_size?.requirement;
+    icp.firmographics.company_size
+      ?.requirement;
 
   const isWithinRange =
-    (!minEmployees || employeeCount >= minEmployees) &&
-    (!maxEmployees || employeeCount <= maxEmployees);
+    (!minEmployees ||
+      employeeCount >= minEmployees) &&
+    (!maxEmployees ||
+      employeeCount <= maxEmployees);
 
   if (isWithinRange) {
     return {
       matched: true,
-      confidence: 0.10,
+      confidence: 0.1,
       evidence: `Employee count ${employeeCount} is within the target range.`
     };
   }
@@ -269,19 +345,31 @@ function checkCompanySize(candidate, icp) {
   return {
     matched: false,
     confidence: 0,
-    evidence: 'Employee count is outside the preferred range, but size is not mandatory.'
+    evidence:
+      'Employee count is outside the preferred range, but size is not mandatory.'
   };
 }
 
-function checkPositiveSignals(candidate, icp) {
-  const positiveSignals = icp.positive_signals || [];
-  const searchableText = getSearchableText(candidate);
+function checkPositiveSignals(
+  candidate,
+  icp
+) {
+  const positiveSignals =
+    icp.positive_signals || [];
+
+  const searchableText =
+    getSearchableText(candidate);
 
   const matchedSignals = [];
   let confidence = 0;
 
   for (const signal of positiveSignals) {
-    if (containsWord(searchableText, signal)) {
+    if (
+      containsWord(
+        searchableText,
+        signal
+      )
+    ) {
       matchedSignals.push(signal);
       confidence += 0.05;
     }
@@ -289,20 +377,39 @@ function checkPositiveSignals(candidate, icp) {
 
   return {
     matched: matchedSignals.length > 0,
-    confidence: Math.min(confidence, 0.15),
+    confidence: Math.min(
+      confidence,
+      0.15
+    ),
     evidence: matchedSignals.length
       ? `Positive signals found: ${matchedSignals.join(', ')}`
       : 'No positive ICP signals found.'
   };
 }
 
-function calculateScreening(candidate, icp) {
+function calculateScreening(
+  candidate,
+  icp
+) {
   const checks = {
-    industry: checkIndustryMatch(candidate, icp),
-    location: checkLocationMatch(candidate, icp),
+    industry: checkIndustryMatch(
+      candidate,
+      icp
+    ),
+    location: checkLocationMatch(
+      candidate,
+      icp
+    ),
     website: checkWebsite(candidate),
-    company_size: checkCompanySize(candidate, icp),
-    positive_signals: checkPositiveSignals(candidate, icp)
+    company_size: checkCompanySize(
+      candidate,
+      icp
+    ),
+    positive_signals:
+      checkPositiveSignals(
+        candidate,
+        icp
+      )
   };
 
   let score = 0;
@@ -310,7 +417,10 @@ function calculateScreening(candidate, icp) {
   const missingEvidence = [];
   const ruleResults = {};
 
-  for (const [ruleName, result] of Object.entries(checks)) {
+  for (const [
+    ruleName,
+    result
+  ] of Object.entries(checks)) {
     ruleResults[ruleName] = result;
 
     if (result.matched) {
@@ -358,20 +468,29 @@ function createScreeningRecord(
     matched_icp_signals: matchedSignals,
     missing_evidence: missingEvidence,
     screening_evidence: evidence,
-    screened_at: new Date().toISOString()
+    screened_at:
+      new Date().toISOString()
   };
 }
 
 class IcpScreener {
-  static async screen(job, dependencies = {}) {
-    const { searchHistoryRepository } = dependencies;
+  static async screen(
+    job,
+    dependencies = {}
+  ) {
+    const { searchJobRepository } =
+      dependencies;
 
-    if (!searchHistoryRepository) {
-      throw new Error('searchHistoryRepository is required.');
+    if (!searchJobRepository) {
+      throw new Error(
+        'searchJobRepository is required.'
+      );
     }
 
     const candidates =
-      job?.unique_candidate_pool?.candidates || [];
+      job?.deduplicationResult
+        ?.unique_candidate_pool
+        ?.candidates || [];
 
     const icp = job?.icp;
 
@@ -379,7 +498,8 @@ class IcpScreener {
       return {
         status: 'failed',
         code: 'INVALID_CANDIDATE_POOL',
-        message: 'Unique candidate pool must be an array.'
+        message:
+          'Unique candidate pool must be an array.'
       };
     }
 
@@ -387,19 +507,22 @@ class IcpScreener {
       return {
         status: 'failed',
         code: 'INVALID_ICP',
-        message: 'ICP must include at least one target industry and one target location.'
+        message:
+          'ICP must include at least one target industry and one target location.'
       };
     }
 
-    const validCandidates = candidates.filter(validateCandidate);
+    const validCandidates =
+      candidates.filter(validateCandidate);
 
     if (validCandidates.length === 0) {
       return {
         status: 'ready',
         code: 'NO_CANDIDATES',
-        approved_count: 0,
-        rejected_count: 0,
-        review_count: 0
+        approvedCount: 0,
+        rejectedCount: 0,
+        reviewCount: 0,
+        moreDataCount: 0
       };
     }
 
@@ -409,10 +532,11 @@ class IcpScreener {
     const needsMoreData = [];
 
     for (const candidate of validCandidates) {
-      const exclusionCheck = checkHardExclusions(
-        candidate,
-        icp
-      );
+      const exclusionCheck =
+        checkHardExclusions(
+          candidate,
+          icp
+        );
 
       if (exclusionCheck.rejected) {
         rejected.push(
@@ -430,10 +554,11 @@ class IcpScreener {
         continue;
       }
 
-      const screening = calculateScreening(
-        candidate,
-        icp
-      );
+      const screening =
+        calculateScreening(
+          candidate,
+          icp
+        );
 
       if (screening.hardFail) {
         rejected.push(
@@ -451,7 +576,10 @@ class IcpScreener {
         continue;
       }
 
-      if (screening.score >= APPROVE_THRESHOLD) {
+      if (
+        screening.score >=
+        APPROVE_THRESHOLD
+      ) {
         approved.push(
           createScreeningRecord(
             candidate,
@@ -467,7 +595,10 @@ class IcpScreener {
         continue;
       }
 
-      if (screening.score >= REVIEW_THRESHOLD) {
+      if (
+        screening.score >=
+        REVIEW_THRESHOLD
+      ) {
         needsReview.push(
           createScreeningRecord(
             candidate,
@@ -484,7 +615,8 @@ class IcpScreener {
       }
 
       const hasWebsite = Boolean(
-        candidate.domain || candidate.website
+        candidate.domain ||
+          candidate.website
       );
 
       if (!hasWebsite) {
@@ -517,34 +649,41 @@ class IcpScreener {
     }
 
     const result = {
-      job_id: job.job_id,
+      jobId: job.jobId,
       status: 'screening_complete',
       screening_summary: {
-        input_candidates: validCandidates.length,
-        approved_for_research: approved.length,
+        input_candidates:
+          validCandidates.length,
+        approved_for_research:
+          approved.length,
         rejected: rejected.length,
-        needs_review: needsReview.length,
-        needs_more_data: needsMoreData.length
+        needs_review:
+          needsReview.length,
+        needs_more_data:
+          needsMoreData.length
       },
       research_candidates: approved,
       rejected_candidates: rejected,
       review_candidates: needsReview,
-      more_data_candidates: needsMoreData,
-      updated_at: new Date().toISOString()
+      more_data_candidates:
+        needsMoreData,
+      updatedAt:
+        new Date().toISOString()
     };
 
-    await searchHistoryRepository.updateScreeningResult(
-      job.job_id,
+    await searchJobRepository.updateScreeningResult(
+      job.jobId,
       result
     );
 
     return {
       status: 'ready',
       code: 'SCREENING_COMPLETE',
-      approved_count: approved.length,
-      rejected_count: rejected.length,
-      review_count: needsReview.length,
-      more_data_count: needsMoreData.length
+      approvedCount: approved.length,
+      rejectedCount: rejected.length,
+      reviewCount: needsReview.length,
+      moreDataCount:
+        needsMoreData.length
     };
   }
 }
