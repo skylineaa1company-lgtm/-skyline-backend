@@ -5,7 +5,7 @@
 
 const OpenAI = require('openai');
 const { ICP_SCHEMA } = require('./IcpSchema');
-const SearchHistory = require('./SearchHistory');
+const SearchJob = require('./SearchJob');
 
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY
@@ -38,12 +38,16 @@ RULES:
 `;
 
 function buildUserPrompt(job) {
-  const parsedBrief = JSON.stringify(job.parsed_brief, null, 2);
+  const parsedBrief = JSON.stringify(
+    job.parsedBrief || {},
+    null,
+    2
+  );
 
   return `
 USER BRIEF:
 <user_brief>
-${job.raw_brief}
+${job.query}
 </user_brief>
 
 STRUCTURED DATA FROM LAYER 1:
@@ -65,16 +69,27 @@ function validateIcp(icp) {
     };
   }
 
-  if (typeof icp.icp_summary !== 'string' || icp.icp_summary.length < 10) {
+  if (
+    typeof icp.icp_summary !== 'string' ||
+    icp.icp_summary.length < 10
+  ) {
     errors.push('icp_summary is missing or too short');
   }
 
   if (!icp.firmographics?.industries?.primary) {
-    errors.push('firmographics.industries.primary is missing');
+    errors.push(
+      'firmographics.industries.primary is missing'
+    );
   }
 
-  if (!Array.isArray(icp.firmographics?.locations?.must_have)) {
-    errors.push('firmographics.locations.must_have is missing');
+  if (
+    !Array.isArray(
+      icp.firmographics?.locations?.must_have
+    )
+  ) {
+    errors.push(
+      'firmographics.locations.must_have is missing'
+    );
   }
 
   if (!Array.isArray(icp.positive_signals)) {
@@ -85,12 +100,18 @@ function validateIcp(icp) {
     errors.push('exclusions is missing');
   }
 
-  if (!Array.isArray(icp.match_evidence_required)) {
-    errors.push('match_evidence_required is missing');
+  if (
+    !Array.isArray(icp.match_evidence_required)
+  ) {
+    errors.push(
+      'match_evidence_required is missing'
+    );
   }
 
   if (!icp.search_intent?.primary_goal) {
-    errors.push('search_intent.primary_goal is missing');
+    errors.push(
+      'search_intent.primary_goal is missing'
+    );
   }
 
   if (
@@ -101,7 +122,9 @@ function validateIcp(icp) {
     errors.push('confidence is invalid');
   }
 
-  if (typeof icp.clarification_required !== 'boolean') {
+  if (
+    typeof icp.clarification_required !== 'boolean'
+  ) {
     errors.push('clarification_required is invalid');
   }
 
@@ -138,7 +161,7 @@ async function callOpenAI(job) {
 
 class IcpBuilder {
   static async build(job) {
-    if (!job?.job_id || !job?.parsed_brief) {
+    if (!job?.jobId || !job?.query) {
       return {
         status: 'failed',
         code: 'INVALID_JOB',
@@ -148,10 +171,15 @@ class IcpBuilder {
 
     let lastError = null;
 
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    for (
+      let attempt = 0;
+      attempt <= MAX_RETRIES;
+      attempt++
+    ) {
       try {
         const completion = await callOpenAI(job);
-        const icp = completion.choices?.[0]?.message?.parsed;
+        const icp =
+          completion.choices?.[0]?.message?.parsed;
 
         const validation = validateIcp(icp);
 
@@ -163,16 +191,17 @@ class IcpBuilder {
         }
 
         if (icp.clarification_required) {
-          await SearchHistory.updateOne(
-            { job_id: job.job_id },
+          await SearchJob.updateOne(
+            { jobId: job.jobId },
             {
               $set: {
                 status: 'needs_clarification',
-                icp_status: 'needs_clarification',
-                icp_ambiguities: icp.ambiguities || [],
-                prompt_version: PROMPT_VERSION,
-                model_version: MODEL,
-                updated_at: new Date()
+                icpStatus: 'needs_clarification',
+                icpAmbiguities:
+                  icp.ambiguities || [],
+                promptVersion: PROMPT_VERSION,
+                modelVersion: MODEL,
+                updatedAt: new Date()
               }
             }
           );
@@ -186,28 +215,35 @@ class IcpBuilder {
           };
         }
 
-        const updateResult = await SearchHistory.updateOne(
-          {
-            job_id: job.job_id,
-            status: { $in: ['queued', 'icp_in_progress'] }
-          },
-          {
-            $set: {
-              status: 'ready',
-              icp_status: 'ready',
-              icp,
-              prompt_version: PROMPT_VERSION,
-              model_version: MODEL,
-              updated_at: new Date()
+        const updateResult =
+          await SearchJob.updateOne(
+            {
+              jobId: job.jobId,
+              status: {
+                $in: [
+                  'queued',
+                  'processing'
+                ]
+              }
+            },
+            {
+              $set: {
+                status: 'ready',
+                icpStatus: 'ready',
+                icp,
+                promptVersion: PROMPT_VERSION,
+                modelVersion: MODEL,
+                updatedAt: new Date()
+              }
             }
-          }
-        );
+          );
 
         if (updateResult.matchedCount === 0) {
           return {
             status: 'failed',
             code: 'JOB_NOT_FOUND',
-            message: 'The research job could not be updated.'
+            message:
+              'The research job could not be updated.'
           };
         }
 
@@ -221,16 +257,17 @@ class IcpBuilder {
       }
     }
 
-    await SearchHistory.updateOne(
-      { job_id: job.job_id },
+    await SearchJob.updateOne(
+      { jobId: job.jobId },
       {
         $set: {
           status: 'failed',
-          icp_status: 'failed',
-          failure_reason: 'ICP_GENERATION_FAILED',
-          prompt_version: PROMPT_VERSION,
-          model_version: MODEL,
-          updated_at: new Date()
+          icpStatus: 'failed',
+          failureReason:
+            'ICP_GENERATION_FAILED',
+          promptVersion: PROMPT_VERSION,
+          modelVersion: MODEL,
+          updatedAt: new Date()
         }
       }
     );
@@ -238,7 +275,8 @@ class IcpBuilder {
     return {
       status: 'failed',
       code: 'ICP_GENERATION_FAILED',
-      message: 'We could not prepare the research profile. Please try again.'
+      message:
+        'We could not prepare the research profile. Please try again.'
     };
   }
 }
