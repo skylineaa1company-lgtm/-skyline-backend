@@ -493,10 +493,23 @@ class DiscoveryEngine {
       updatedAt: new Date().toISOString()
     };
 
+    console.log(
+      '[DiscoveryEngine] Saving discovery result',
+      {
+        jobId: job.jobId,
+        candidateCount:
+          candidatePool.length,
+        totalRawResults,
+        failedSearches
+      }
+    );
+
     const updateResult =
       await searchJobRepository.updateDiscoveryResult(
         job.jobId,
-        discoveryResult
+        {
+          discoveryResult
+        }
       );
 
     if (!updateResult) {
@@ -507,6 +520,15 @@ class DiscoveryEngine {
           'Discovery completed but the result could not be saved.'
       };
     }
+
+    console.log(
+      '[DiscoveryEngine] Discovery result saved',
+      {
+        jobId: job.jobId,
+        candidateCount:
+          candidatePool.length
+      }
+    );
 
     return {
       status: discoveryResult.status,
