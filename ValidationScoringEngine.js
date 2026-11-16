@@ -32,7 +32,10 @@ function normalizeText(value) {
   return value
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(
+      /[^a-z0-9\s]/g,
+      ' '
+    )
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -71,9 +74,10 @@ function isValidUrl(value) {
   try {
     const url = new URL(value);
 
-    return ['http:', 'https:'].includes(
-      url.protocol
-    );
+    return [
+      'http:',
+      'https:'
+    ].includes(url.protocol);
   } catch {
     return false;
   }
@@ -117,7 +121,8 @@ async function fetchWithTimeout(
   try {
     return await fetch(url, {
       ...options,
-      signal: controller.signal,
+      signal:
+        controller.signal,
       redirect: 'follow'
     });
   } finally {
@@ -178,7 +183,9 @@ async function checkEmailDomain(
 
   try {
     const mxRecords =
-      await dns.resolveMx(domain);
+      await dns.resolveMx(
+        domain
+      );
 
     return {
       valid:
@@ -206,7 +213,8 @@ function hasRequiredFields(
   const missing = [];
 
   for (const field of REQUIRED_FIELDS) {
-    const value = profile[field];
+    const value =
+      profile[field];
 
     const isEmpty =
       value === null ||
@@ -231,40 +239,39 @@ function checkSourceEvidence(
   profile
 ) {
   const supportingUrls =
-    profile.supporting_urls || [];
+    Array.isArray(
+      profile.supporting_urls
+    )
+      ? profile.supporting_urls
+      : [];
+
+  const officialWebsite =
+    profile.official_website;
+
+  const evidenceUrls = [
+    ...supportingUrls,
+    officialWebsite
+  ].filter(isValidUrl);
 
   if (
-    !Array.isArray(
-      supportingUrls
-    ) ||
-    supportingUrls.length === 0
+    evidenceUrls.length === 0
   ) {
     return {
       passed: false,
       reason:
-        'no_supporting_sources'
-    };
-  }
-
-  const validUrls =
-    supportingUrls.filter(
-      isValidUrl
-    );
-
-  if (validUrls.length === 0) {
-    return {
-      passed: false,
-      reason:
-        'no_valid_supporting_sources'
+        'no_valid_supporting_sources',
+      valid_source_count: 0
     };
   }
 
   return {
     passed: true,
     reason:
-      'supporting_sources_present',
+      supportingUrls.length > 0
+        ? 'supporting_sources_present'
+        : 'official_website_used_as_source',
     valid_source_count:
-      validUrls.length
+      evidenceUrls.length
   };
 }
 
@@ -278,7 +285,9 @@ function checkIcpFit(
     );
 
   const profileCity =
-    normalizeText(profile.city);
+    normalizeText(
+      profile.city
+    );
 
   const profileCountry =
     normalizeText(
@@ -286,12 +295,13 @@ function checkIcpFit(
     );
 
   const targetIndustries =
-    icp?.firmographics?.industries
-      ?.primary || [];
+    icp?.firmographics
+      ?.industries?.primary || [];
 
   const targetLocations =
-    icp?.firmographics?.locations
-      ?.must_have || [];
+    icp?.firmographics
+      ?.locations?.must_have ||
+    [];
 
   const industryMatch =
     targetIndustries.some(
@@ -354,7 +364,8 @@ function checkIcpFit(
   if (
     typeof employeeCount ===
       'number' &&
-    (minEmployees || maxEmployees)
+    (minEmployees ||
+      maxEmployees)
   ) {
     sizeMatch =
       (!minEmployees ||
@@ -402,15 +413,21 @@ function calculateQualityScore({
 }) {
   let score = 0;
 
-  if (completeness.complete) {
+  if (
+    completeness.complete
+  ) {
     score += 0.15;
   }
 
-  if (sourceEvidence.passed) {
+  if (
+    sourceEvidence.passed
+  ) {
     score += 0.25;
   }
 
-  if (websiteCheck.valid) {
+  if (
+    websiteCheck.valid
+  ) {
     score += 0.25;
   }
 
@@ -418,11 +435,15 @@ function calculateQualityScore({
     score += 0.1;
   }
 
-  if (icpFit.industry_match) {
+  if (
+    icpFit.industry_match
+  ) {
     score += 0.1;
   }
 
-  if (icpFit.location_match) {
+  if (
+    icpFit.location_match
+  ) {
     score += 0.1;
   }
 
@@ -512,7 +533,9 @@ class ValidationScoringEngine {
       };
     }
 
-    if (!icp?.firmographics) {
+    if (
+      !icp?.firmographics
+    ) {
       return {
         status: 'failed',
         code: 'INVALID_ICP',
@@ -525,7 +548,8 @@ class ValidationScoringEngine {
     const rejected = [];
     const needsReview = [];
     const needsMoreResearch = [];
-    const seenDomains = new Set();
+    const seenDomains =
+      new Set();
 
     for (const profile of profiles) {
       const completeness =
@@ -539,6 +563,16 @@ class ValidationScoringEngine {
         );
 
       if (!domain) {
+        console.log(
+          '[ValidationScoringEngine] Profile rejected: invalid website',
+          {
+            company:
+              profile.company_name,
+            officialWebsite:
+              profile.official_website
+          }
+        );
+
         rejected.push(
           createValidationRecord(
             profile,
@@ -558,6 +592,15 @@ class ValidationScoringEngine {
       if (
         seenDomains.has(domain)
       ) {
+        console.log(
+          '[ValidationScoringEngine] Profile rejected: duplicate domain',
+          {
+            company:
+              profile.company_name,
+            domain
+          }
+        );
+
         rejected.push(
           createValidationRecord(
             profile,
@@ -584,6 +627,19 @@ class ValidationScoringEngine {
       if (
         !sourceEvidence.passed
       ) {
+        console.log(
+          '[ValidationScoringEngine] Profile rejected: no valid evidence',
+          {
+            company:
+              profile.company_name,
+            officialWebsite:
+              profile.official_website,
+            supportingUrls:
+              profile.supporting_urls,
+            sourceEvidence
+          }
+        );
+
         rejected.push(
           createValidationRecord(
             profile,
@@ -625,7 +681,18 @@ class ValidationScoringEngine {
           icp
         );
 
-      if (icpFit.hard_fail) {
+      if (
+        icpFit.hard_fail
+      ) {
+        console.log(
+          '[ValidationScoringEngine] Profile rejected: ICP hard fail',
+          {
+            company:
+              profile.company_name,
+            icpFit
+          }
+        );
+
         rejected.push(
           createValidationRecord(
             profile,
@@ -658,16 +725,17 @@ class ValidationScoringEngine {
             profile.last_verified
         });
 
-      const validationChecks = {
-        completeness,
-        source_evidence:
-          sourceEvidence,
-        website_check:
-          websiteCheck,
-        email_check:
-          emailCheck,
-        icp_fit: icpFit
-      };
+      const validationChecks =
+        {
+          completeness,
+          source_evidence:
+            sourceEvidence,
+          website_check:
+            websiteCheck,
+          email_check:
+            emailCheck,
+          icp_fit: icpFit
+        };
 
       if (
         qualityScore >=
@@ -703,6 +771,16 @@ class ValidationScoringEngine {
 
         continue;
       }
+
+      console.log(
+        '[ValidationScoringEngine] Profile needs more research',
+        {
+          company:
+            profile.company_name,
+          qualityScore,
+          validationChecks
+        }
+      );
 
       needsMoreResearch.push(
         createValidationRecord(
