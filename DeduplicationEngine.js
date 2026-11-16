@@ -257,10 +257,10 @@ function createMatchDecision(
   }
 
   const currentLocation =
-    getLocationKey(currentCandidate);
+    getLocationKey(current);
 
   const otherLocation = getLocationKey(
-    otherCandidate
+    other
   );
 
   const sameLocation =
@@ -442,7 +442,25 @@ class DeduplicationEngine {
 
     const candidates =
       job?.discoveryResult?.candidate_pool
-        ?.candidates || [];
+        ?.candidates ||
+      job?.candidate_pool?.candidates ||
+      [];
+
+    console.log(
+      '[DeduplicationEngine] Candidate source check',
+      {
+        jobId: job?.jobId,
+        discoveryResultCandidates:
+          job?.discoveryResult
+            ?.candidate_pool?.candidates
+            ?.length || 0,
+        topLevelCandidates:
+          job?.candidate_pool
+            ?.candidates?.length || 0,
+        totalCandidates:
+          candidates.length
+      }
+    );
 
     if (!Array.isArray(candidates)) {
       return {
