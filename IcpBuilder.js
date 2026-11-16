@@ -34,7 +34,40 @@ RULES:
 7. Define positive signals and the evidence sources needed to verify them.
 8. Define required evidence for company matching.
 9. Create practical search keywords and negative keywords.
-10. Return only a response that conforms to the supplied JSON schema.
+10. Return only valid JSON using this exact structure:
+{
+  "icp_summary": "string",
+  "firmographics": {
+    "industries": {
+      "primary": "string",
+      "sub_industries": ["string"]
+    },
+    "locations": {
+      "must_have": [
+        {
+          "city": "string",
+          "country": "string"
+        }
+      ]
+    },
+    "company_size": {
+      "min_employees": 0,
+      "max_employees": 0,
+      "requirement": "preferred"
+    }
+  },
+  "positive_signals": ["string"],
+  "exclusions": ["string"],
+  "match_evidence_required": ["string"],
+  "search_intent": {
+    "primary_goal": "string"
+  },
+  "search_keywords": ["string"],
+  "negative_keywords": ["string"],
+  "confidence": 0.8,
+  "clarification_required": false,
+  "ambiguities": ["string"]
+}
 `;
 
 function buildUserPrompt(job) {
@@ -164,31 +197,39 @@ function validateIcp(icp) {
 }
 
 async function callOpenAI(job) {
-  return openai.chat.completions.parse({
-    model: MODEL,
-
-    messages: [
+  const completion =
+    await openai.chat.completions.create(
       {
-        role: 'system',
-        content: SYSTEM_PROMPT
-      },
-      {
-        role: 'user',
-        content: buildUserPrompt(job)
-      }
-    ],
+        model: MODEL,
 
-    response_format: {
-      type: 'json_schema',
-      json_schema: {
-        name: 'icp_blueprint',
-        schema: ICP_SCHEMA,
-        strict: true
-      }
-    },
+        messages: [
+          {
+            role: 'system',
+            content: SYSTEM_PROMPT
+          },
+          {
+            role: 'user',
+            content:
+              buildUserPrompt(job)
+          }
+        ],
 
-    timeout: REQUEST_TIMEOUT_MS
-  });
+        response_format: {
+          type: 'json_object'
+        },
+
+        temperature: 0,
+
+        timeout:
+          REQUEST_TIMEOUT_MS
+      }
+    );
+
+  const rawContent =
+    completion.choices?.[0]?.message
+      ?.content || '{}';
+
+  return JSON.parse(rawContent);
 }
 
 class IcpBuilder {
@@ -208,13 +249,7 @@ class IcpBuilder {
 
     if (!job?.jobId || !job?.query) {
       console.error(
-        '[IcpBuilder] Invalid job',
-        {
-          jobId: job?.jobId,
-          hasQuery: Boolean(
-            job?.query
-          )
-        }
+        '[IcpBuilder] Invalid job'
       );
 
       return {
@@ -239,20 +274,11 @@ class IcpBuilder {
           })...`
         );
 
-        const completion =
+        const icp =
           await callOpenAI(job);
 
         console.log(
           '[IcpBuilder] OpenAI response received'
-        );
-
-        const icp =
-          completion.choices?.[0]
-            ?.message?.parsed;
-
-        console.log(
-          '[IcpBuilder] Parsed ICP received:',
-          Boolean(icp)
         );
 
         const validation =
