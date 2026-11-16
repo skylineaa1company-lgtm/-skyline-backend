@@ -19,7 +19,10 @@ function normalizeWebsite(value) {
         : `https://${value}`
     );
 
-    return `https://${url.hostname.replace(/^www\./, '')}`;
+    return `https://${url.hostname.replace(
+      /^www\./,
+      ''
+    )}`;
   } catch {
     return null;
   }
@@ -32,7 +35,9 @@ function normalizeEmail(value) {
 
   const email = value.trim().toLowerCase();
 
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
+    email
+  )
     ? email
     : null;
 }
@@ -51,7 +56,9 @@ function normalizeSourceUrls(value) {
   }
 
   const urls = value
-    .filter((url) => typeof url === 'string')
+    .filter(
+      (url) => typeof url === 'string'
+    )
     .map((url) => url.trim())
     .filter(Boolean);
 
@@ -59,117 +66,173 @@ function normalizeSourceUrls(value) {
 }
 
 function mapCompany(company) {
-  const employeeCount = company.employee_count;
+  const employeeCount =
+    company.employee_count;
 
   const companySize =
     typeof employeeCount === 'number'
       ? String(employeeCount)
-      : employeeCount || 'Not publicly available.';
+      : employeeCount ||
+        'Not publicly available.';
 
   const companySizeStatus =
     typeof employeeCount === 'number'
       ? 'verified'
-      : employeeCount && /\d+\s*[-–to]+\s*\d+/i.test(employeeCount)
+      : employeeCount &&
+        /\d+\s*[-–to]+\s*\d+/i.test(
+          employeeCount
+        )
         ? 'range_only'
         : 'unknown';
 
-  const email = normalizeEmail(company.business_email);
+  const email = normalizeEmail(
+    company.business_email
+  );
 
   const emailStatus = email
-    ? company.email_validation_status === 'valid'
+    ? company.email_validation_status ===
+      'valid'
       ? 'verified'
-      : company.email_validation_status === 'risky'
+      : company.email_validation_status ===
+        'risky'
         ? 'unverified'
         : 'domain_verified'
     : 'not_found';
 
-  const phone = normalizePhone(company.phone);
+  const phone = normalizePhone(
+    company.phone
+  );
 
   return {
-    candidateId: company.candidate_id || null,
+    candidateId:
+      company.candidate_id || null,
 
-    companyName: company.company_name || '',
-    officialWebsite: normalizeWebsite(
-      company.official_website
-    ),
+    companyName:
+      company.company_name || '',
+
+    officialWebsite:
+      normalizeWebsite(
+        company.official_website
+      ),
 
     companyInformation:
       company.description || '',
-    description: company.description || '',
+
+    description:
+      company.description || '',
 
     industry: company.industry || '',
 
     city: company.city || '',
+
     country: company.country || '',
-    location: [company.city, company.country]
+
+    location: [
+      company.city,
+      company.country
+    ]
       .filter(Boolean)
       .join(', '),
 
     email,
+
     emailStatus,
+
     emailQuality:
       company.email_quality || null,
+
     emailSourceUrl:
       company.internal?.field_sources
         ?.business_email || null,
 
     verificationStatus:
-      company.email_validation_status || null,
+      company.email_validation_status ||
+      null,
 
     phoneNumber: phone,
-    phoneStatus: phone ? 'verified' : 'not_found',
+
+    phoneStatus: phone
+      ? 'verified'
+      : 'not_found',
+
     phoneSourceUrl:
-      company.internal?.field_sources?.phone || null,
+      company.internal?.field_sources
+        ?.phone || null,
 
     companySize,
+
     companySizeStatus,
+
     companySizeSourceUrl:
       company.internal?.field_sources
         ?.employee_count || null,
 
-    whyMatched: company.why_it_matches || '',
+    whyMatched:
+      company.why_it_matches || '',
 
     sourceUrls: normalizeSourceUrls(
       company.supporting_urls
     ),
 
-    fieldSources: company.internal?.field_sources || {},
-    fieldEvidence: company.internal?.field_evidence || {},
-    fieldConfidence:
-      company.internal?.field_confidence || {},
+    fieldSources:
+      company.internal?.field_sources ||
+      {},
 
-    qualityScore: company.quality_score || 0,
-    icpFitScore: company.icp_fit_score || 0,
+    fieldEvidence:
+      company.internal
+        ?.field_evidence || {},
+
+    fieldConfidence:
+      company.internal
+        ?.field_confidence || {},
+
+    qualityScore:
+      company.quality_score || 0,
+
+    icpFitScore:
+      company.icp_fit_score || 0,
 
     validationStatus:
-      company.validation_status || 'approved',
+      company.validation_status ||
+      'approved',
 
     informationStatus:
       company.quality_score >= 0.85
         ? 'verified'
-        : company.quality_score >= 0.7
+        : company.quality_score >=
+          0.7
           ? 'partial'
           : 'estimated',
 
-    lastVerified: company.last_verified
-      ? new Date(company.last_verified)
-      : null
+    lastVerified:
+      company.last_verified
+        ? new Date(
+            company.last_verified
+          )
+        : null
   };
 }
 
 class DeliveryEngine {
-  static async deliver(job, dependencies = {}) {
-    const { leadRepository } = dependencies;
+  static async deliver(
+    job,
+    dependencies = {}
+  ) {
+    const { leadRepository } =
+      dependencies;
 
     if (!leadRepository) {
-      throw new Error('leadRepository is required.');
+      throw new Error(
+        'leadRepository is required.'
+      );
     }
 
     const finalCompanies =
-      job?.validation?.final_companies || [];
+      job?.validationResult
+        ?.final_companies || [];
 
     const companiesRequested =
-      job?.requested_company_count ||
+      job?.requestedCompanyCount ||
       DEFAULT_COMPANIES_REQUESTED;
 
     const companiesDelivered =
@@ -178,58 +241,83 @@ class DeliveryEngine {
     const deliveryStatus =
       companiesDelivered === 0
         ? 'failed'
-        : companiesDelivered < companiesRequested
+        : companiesDelivered <
+          companiesRequested
           ? 'partial'
           : 'completed';
 
-    const mappedCompanies = finalCompanies.map(
-      mapCompany
-    );
+    const mappedCompanies =
+      finalCompanies.map(mapCompany);
 
     const leadData = {
-      userId: job.user_id,
-      jobId: job.job_id,
-      query: job.query || job.original_query || '',
+      userId: job.userId,
+
+      jobId: job.jobId,
+
+      query: job.query || '',
 
       icp: job.icp || {},
 
       companies: mappedCompanies,
 
       companiesRequested,
+
       companiesDelivered,
 
       deliveryStatus,
 
       completedAt:
-        deliveryStatus === 'completed' ||
+        deliveryStatus ===
+          'completed' ||
         deliveryStatus === 'partial'
           ? new Date()
           : null
     };
 
     const savedLead =
-      await leadRepository.upsertLead(leadData);
+      await leadRepository.upsertLead(
+        leadData
+      );
 
     const result = {
-      job_id: job.job_id,
+      jobId: job.jobId,
+
       status: 'delivery_complete',
+
       delivery_summary: {
-        companies_requested: companiesRequested,
-        companies_delivered: companiesDelivered,
-        delivery_status: deliveryStatus,
-        lead_id: savedLead?._id || null
+        companies_requested:
+          companiesRequested,
+
+        companies_delivered:
+          companiesDelivered,
+
+        delivery_status:
+          deliveryStatus,
+
+        lead_id:
+          savedLead?._id || null
       },
-      delivered_at: new Date().toISOString(),
+
+      delivered_at:
+        new Date().toISOString(),
+
       companies: mappedCompanies
     };
 
     return {
       status: 'ready',
+
       code: 'DELIVERY_COMPLETE',
-      delivery_status: deliveryStatus,
-      companies_delivered: companiesDelivered,
-      companies_requested: companiesRequested,
-      lead_id: savedLead?._id || null,
+
+      deliveryStatus,
+
+      companiesDelivered,
+
+      companiesRequested,
+
+      leadId:
+        savedLead?._id || null,
+
       result
     };
   }
