@@ -644,9 +644,32 @@ class DeduplicationEngine {
         new Date().toISOString()
     };
 
+    console.log(
+      '[DeduplicationEngine] Saving deduplication result',
+      {
+        jobId: job.jobId,
+        inputCandidates:
+          validCandidates.length,
+        uniqueCandidates:
+          canonicalRecords.length,
+        duplicatesRemoved
+      }
+    );
+
     await searchJobRepository.updateDeduplicationResult(
       job.jobId,
-      result
+      {
+        deduplicationResult: result
+      }
+    );
+
+    console.log(
+      '[DeduplicationEngine] Deduplication result saved',
+      {
+        jobId: job.jobId,
+        uniqueCandidates:
+          canonicalRecords.length
+      }
     );
 
     return {
