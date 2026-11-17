@@ -13,6 +13,7 @@ const DeepResearcher = require('./DeepResearcher');
 const ProfileBuilder = require('./ProfileBuilder');
 const ValidationScoringEngine = require('./ValidationScoringEngine');
 const DeliveryEngine = require('./DeliveryEngine');
+const ProgressEmitter = require('./ProgressEmitter');
 
 const SearchJob = require('./SearchJob');
 const Lead = require('./Lead');
@@ -22,7 +23,9 @@ const budgetGuard = new BudgetGuard(50);
 
 const quotaService = {
   reserveSearch: async (userId) =>
-    budgetGuard.reserveSearch(userId),
+    budgetGuard.reserveSearch(
+      userId
+    ),
 
   rollbackSearch: async (
     userId,
@@ -46,7 +49,9 @@ const quotaService = {
 const jobRepository = {
   createJob: async (job) =>
     await SearchJob.findOneAndUpdate(
-      { jobId: job.jobId },
+      {
+        jobId: job.jobId
+      },
       {
         $set: {
           jobId: job.jobId,
@@ -55,10 +60,13 @@ const jobRepository = {
           planId: job.planId,
           status: job.status,
           pipelineVersion:
-            job.pipelineVersion || 'v1',
+            job.pipelineVersion ||
+            'v1',
           schemaVersion:
-            job.schemaVersion || 'v1',
-          createdAt: job.createdAt,
+            job.schemaVersion ||
+            'v1',
+          createdAt:
+            job.createdAt,
           updatedAt: new Date()
         }
       },
@@ -176,9 +184,13 @@ const jobRepository = {
 };
 
 const leadRepository = {
-  upsertLead: async (leadData) =>
+  upsertLead: async (
+    leadData
+  ) =>
     await Lead.findOneAndUpdate(
-      { jobId: leadData.jobId },
+      {
+        jobId: leadData.jobId
+      },
       leadData,
       {
         new: true,
@@ -189,9 +201,10 @@ const leadRepository = {
 };
 
 async function getJob(jobId) {
-  const job = await SearchJob.findOne({
-    jobId
-  });
+  const job =
+    await SearchJob.findOne({
+      jobId
+    });
 
   if (!job) {
     throw new Error(
@@ -229,9 +242,11 @@ function logLayerResult(
     `[${layerName}] Result:`,
     JSON.stringify(
       {
-        status: result?.status,
+        status:
+          result?.status,
         code: result?.code,
-        message: result?.message,
+        message:
+          result?.message,
         hasData: Boolean(
           result?.icp ||
             result?.plan ||
@@ -263,6 +278,12 @@ async function generateFreeResponse(
 ) {
   let jobId = null;
 
+  const progressEmitter =
+    new ProgressEmitter(
+      onProgress,
+      onStage
+    );
+
   try {
     // ──────────────────────────────────────────────
     // LAYER 1: REQUEST VALIDATION
@@ -288,35 +309,46 @@ async function generateFreeResponse(
       '[Layer1] Result:',
       JSON.stringify(
         {
-          status: validation.status,
+          status:
+            validation.status,
           jobId:
-            validation.job?.jobId ||
-            null
+            validation.job
+              ?.jobId || null
         },
         null,
         2
       )
     );
 
-    if (validation.status !== 'valid') {
+    if (
+      validation.status !==
+      'valid'
+    ) {
       return {
-        reply: validation.message,
+        reply:
+          validation.message,
         meta: {
-          status: validation.status,
+          status:
+            validation.status,
           jobId:
-            validation.job?.jobId ||
-            null
+            validation.job
+              ?.jobId || null
         }
       };
     }
 
-    jobId = validation.job.jobId;
+    jobId =
+      validation.job.jobId;
 
     const searchBrief =
       validation.job.query;
 
     const jobData =
       validation.job.toObject();
+
+    progressEmitter.requestReceived(
+      searchBrief
+    );
 
     // ──────────────────────────────────────────────
     // LAYER 2: ICP BUILDER
@@ -327,29 +359,52 @@ async function generateFreeResponse(
     );
 
     const icpResult =
-      await IcpBuilder.build(jobData);
+      await IcpBuilder.build(
+        jobData
+      );
 
     logLayerResult(
       'Layer2',
       icpResult
     );
 
-    if (!isLayerSuccess(icpResult)) {
+    if (
+      !isLayerSuccess(
+        icpResult
+      )
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
+      progressEmitter.failed(
+        icpResult.message
+      );
+
       return {
-        reply: icpResult.message,
+        reply:
+          icpResult.message,
         meta: {
-          status: icpResult.status,
+          status:
+            icpResult.status,
           jobId
         }
       };
     }
 
     const icp = icpResult.icp;
+
+    progressEmitter.icpReady({
+      industry:
+        icp?.firmographics
+          ?.industries
+          ?.primary,
+      locations:
+        icp?.firmographics
+          ?.locations
+          ?.must_have
+    });
 
     // ──────────────────────────────────────────────
     // LAYER 3: SEARCH PLANNER
@@ -358,6 +413,8 @@ async function generateFreeResponse(
       '[Layer3] Starting Search Planner:',
       jobId
     );
+
+    progressEmitter.planStarted();
 
     const planResult =
       await SearchPlanner.plan({
@@ -370,20 +427,38 @@ async function generateFreeResponse(
       planResult
     );
 
-    if (!isLayerSuccess(planResult)) {
+    if (
+      !isLayerSuccess(
+        planResult
+      )
+    ) {
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
+      progressEmitter.failed(
+        planResult.message
+      );
+
       return {
-        reply: planResult.message,
+        reply:
+          planResult.message,
         meta: {
-          status: planResult.status,
+          status:
+            planResult.status,
           jobId
         }
       };
     }
+
+    const queryCount =
+      planResult.plan?.queries
+        ?.length || 0;
+
+    progressEmitter.planReady(
+      queryCount
+    );
 
     // ──────────────────────────────────────────────
     // LAYER 4: DISCOVERY ENGINE
@@ -393,12 +468,17 @@ async function generateFreeResponse(
       jobId
     );
 
+    progressEmitter.discoveryStarted(
+      queryCount
+    );
+
     const discoveryResult =
       await DiscoveryEngine.discover(
         {
           ...jobData,
           icp,
-          searchPlan: planResult.plan
+          searchPlan:
+            planResult.plan
         },
         {
           searchJobRepository:
@@ -423,6 +503,11 @@ async function generateFreeResponse(
         'failed'
       );
 
+      progressEmitter.failed(
+        discoveryResult.message ||
+          'No matching companies were found during discovery.'
+      );
+
       return {
         reply:
           discoveryResult.message ||
@@ -436,6 +521,16 @@ async function generateFreeResponse(
         }
       };
     }
+
+    const candidateCount =
+      discoveryResult.candidateCount ||
+      discoveryResult.result
+        ?.candidateCount ||
+      0;
+
+    progressEmitter.discoveryComplete(
+      candidateCount
+    );
 
     // ──────────────────────────────────────────────
     // LAYER 5: DEDUPLICATION ENGINE
@@ -474,16 +569,39 @@ async function generateFreeResponse(
         'failed'
       );
 
+      progressEmitter.failed(
+        'No matching companies were found during discovery.'
+      );
+
       return {
         reply:
           'No matching companies were found during discovery. Please try a broader search.',
         meta: {
-          status: 'no_candidates',
-          code: 'NO_CANDIDATES',
+          status:
+            'no_candidates',
+          code:
+            'NO_CANDIDATES',
           jobId
         }
       };
     }
+
+    const uniqueCount =
+      deduplicationResult.uniqueCount ||
+      deduplicationResult.result
+        ?.uniqueCandidates ||
+      candidateCount;
+
+    const duplicateCount =
+      deduplicationResult.duplicatesRemoved ||
+      deduplicationResult.result
+        ?.duplicatesRemoved ||
+      0;
+
+    progressEmitter.deduplicationComplete(
+      uniqueCount,
+      duplicateCount
+    );
 
     // ──────────────────────────────────────────────
     // LAYER 6: ICP SCREENER
@@ -525,11 +643,16 @@ async function generateFreeResponse(
         'failed'
       );
 
+      progressEmitter.failed(
+        'No companies passed ICP screening.'
+      );
+
       return {
         reply:
           'No companies passed ICP screening. Please try a broader search.',
         meta: {
-          status: 'no_candidates',
+          status:
+            'no_candidates',
           code:
             screeningResult.code,
           jobId
@@ -537,12 +660,40 @@ async function generateFreeResponse(
       };
     }
 
+    const reviewCount =
+      screeningResult.reviewCount ||
+      screeningResult.result
+        ?.needsReview ||
+      uniqueCount;
+
+    const approvedCount =
+      screeningResult.approvedCount ||
+      screeningResult.result
+        ?.approved ||
+      0;
+
+    const rejectedCount =
+      screeningResult.rejectedCount ||
+      screeningResult.result
+        ?.rejected ||
+      0;
+
+    progressEmitter.screeningComplete(
+      reviewCount,
+      approvedCount,
+      rejectedCount
+    );
+
     // ──────────────────────────────────────────────
     // LAYER 7: DEEP RESEARCHER
     // ──────────────────────────────────────────────
     console.log(
       '[Layer7] Starting Deep Researcher:',
       jobId
+    );
+
+    progressEmitter.researchStarted(
+      reviewCount
     );
 
     const jobAfterScreening =
@@ -577,6 +728,11 @@ async function generateFreeResponse(
         'failed'
       );
 
+      progressEmitter.failed(
+        researchResult.message ||
+          'Deep research failed.'
+      );
+
       return {
         reply:
           researchResult.message ||
@@ -588,6 +744,23 @@ async function generateFreeResponse(
         }
       };
     }
+
+    const completedCount =
+      researchResult.completedCount ||
+      researchResult.result
+        ?.completed ||
+      0;
+
+    const partialCount =
+      researchResult.partialCount ||
+      researchResult.result
+        ?.partial ||
+      0;
+
+    progressEmitter.researchComplete(
+      completedCount,
+      partialCount
+    );
 
     // ──────────────────────────────────────────────
     // LAYER 8: PROFILE BUILDER
@@ -627,17 +800,34 @@ async function generateFreeResponse(
         'failed'
       );
 
+      progressEmitter.failed(
+        profileBuilderResult.message ||
+          'Profile building failed.'
+      );
+
       return {
         reply:
           profileBuilderResult.message ||
           'Profile building failed.',
         meta: {
           status:
-            profileBuilderResult.status,
+            profileBuilderResult
+              .status,
           jobId
         }
       };
     }
+
+    const profileCount =
+      profileBuilderResult.profileCount ||
+      profileBuilderResult.result
+        ?.company_profiles
+        ?.length ||
+      0;
+
+    progressEmitter.profilesCreated(
+      profileCount
+    );
 
     // ──────────────────────────────────────────────
     // LAYER 9: VALIDATION & SCORING
@@ -680,17 +870,42 @@ async function generateFreeResponse(
         'failed'
       );
 
+      progressEmitter.failed(
+        validationResult.message ||
+          'Validation and scoring failed.'
+      );
+
       return {
         reply:
           validationResult.message ||
           'Validation and scoring failed.',
         meta: {
           status:
-            validationResult.status,
+            validationResult
+              .status,
           jobId
         }
       };
     }
+
+    const approvedCompanies =
+      validationResult.approvedCount ||
+      validationResult.result
+        ?.validation_summary
+        ?.approved ||
+      0;
+
+    const reviewCompanies =
+      validationResult.reviewCount ||
+      validationResult.result
+        ?.validation_summary
+        ?.needs_review ||
+      0;
+
+    progressEmitter.validationComplete(
+      approvedCompanies,
+      reviewCompanies
+    );
 
     // ──────────────────────────────────────────────
     // LAYER 10: DELIVERY ENGINE
@@ -702,6 +917,16 @@ async function generateFreeResponse(
 
     const jobAfterValidation =
       await getJob(jobId);
+
+    const finalCompanyCount =
+      jobAfterValidation
+        ?.validationResult
+        ?.final_companies
+        ?.length || 0;
+
+    progressEmitter.deliveryStarted(
+      finalCompanyCount
+    );
 
     const deliveryResult =
       await DeliveryEngine.deliver(
@@ -733,6 +958,11 @@ async function generateFreeResponse(
         'failed'
       );
 
+      progressEmitter.failed(
+        deliveryResult.message ||
+          'Result delivery failed.'
+      );
+
       return {
         reply:
           deliveryResult.message ||
@@ -755,6 +985,15 @@ async function generateFreeResponse(
       jobId
     );
 
+    const deliveredCompanies =
+      deliveryResult.result
+        ?.companies || [];
+
+    progressEmitter.deliveryComplete(
+      deliveredCompanies.length,
+      deliveredCompanies
+    );
+
     const {
       companiesDelivered,
       companiesRequested,
@@ -763,7 +1002,8 @@ async function generateFreeResponse(
     } = deliveryResult;
 
     const reply =
-      deliveryStatus === 'completed'
+      deliveryStatus ===
+      'completed'
         ? `✅ Search complete. Delivered ${companiesDelivered} verified companies.`
         : `✅ Search complete. Delivered ${companiesDelivered} of ${companiesRequested} requested companies that met your quality standard.`;
 
@@ -787,13 +1027,19 @@ async function generateFreeResponse(
       error
     );
 
+    progressEmitter.failed(
+      'Something went wrong while processing your company search.'
+    );
+
     if (jobId) {
       try {
         await jobRepository.updateJobStatus(
           jobId,
           'failed'
         );
-      } catch (updateError) {
+      } catch (
+        updateError
+      ) {
         console.error(
           '[Orchestrator] Failed to update job status:',
           updateError
@@ -807,10 +1053,13 @@ async function generateFreeResponse(
       meta: {
         status: 'failed',
         jobId,
-        error: error.message
+        error:
+          error.message
       }
     };
   }
 }
 
-module.exports = { generateFreeResponse };
+module.exports = {
+  generateFreeResponse
+};
