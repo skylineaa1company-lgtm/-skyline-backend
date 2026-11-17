@@ -280,8 +280,7 @@ async function generateFreeResponse(
 
   const progressEmitter =
     new ProgressEmitter(
-      onProgress,
-      onStage
+      onProgress
     );
 
   try {
