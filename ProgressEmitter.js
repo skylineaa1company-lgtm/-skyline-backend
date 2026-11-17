@@ -4,7 +4,10 @@
  */
 
 class ProgressEmitter {
-  constructor(onProgress, onStage) {
+  constructor(
+    onProgress,
+    onStage
+  ) {
     this.onProgress =
       typeof onProgress ===
       'function'
@@ -24,25 +27,42 @@ class ProgressEmitter {
     percent,
     details = {}
   ) {
-    this.onProgress('progress', {
-      stage,
-      message,
-      progress: percent,
-      details,
-      timestamp:
-        new Date().toISOString()
-    });
+    this.onProgress(
+      'progress',
+      {
+        stage,
+        message,
+        progress: percent,
+        details,
+        timestamp:
+          new Date().toISOString()
+      }
+    );
   }
 
   legacyStage(stage) {
+    const supportedStages = [
+      's1',
+      's2',
+      's3',
+      's4',
+      's5'
+    ];
+
+    if (
+      !supportedStages.includes(
+        stage
+      )
+    ) {
+      return;
+    }
+
     this.onStage(stage);
   }
 
-  requestReceived(query) {
-    this.legacyStage(
-      'research_started'
-    );
-
+  requestReceived(
+    query
+  ) {
     this.progress(
       'understanding',
       'Understanding your request',
@@ -51,7 +71,9 @@ class ProgressEmitter {
     );
   }
 
-  icpReady(details = {}) {
+  icpReady(
+    details = {}
+  ) {
     this.legacyStage('s1');
 
     this.progress(
@@ -72,14 +94,18 @@ class ProgressEmitter {
     );
   }
 
-  planReady(queryCount) {
+  planReady(
+    queryCount
+  ) {
     this.legacyStage('s2');
 
     this.progress(
       'strategy',
       `Created a research plan with ${queryCount} searches`,
       34,
-      { queryCount }
+      {
+        queryCount
+      }
     );
   }
 
@@ -92,7 +118,9 @@ class ProgressEmitter {
       'searching',
       'Searching the web for companies',
       42,
-      { queryCount }
+      {
+        queryCount
+      }
     );
   }
 
@@ -105,7 +133,9 @@ class ProgressEmitter {
       'searching',
       `Discovered ${candidateCount} potential companies`,
       52,
-      { candidateCount }
+      {
+        candidateCount
+      }
     );
   }
 
@@ -154,7 +184,9 @@ class ProgressEmitter {
       'researching',
       `Researching ${companyCount} companies`,
       68,
-      { companyCount }
+      {
+        companyCount
+      }
     );
   }
 
@@ -184,7 +216,9 @@ class ProgressEmitter {
       'preparing',
       `Built ${profileCount} company profiles`,
       88,
-      { profileCount }
+      {
+        profileCount
+      }
     );
   }
 
@@ -214,7 +248,9 @@ class ProgressEmitter {
       'preparing',
       `Preparing ${companyCount} final companies`,
       97,
-      { companyCount }
+      {
+        companyCount
+      }
     );
   }
 
@@ -240,8 +276,6 @@ class ProgressEmitter {
   }
 
   failed(message) {
-    this.legacyStage('error');
-
     this.progress(
       'failed',
       message ||
