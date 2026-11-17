@@ -4,50 +4,57 @@
  */
 
 class ProgressEmitter {
-  constructor(sendEvent) {
-    this.sendEvent = sendEvent;
+  constructor(onProgress, onStage) {
+    this.onProgress =
+      typeof onProgress ===
+      'function'
+        ? onProgress
+        : () => {};
+
+    this.onStage =
+      typeof onStage ===
+      'function'
+        ? onStage
+        : () => {};
   }
 
-  emit(
+  progress(
     stage,
     message,
-    progress,
+    percent,
     details = {}
   ) {
-    if (
-      typeof this.sendEvent !==
-      'function'
-    ) {
-      return;
-    }
-
-    this.sendEvent('progress', {
+    this.onProgress('progress', {
       stage,
       message,
-      progress,
+      progress: percent,
       details,
       timestamp:
         new Date().toISOString()
     });
   }
 
-  requestReceived(
-    query,
-    details = {}
-  ) {
-    this.emit(
+  legacyStage(stage) {
+    this.onStage(stage);
+  }
+
+  requestReceived(query) {
+    this.legacyStage(
+      'research_started'
+    );
+
+    this.progress(
       'understanding',
       'Understanding your request',
       8,
-      {
-        query,
-        ...details
-      }
+      { query }
     );
   }
 
   icpReady(details = {}) {
-    this.emit(
+    this.legacyStage('s1');
+
+    this.progress(
       'understanding',
       'Request and target company profile understood',
       16,
@@ -55,73 +62,66 @@ class ProgressEmitter {
     );
   }
 
-  planStarted(details = {}) {
-    this.emit(
+  planStarted() {
+    this.legacyStage('s2');
+
+    this.progress(
       'strategy',
       'Building research strategy',
-      24,
-      details
+      24
     );
   }
 
-  planReady(
-    queryCount,
-    details = {}
-  ) {
-    this.emit(
+  planReady(queryCount) {
+    this.legacyStage('s2');
+
+    this.progress(
       'strategy',
       `Created a research plan with ${queryCount} searches`,
       34,
-      {
-        queryCount,
-        ...details
-      }
+      { queryCount }
     );
   }
 
   discoveryStarted(
-    queryCount,
-    details = {}
+    queryCount
   ) {
-    this.emit(
+    this.legacyStage('s3');
+
+    this.progress(
       'searching',
       'Searching the web for companies',
       42,
-      {
-        queryCount,
-        ...details
-      }
+      { queryCount }
     );
   }
 
   discoveryComplete(
-    candidateCount,
-    details = {}
+    candidateCount
   ) {
-    this.emit(
+    this.legacyStage('s3');
+
+    this.progress(
       'searching',
       `Discovered ${candidateCount} potential companies`,
       52,
-      {
-        candidateCount,
-        ...details
-      }
+      { candidateCount }
     );
   }
 
   deduplicationComplete(
     uniqueCount,
-    duplicateCount,
-    details = {}
+    duplicateCount
   ) {
-    this.emit(
+    this.legacyStage('s3');
+
+    this.progress(
       'searching',
       `Removed ${duplicateCount} duplicate companies`,
       56,
       {
         uniqueCount,
-        duplicateCount,
-        ...details
+        duplicateCount
       }
     );
   }
@@ -129,149 +129,124 @@ class ProgressEmitter {
   screeningComplete(
     reviewCount,
     approvedCount,
-    rejectedCount,
-    details = {}
+    rejectedCount
   ) {
-    this.emit(
+    this.legacyStage('s3');
+
+    this.progress(
       'searching',
       `Screened ${reviewCount} companies against your requirements`,
       60,
       {
         reviewCount,
         approvedCount,
-        rejectedCount,
-        ...details
+        rejectedCount
       }
     );
   }
 
   researchStarted(
-    companyCount,
-    details = {}
+    companyCount
   ) {
-    this.emit(
+    this.legacyStage('s4');
+
+    this.progress(
       'researching',
       `Researching ${companyCount} companies`,
       68,
-      {
-        companyCount,
-        ...details
-      }
-    );
-  }
-
-  researchProgress(
-    completedCount,
-    totalCount,
-    details = {}
-  ) {
-    const progress = 68 + Math.round(
-      (completedCount /
-        Math.max(totalCount, 1)) *
-        14
-    );
-
-    this.emit(
-      'researching',
-      `Completed research for ${completedCount} of ${totalCount} companies`,
-      progress,
-      {
-        completedCount,
-        totalCount,
-        ...details
-      }
+      { companyCount }
     );
   }
 
   researchComplete(
     completedCount,
-    partialCount,
-    details = {}
+    partialCount
   ) {
-    this.emit(
+    this.legacyStage('s4');
+
+    this.progress(
       'researching',
       `Completed research for ${completedCount} companies`,
       82,
       {
         completedCount,
-        partialCount,
-        ...details
+        partialCount
       }
     );
   }
 
   profilesCreated(
-    profileCount,
-    details = {}
+    profileCount
   ) {
-    this.emit(
+    this.legacyStage('s5');
+
+    this.progress(
       'preparing',
       `Built ${profileCount} company profiles`,
       88,
-      {
-        profileCount,
-        ...details
-      }
+      { profileCount }
     );
   }
 
   validationComplete(
     approvedCount,
-    reviewCount,
-    details = {}
+    reviewCount
   ) {
-    this.emit(
+    this.legacyStage('s5');
+
+    this.progress(
       'preparing',
       `Validated ${approvedCount} companies`,
       94,
       {
         approvedCount,
-        reviewCount,
-        ...details
+        reviewCount
       }
     );
   }
 
   deliveryStarted(
-    companyCount,
-    details = {}
+    companyCount
   ) {
-    this.emit(
+    this.legacyStage('s5');
+
+    this.progress(
       'preparing',
       `Preparing ${companyCount} final companies`,
       97,
-      {
-        companyCount,
-        ...details
-      }
+      { companyCount }
     );
   }
 
   deliveryComplete(
     companyCount,
-    details = {}
+    companies
   ) {
-    this.emit(
+    this.legacyStage('s5');
+
+    this.onProgress('s5', {
+      companies
+    });
+
+    this.progress(
       'complete',
       'Company results ready',
       100,
       {
         companyCount,
-        ...details
+        companies
       }
     );
   }
 
-  failed(
-    message,
-    details = {}
-  ) {
-    this.emit(
+  failed(message) {
+    this.legacyStage('error');
+
+    this.progress(
       'failed',
       message ||
         'Research could not complete',
-      100,
-      details
+      100
     );
   }
 }
