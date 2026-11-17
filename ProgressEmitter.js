@@ -4,20 +4,11 @@
  */
 
 class ProgressEmitter {
-  constructor(
-    onProgress,
-    onStage
-  ) {
+  constructor(onProgress) {
     this.onProgress =
       typeof onProgress ===
       'function'
         ? onProgress
-        : () => {};
-
-    this.onStage =
-      typeof onStage ===
-      'function'
-        ? onStage
         : () => {};
   }
 
@@ -40,26 +31,6 @@ class ProgressEmitter {
     );
   }
 
-  legacyStage(stage) {
-    const supportedStages = [
-      's1',
-      's2',
-      's3',
-      's4',
-      's5'
-    ];
-
-    if (
-      !supportedStages.includes(
-        stage
-      )
-    ) {
-      return;
-    }
-
-    this.onStage(stage);
-  }
-
   requestReceived(
     query
   ) {
@@ -74,8 +45,6 @@ class ProgressEmitter {
   icpReady(
     details = {}
   ) {
-    this.legacyStage('s1');
-
     this.progress(
       'understanding',
       'Request and target company profile understood',
@@ -85,8 +54,6 @@ class ProgressEmitter {
   }
 
   planStarted() {
-    this.legacyStage('s2');
-
     this.progress(
       'strategy',
       'Building research strategy',
@@ -97,8 +64,6 @@ class ProgressEmitter {
   planReady(
     queryCount
   ) {
-    this.legacyStage('s2');
-
     this.progress(
       'strategy',
       `Created a research plan with ${queryCount} searches`,
@@ -112,8 +77,6 @@ class ProgressEmitter {
   discoveryStarted(
     queryCount
   ) {
-    this.legacyStage('s3');
-
     this.progress(
       'searching',
       'Searching the web for companies',
@@ -127,8 +90,6 @@ class ProgressEmitter {
   discoveryComplete(
     candidateCount
   ) {
-    this.legacyStage('s3');
-
     this.progress(
       'searching',
       `Discovered ${candidateCount} potential companies`,
@@ -143,8 +104,6 @@ class ProgressEmitter {
     uniqueCount,
     duplicateCount
   ) {
-    this.legacyStage('s3');
-
     this.progress(
       'searching',
       `Removed ${duplicateCount} duplicate companies`,
@@ -161,8 +120,6 @@ class ProgressEmitter {
     approvedCount,
     rejectedCount
   ) {
-    this.legacyStage('s3');
-
     this.progress(
       'searching',
       `Screened ${reviewCount} companies against your requirements`,
@@ -178,8 +135,6 @@ class ProgressEmitter {
   researchStarted(
     companyCount
   ) {
-    this.legacyStage('s4');
-
     this.progress(
       'researching',
       `Researching ${companyCount} companies`,
@@ -194,8 +149,6 @@ class ProgressEmitter {
     completedCount,
     partialCount
   ) {
-    this.legacyStage('s4');
-
     this.progress(
       'researching',
       `Completed research for ${completedCount} companies`,
@@ -210,8 +163,6 @@ class ProgressEmitter {
   profilesCreated(
     profileCount
   ) {
-    this.legacyStage('s5');
-
     this.progress(
       'preparing',
       `Built ${profileCount} company profiles`,
@@ -226,8 +177,6 @@ class ProgressEmitter {
     approvedCount,
     reviewCount
   ) {
-    this.legacyStage('s5');
-
     this.progress(
       'preparing',
       `Validated ${approvedCount} companies`,
@@ -242,8 +191,6 @@ class ProgressEmitter {
   deliveryStarted(
     companyCount
   ) {
-    this.legacyStage('s5');
-
     this.progress(
       'preparing',
       `Preparing ${companyCount} final companies`,
@@ -258,8 +205,6 @@ class ProgressEmitter {
     companyCount,
     companies
   ) {
-    this.legacyStage('s5');
-
     this.onProgress('s5', {
       companies
     });
