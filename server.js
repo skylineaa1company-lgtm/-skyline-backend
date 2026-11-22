@@ -26,9 +26,7 @@ app.use(cors({
   ],
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie', 'Accept'],
-  exposedHeaders: ['Content-Type'],
-  maxAge: 86400
+  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie'] // ⭐ added Cookie
 }));
 
 // ═══════════════════════════════════════════
