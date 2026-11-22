@@ -134,13 +134,11 @@ exports.handleSearchStream = async (req, res) => {
                 delivered = Array.isArray(lead?.companies) ? lead.companies : [];
             }
             
-            // Ensure frontend has the latest data
-            if (delivered.length) {
-                send('companies', { companies: delivered });
-            }
-
-            // Send the final completion signal
-            send('stage', { stage: 'complete', message: 'Research completed' });
+            // ✅ FIX: Send companies AND completion in one final strong signal
+            send('research_completed', { 
+                companies: delivered,
+                jobId: result.meta.jobId 
+            });
         } else if (!failedMessage) {
             send('error', { message: result?.reply || 'Research could not complete' });
         }
