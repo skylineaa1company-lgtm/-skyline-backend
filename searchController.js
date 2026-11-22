@@ -280,17 +280,6 @@ exports.handleSearchStream =
             res.flushHeaders();
         }
 
-        res.write(
-            ': connected\n\n'
-        );
-
-        if (
-            typeof res.flush ===
-            'function'
-        ) {
-            res.flush();
-        }
-
         const message =
             buildSearchMessage(
                 q,
@@ -340,12 +329,6 @@ exports.handleSearchStream =
                 res.flush();
             }
         };
-
-        send('stage', {
-            stage: 'understanding',
-            message:
-                'Understanding your request'
-        });
 
         let delivered = [];
 
