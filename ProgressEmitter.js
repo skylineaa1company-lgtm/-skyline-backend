@@ -1,6 +1,6 @@
 /**
  * ProgressEmitter.js
- * Sends real-time pipeline progress events to the frontend through SSE.
+ * Sends real-time pipeline stage events to the frontend through SSE.
  */
 
 class ProgressEmitter {
@@ -12,136 +12,42 @@ class ProgressEmitter {
         : () => {};
   }
 
-  progress(
-    stage,
-    message,
-    percent,
-    details = {}
-  ) {
-    this.onProgress(
-      'progress',
-      {
-        stage,
-        message,
-        progress: percent,
-        details,
-        timestamp:
-          new Date().toISOString()
-      }
-    );
+  stage(stage, message) {
+    this.onProgress('stage', {
+      stage,
+      message,
+      timestamp:
+        new Date().toISOString()
+    });
   }
 
-  requestReceived(
-    query
-  ) {
-    this.progress(
+  requestReceived(query) {
+    this.stage(
       'understanding',
-      'Understanding your request',
-      8,
-      { query }
+      'Understanding your request'
     );
   }
 
-  icpReady(
-    details = {}
-  ) {
-    this.progress(
-      'understanding',
-      'Request and target company profile understood',
-      16,
-      details
-    );
-  }
-
-  planStarted() {
-    this.progress(
+  icpReady(details = {}) {
+    this.stage(
       'strategy',
-      'Building research strategy',
-      24
+      'Building research strategy'
     );
   }
 
-  planReady(
-    queryCount
-  ) {
-    this.progress(
-      'strategy',
-      `Created a research plan with ${queryCount} searches`,
-      34,
-      {
-        queryCount
-      }
-    );
-  }
-
-  discoveryStarted(
-    queryCount
-  ) {
-    this.progress(
+  planReady(queryCount) {
+    this.stage(
       'searching',
-      'Searching the web for companies',
-      42,
-      {
-        queryCount
-      }
+      'Searching the web for companies'
     );
   }
 
   discoveryComplete(
     candidateCount
   ) {
-    this.progress(
-      'searching',
-      `Discovered ${candidateCount} potential companies`,
-      52,
-      {
-        candidateCount
-      }
-    );
-  }
-
-  deduplicationComplete(
-    uniqueCount,
-    duplicateCount
-  ) {
-    this.progress(
-      'searching',
-      `Removed ${duplicateCount} duplicate companies`,
-      56,
-      {
-        uniqueCount,
-        duplicateCount
-      }
-    );
-  }
-
-  screeningComplete(
-    reviewCount,
-    approvedCount,
-    rejectedCount
-  ) {
-    this.progress(
-      'searching',
-      `Screened ${reviewCount} companies against your requirements`,
-      60,
-      {
-        reviewCount,
-        approvedCount,
-        rejectedCount
-      }
-    );
-  }
-
-  researchStarted(
-    companyCount
-  ) {
-    this.progress(
+    this.stage(
       'researching',
-      `Researching ${companyCount} companies`,
-      68,
-      {
-        companyCount
-      }
+      'Researching and verifying companies'
     );
   }
 
@@ -149,55 +55,9 @@ class ProgressEmitter {
     completedCount,
     partialCount
   ) {
-    this.progress(
-      'researching',
-      `Completed research for ${completedCount} companies`,
-      82,
-      {
-        completedCount,
-        partialCount
-      }
-    );
-  }
-
-  profilesCreated(
-    profileCount
-  ) {
-    this.progress(
+    this.stage(
       'preparing',
-      `Built ${profileCount} company profiles`,
-      88,
-      {
-        profileCount
-      }
-    );
-  }
-
-  validationComplete(
-    approvedCount,
-    reviewCount
-  ) {
-    this.progress(
-      'preparing',
-      `Validated ${approvedCount} companies`,
-      94,
-      {
-        approvedCount,
-        reviewCount
-      }
-    );
-  }
-
-  deliveryStarted(
-    companyCount
-  ) {
-    this.progress(
-      'preparing',
-      `Preparing ${companyCount} final companies`,
-      97,
-      {
-        companyCount
-      }
+      'Preparing company results'
     );
   }
 
@@ -205,27 +65,21 @@ class ProgressEmitter {
     companyCount,
     companies
   ) {
-    this.onProgress('s5', {
+    this.onProgress('companies', {
       companies
     });
 
-    this.progress(
+    this.stage(
       'complete',
-      'Company results ready',
-      100,
-      {
-        companyCount,
-        companies
-      }
+      'Research completed'
     );
   }
 
   failed(message) {
-    this.progress(
+    this.stage(
       'failed',
       message ||
-        'Research could not complete',
-      100
+        'Research could not complete'
     );
   }
 }
