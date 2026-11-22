@@ -106,21 +106,30 @@ exports.handleSearchStream = async (req, res) => {
         if (typeof res.flush === 'function') res.flush();
     }, 15000);
 
+    // ✅ FIX: Catch 's5' event from ProgressEmitter which holds the final companies
     const onProgress = (event, payload) => {
+        if (event === 's5' && Array.isArray(payload?.companies)) {
+            delivered = payload.companies;
+            send('companies', { companies: delivered });
+            return;
+        }
+
         if (event === 'companies' && Array.isArray(payload?.companies)) {
             delivered = payload.companies;
             send('companies', { companies: delivered });
             return;
         }
-        if (event !== 'stage' || !payload) return;
-        
-        const { stage, message: text } = payload;
-        if (stage === 'failed') {
-            failedMessage = text || 'Research could not complete';
-            send('error', { message: failedMessage });
-            return;
+
+        if (event === 'stage' || event === 'progress') {
+            const stage = payload?.stage || payload?.type;
+            const text = payload?.message;
+            
+            if (stage === 'failed') {
+                failedMessage = text || 'Research could not complete';
+                send('error', { message: failedMessage });
+                return;
+            }
         }
-        send('stage', { stage, message: text });
     };
 
     try {
@@ -134,7 +143,7 @@ exports.handleSearchStream = async (req, res) => {
                 delivered = Array.isArray(lead?.companies) ? lead.companies : [];
             }
             
-            // ✅ FIX: Send companies AND completion in one final strong signal
+            // Send final completion signal with data backup
             send('research_completed', { 
                 companies: delivered,
                 jobId: result.meta.jobId 
