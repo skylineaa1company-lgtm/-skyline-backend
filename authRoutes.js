@@ -13,8 +13,8 @@ const router = express.Router();
 // Cookie options for cross-site (Vercel → Render) — sameSite must be 'none'
 const COOKIE_OPTS = {
   httpOnly: true,
-  secure: true,
-  sameSite: 'none',
+  secure: true,       // Required for HTTPS
+  sameSite: 'none',   // Required for Cross-Domain (Vercel -> Render)
 };
 
 // Helper: extract user id from JWT in cookie or header.
@@ -67,7 +67,6 @@ passport.use(new GoogleStrategy({
         // ─── Email exists but not linked to Google → link it ───
         console.log(`[Google OAuth] Linking Google to existing account: ${email}`);
         existingByEmail.googleId = profile.id;
-        // Keep existing passwordHash if present
         await existingByEmail.save();
         return done(null, existingByEmail);
       }
