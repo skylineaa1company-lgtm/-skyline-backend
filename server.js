@@ -20,13 +20,14 @@ const app = express();
 // ✅ CORS: allow Vercel frontend + localhost dev, with credentials + cookies
 app.use(cors({
   origin: [
-    process.env.FRONTEND_URL || 'https://skylineai-app.vercel.app',
+    'https://skylineapp-frontend.vercel.app', // ✅ Your current live frontend
+    process.env.FRONTEND_URL || 'https://skylineai-app.vercel.app', // Fallback/Env var
     'http://localhost:3000',
     'http://localhost:5500',
   ],
-  credentials: true,
+  credentials: true, // CRITICAL: Allows cookies to be sent cross-domain
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie'] // ⭐ added Cookie
+  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie']
 }));
 
 // ═══════════════════════════════════════════
