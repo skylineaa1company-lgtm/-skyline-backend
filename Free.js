@@ -394,16 +394,7 @@ async function generateFreeResponse(
 
     const icp = icpResult.icp;
 
-    progressEmitter.icpReady({
-      industry:
-        icp?.firmographics
-          ?.industries
-          ?.primary,
-      locations:
-        icp?.firmographics
-          ?.locations
-          ?.must_have
-    });
+    progressEmitter.icpReady();
 
     // ──────────────────────────────────────────────
     // LAYER 3: SEARCH PLANNER
@@ -412,8 +403,6 @@ async function generateFreeResponse(
       '[Layer3] Starting Search Planner:',
       jobId
     );
-
-    progressEmitter.planStarted();
 
     const planResult =
       await SearchPlanner.plan({
@@ -465,10 +454,6 @@ async function generateFreeResponse(
     console.log(
       '[Layer4] Starting Discovery Engine:',
       jobId
-    );
-
-    progressEmitter.discoveryStarted(
-      queryCount
     );
 
     const discoveryResult =
@@ -585,23 +570,6 @@ async function generateFreeResponse(
       };
     }
 
-    const uniqueCount =
-      deduplicationResult.uniqueCount ||
-      deduplicationResult.result
-        ?.uniqueCandidates ||
-      candidateCount;
-
-    const duplicateCount =
-      deduplicationResult.duplicatesRemoved ||
-      deduplicationResult.result
-        ?.duplicatesRemoved ||
-      0;
-
-    progressEmitter.deduplicationComplete(
-      uniqueCount,
-      duplicateCount
-    );
-
     // ──────────────────────────────────────────────
     // LAYER 6: ICP SCREENER
     // ──────────────────────────────────────────────
@@ -663,25 +631,7 @@ async function generateFreeResponse(
       screeningResult.reviewCount ||
       screeningResult.result
         ?.needsReview ||
-      uniqueCount;
-
-    const approvedCount =
-      screeningResult.approvedCount ||
-      screeningResult.result
-        ?.approved ||
       0;
-
-    const rejectedCount =
-      screeningResult.rejectedCount ||
-      screeningResult.result
-        ?.rejected ||
-      0;
-
-    progressEmitter.screeningComplete(
-      reviewCount,
-      approvedCount,
-      rejectedCount
-    );
 
     // ──────────────────────────────────────────────
     // LAYER 7: DEEP RESEARCHER
@@ -689,10 +639,6 @@ async function generateFreeResponse(
     console.log(
       '[Layer7] Starting Deep Researcher:',
       jobId
-    );
-
-    progressEmitter.researchStarted(
-      reviewCount
     );
 
     const jobAfterScreening =
@@ -817,17 +763,6 @@ async function generateFreeResponse(
       };
     }
 
-    const profileCount =
-      profileBuilderResult.profileCount ||
-      profileBuilderResult.result
-        ?.company_profiles
-        ?.length ||
-      0;
-
-    progressEmitter.profilesCreated(
-      profileCount
-    );
-
     // ──────────────────────────────────────────────
     // LAYER 9: VALIDATION & SCORING
     // ──────────────────────────────────────────────
@@ -887,25 +822,6 @@ async function generateFreeResponse(
       };
     }
 
-    const approvedCompanies =
-      validationResult.approvedCount ||
-      validationResult.result
-        ?.validation_summary
-        ?.approved ||
-      0;
-
-    const reviewCompanies =
-      validationResult.reviewCount ||
-      validationResult.result
-        ?.validation_summary
-        ?.needs_review ||
-      0;
-
-    progressEmitter.validationComplete(
-      approvedCompanies,
-      reviewCompanies
-    );
-
     // ──────────────────────────────────────────────
     // LAYER 10: DELIVERY ENGINE
     // ──────────────────────────────────────────────
@@ -916,16 +832,6 @@ async function generateFreeResponse(
 
     const jobAfterValidation =
       await getJob(jobId);
-
-    const finalCompanyCount =
-      jobAfterValidation
-        ?.validationResult
-        ?.final_companies
-        ?.length || 0;
-
-    progressEmitter.deliveryStarted(
-      finalCompanyCount
-    );
 
     const deliveryResult =
       await DeliveryEngine.deliver(
