@@ -51,8 +51,57 @@ router.get('/', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// GET /api/leads/saved-companies — Full saved companies for Saved page
-// ⚠️ Must be defined BEFORE /:id or /save-company/:companyId routes
+// GET /api/leads/history-paginated?page=1&pageSize=10
+// Returns 10 individual companies flattened across all past searches
+// ────────────────────────────────────────────────────────────────
+router.get('/history-paginated', async (req, res) => {
+    const uid = requireUserId(req, res);
+    if (!uid) return;
+
+    try {
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const pageSize = Math.min(50, Math.max(1, parseInt(req.query.pageSize, 10) || 10));
+
+        const leads = await Lead.find({ userId: uid })
+            .sort({ createdAt: -1 })
+            .lean();
+
+        // Flatten all companies across all leads, tagging each with its source query
+        const allCompanies = [];
+        for (const lead of leads) {
+            for (const company of (lead.companies || [])) {
+                allCompanies.push({
+                    ...company,
+                    _sourceQuery: lead.query,
+                    _leadId: String(lead._id),
+                    _leadCreatedAt: lead.createdAt
+                });
+            }
+        }
+
+        const total = allCompanies.length;
+        const start = (page - 1) * pageSize;
+        const end = start + pageSize;
+        const pageCompanies = allCompanies.slice(start, end);
+
+        console.log(`[HistoryPaginated] user=${uid} total=${total} page=${page} returning ${pageCompanies.length}`);
+
+        res.json({
+            ok: true,
+            companies: pageCompanies,
+            total,
+            page,
+            pageSize,
+            hasMore: end < total
+        });
+    } catch (err) {
+        console.error('[HistoryPaginated] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to load paginated history' });
+    }
+});
+
+// ────────────────────────────────────────────────────────────────
+// GET /api/leads/saved-companies
 // ────────────────────────────────────────────────────────────────
 router.get('/saved-companies', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -136,7 +185,7 @@ router.delete('/:id', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// POST /api/leads/save-company — Save a company permanently
+// POST /api/leads/save-company
 // ────────────────────────────────────────────────────────────────
 router.post('/save-company', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -163,7 +212,7 @@ router.post('/save-company', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// DELETE /api/leads/save-company/:companyId — Unsave
+// DELETE /api/leads/save-company/:companyId
 // ────────────────────────────────────────────────────────────────
 router.delete('/save-company/:companyId', async (req, res) => {
     const uid = requireUserId(req, res);
