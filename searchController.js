@@ -49,7 +49,6 @@ const handleSearchStream = async (req, res) => {
     try {
         console.log(`[Stream] Starting pipeline for: ${message}`);
         
-        // 1. Run pipeline (this saves to DB internally via DeliveryEngine)
         const result = await generateFreeResponse(message, [], {}, () => {}, {}, () => {}, userId, message);
         
         if (result.meta?.status === 'completed') {
@@ -76,16 +75,18 @@ const handleLeadsPaginated = async (req, res) => {
         const pageSize = Math.min(50, Math.max(1, parseInt(req.query.pageSize, 10) || 10));
         const userId = resolveUserId(req);
 
+        console.log(`[LeadsPaginated] q="${q}" page=${page} pageSize=${pageSize} userId=${userId}`);
+
         if (!q) {
             return res.status(400).json({ success: false, error: 'Missing q parameter' });
         }
 
-        // Find the most recent lead matching this query for this user
         const lead = await Lead.findOne({ userId, query: q })
             .sort({ createdAt: -1 })
             .lean();
 
         if (!lead) {
+            console.log(`[LeadsPaginated] No lead found for query="${q}" userId=${userId}`);
             return res.json({
                 success: true,
                 companies: [],
@@ -100,6 +101,8 @@ const handleLeadsPaginated = async (req, res) => {
         const start = (page - 1) * pageSize;
         const end = start + pageSize;
         const pageCompanies = lead.companies.slice(start, end);
+
+        console.log(`[LeadsPaginated] total=${total} returning ${pageCompanies.length} (start=${start} end=${end})`);
 
         return res.json({
             success: true,
