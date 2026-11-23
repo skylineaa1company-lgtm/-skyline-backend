@@ -67,7 +67,57 @@ const handleSearchStream = async (req, res) => {
     }
 };
 
+// Paginated leads endpoint
+// GET /api/search/leads/paginated?q=QUERY&page=1&pageSize=10
+const handleLeadsPaginated = async (req, res) => {
+    try {
+        const { q } = req.query;
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const pageSize = Math.min(50, Math.max(1, parseInt(req.query.pageSize, 10) || 10));
+        const userId = resolveUserId(req);
+
+        if (!q) {
+            return res.status(400).json({ success: false, error: 'Missing q parameter' });
+        }
+
+        // Find the most recent lead matching this query for this user
+        const lead = await Lead.findOne({ userId, query: q })
+            .sort({ createdAt: -1 })
+            .lean();
+
+        if (!lead) {
+            return res.json({
+                success: true,
+                companies: [],
+                total: 0,
+                page,
+                pageSize,
+                hasMore: false
+            });
+        }
+
+        const total = lead.companies.length;
+        const start = (page - 1) * pageSize;
+        const end = start + pageSize;
+        const pageCompanies = lead.companies.slice(start, end);
+
+        return res.json({
+            success: true,
+            query: lead.query,
+            companies: pageCompanies,
+            total,
+            page,
+            pageSize,
+            hasMore: end < total
+        });
+    } catch (error) {
+        console.error('[LeadsPaginated] Error:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+};
+
 module.exports = {
     handleSearch,
-    handleSearchStream
+    handleSearchStream,
+    handleLeadsPaginated
 };
