@@ -1,8 +1,35 @@
 // searchController.js
 const { generateFreeResponse } = require('./Free');
 const { resolveUserId } = require('./auth');
+const Lead = require('./Lead');
 
-exports.handleSearchStream = async (req, res) => {
+function buildSearchMessage(query, locations, industries, sizes) {
+    let message = query || 'Find companies';
+    if (locations && locations.length > 0) message += ` in ${locations.map(l => l.name).join(', ')}`;
+    if (industries && industries.length > 0) message += ` in the ${industries.map(i => i.name).join(', ')} industry`;
+    if (sizes && sizes.length > 0) message += ` with size ${sizes.join(' or ')}`;
+    return message;
+}
+
+// Standard JSON endpoint
+const handleSearch = async (req, res) => {
+    try {
+        const { q } = req.body;
+        const userId = resolveUserId(req);
+        const result = await generateFreeResponse(q, [], {}, () => {}, {}, () => {}, userId, q);
+        
+        if (result.meta?.status === 'completed' && result.meta?.jobId) {
+            const lead = await Lead.findOne({ jobId: result.meta.jobId }).lean();
+            return res.json({ success: true, companies: lead?.companies || [] });
+        }
+        res.json({ success: false, message: result.reply });
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
+    }
+};
+
+// Streaming endpoint
+const handleSearchStream = async (req, res) => {
     const { q } = req.body;
     
     res.setHeader('Content-Type', 'text/event-stream');
@@ -26,8 +53,7 @@ exports.handleSearchStream = async (req, res) => {
         const result = await generateFreeResponse(message, [], {}, () => {}, {}, () => {}, userId, message);
         
         if (result.meta?.status === 'completed') {
-            console.log(`[Stream] Pipeline completed and saved. Signaling frontend.`);
-            // 2. Send a simple signal that the data is ready in the DB
+            console.log(`[Stream] Pipeline completed. Signaling frontend.`);
             send('research_completed', { success: true });
         } else {
             send('error', { message: result.reply || 'Failed' });
@@ -39,4 +65,9 @@ exports.handleSearchStream = async (req, res) => {
         send('error', { message: error.message });
         res.end();
     }
+};
+
+module.exports = {
+    handleSearch,
+    handleSearchStream
 };
