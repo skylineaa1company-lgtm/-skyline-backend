@@ -38,6 +38,10 @@ RULES:
 9. For why_it_matches, explain ICP fit using only evidence found in the search results.
 10. Do not include unsupported claims in icp_match_evidence.
 11. Do not include URLs that do not appear in the supplied search results.
+12. For supporting_sources, return between 2 and 6 of the most relevant and credible URLs from the supplied search results.
+13. Prioritize the official website, contact page, product page, pricing page, about page, LinkedIn company page, and credible third-party sources.
+14. Do not return duplicate URLs.
+15. Do not return social-media posts, unrelated articles, or low-quality directory pages unless they directly support an extracted field.
 
 Return only valid JSON using this exact schema:
 {
@@ -188,7 +192,8 @@ function normalizeFinding(finding) {
 
 function validateFindings(
   findings,
-  allowedSourceUrls
+  allowedSourceUrls,
+  officialWebsiteUrl
 ) {
   if (
     !findings ||
@@ -260,7 +265,7 @@ function validateFindings(
         .slice(0, 10)
     : [];
 
-  const supportingSources = Array.isArray(
+  let supportingSources = Array.isArray(
     findings.supporting_sources
   )
     ? findings.supporting_sources
@@ -272,6 +277,22 @@ function validateFindings(
         )
         .slice(0, 10)
     : [];
+
+  if (
+    officialWebsiteUrl &&
+    !supportingSources.includes(
+      officialWebsiteUrl
+    )
+  ) {
+    supportingSources = [
+      officialWebsiteUrl,
+      ...supportingSources
+    ];
+  }
+
+  supportingSources = Array.from(
+    new Set(supportingSources)
+  ).slice(0, 6);
 
   return {
     ...normalized,
@@ -441,20 +462,28 @@ function buildSearchQueries(
 
   const domain = candidate.domain;
 
+  const officialDomain = domain
+    ? [domain]
+    : [];
+
   const queries = [
     {
       name: 'official_company',
       query: `${companyName} about services industry`,
-      include_domains: domain
-        ? [domain]
-        : []
+      include_domains:
+        officialDomain
     },
     {
       name: 'official_contact',
       query: `${companyName} contact email phone location address`,
-      include_domains: domain
-        ? [domain]
-        : []
+      include_domains:
+        officialDomain
+    },
+    {
+      name: 'official_product_pricing',
+      query: `${companyName} product pricing features`,
+      include_domains:
+        officialDomain
     }
   ];
 
@@ -495,6 +524,8 @@ async function researchCandidate(
         new Date().toISOString()
     };
   }
+
+  const officialWebsiteUrl = `https://${domain}`;
 
   const queries =
     buildSearchQueries(
@@ -557,6 +588,10 @@ async function researchCandidate(
     )
   );
 
+  allowedSourceUrls.add(
+    officialWebsiteUrl
+  );
+
   const searchContext = allResults.map(
     (result) => ({
       title: result.title,
@@ -584,12 +619,19 @@ async function researchCandidate(
               role: 'user',
               content: `Company: ${candidate.company_name}
 Official domain: ${domain}
+Official website: ${officialWebsiteUrl}
 ICP context: ${JSON.stringify(
                 icp.firmographics
               )}
 
 Search results:
-${JSON.stringify(searchContext)}`
+${JSON.stringify(searchContext)}
+
+Important:
+- Include the official website in supporting_sources.
+- Include the contact page in supporting_sources if it appears in the search results.
+- Include the product or pricing page in supporting_sources if it appears in the search results.
+- Use the exact URL from the search result that supports each extracted field.`
             }
           ]
         }
@@ -603,7 +645,8 @@ ${JSON.stringify(searchContext)}`
     const findings =
       validateFindings(
         rawFindings,
-        allowedSourceUrls
+        allowedSourceUrls,
+        officialWebsiteUrl
       );
 
     const researchStatus =
@@ -810,7 +853,7 @@ class DeepResearcher {
           (dossier) =>
             dossier.research_status ===
             'failed'
-        ).length
+          ).length
       },
       research_dossiers: dossiers,
       updatedAt:
