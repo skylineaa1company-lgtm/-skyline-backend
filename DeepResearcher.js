@@ -42,6 +42,12 @@ RULES:
 13. Prioritize the official website, contact page, product page, pricing page, about page, LinkedIn company page, and credible third-party sources.
 14. Do not return duplicate URLs.
 15. Do not return social-media posts, unrelated articles, or low-quality directory pages unless they directly support an extracted field.
+16. For icp_match_evidence, return 2 to 5 short, specific statements explaining why the company matches the ICP.
+17. Each statement must be based only on evidence found in the supplied search results.
+18. Each statement should mention the specific capability, location, industry, customer segment, pricing model, or company-size evidence when available.
+19. Do not use vague statements such as "matches the ICP" without explaining why.
+20. Do not claim a company is a good fit unless the supplied search results explicitly support it.
+21. For each ICP-match statement, identify the source URL that supports it when possible.
 
 Return only valid JSON using this exact schema:
 {
@@ -631,7 +637,13 @@ Important:
 - Include the official website in supporting_sources.
 - Include the contact page in supporting_sources if it appears in the search results.
 - Include the product or pricing page in supporting_sources if it appears in the search results.
-- Use the exact URL from the search result that supports each extracted field.`
+- Use the exact URL from the search result that supports each extracted field.
+
+Create 2 to 5 specific reasons why this company matches the ICP.
+Each reason must be supported by a search result.
+Mention the exact capability, location, industry, customer segment, pricing model, or company size when available.
+Do not make unsupported claims.
+Use the exact URL from the search result that supports each reason.`
             }
           ]
         }
@@ -640,6 +652,15 @@ Important:
     const rawFindings = JSON.parse(
       completion.choices?.[0]
         ?.message?.content || '{}'
+    );
+
+    console.log(
+      '[DeepResearcher] Raw AI findings',
+      {
+        company:
+          candidate.company_name,
+        rawFindings
+      }
     );
 
     const findings =
@@ -651,6 +672,45 @@ Important:
 
     const researchStatus =
       getResearchStatus(findings);
+
+    console.log(
+      '[DeepResearcher] Validated findings',
+      {
+        company:
+          candidate.company_name,
+        researchStatus,
+        icpMatchEvidenceCount:
+          findings
+            ?.icp_match_evidence
+            ?.length || 0,
+        supportingSources:
+          findings
+            ?.supporting_sources || [],
+        fieldSources: {
+          description:
+            findings?.description
+              ?.source_url || null,
+          industry:
+            findings?.industry
+              ?.source_url || null,
+          city:
+            findings?.city
+              ?.source_url || null,
+          country:
+            findings?.country
+              ?.source_url || null,
+          business_email:
+            findings?.business_email
+              ?.source_url || null,
+          phone:
+            findings?.phone
+              ?.source_url || null,
+          employee_count:
+            findings?.employee_count
+              ?.source_url || null
+        }
+      }
+    );
 
     return {
       ...candidate,
