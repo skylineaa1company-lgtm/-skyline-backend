@@ -50,6 +50,24 @@ const CompanySchema = new mongoose.Schema(
     companySizeSourceUrl: { type: String, default: null },
     whyMatched: { type: String, default: '' },
     sourceUrls: { type: [String], default: [] },
+    sourceReferences: {
+      type: [
+        new mongoose.Schema(
+          {
+            label: {
+              type: String,
+              default: ''
+            },
+            url: {
+              type: String,
+              default: ''
+            }
+          },
+          { _id: false }
+        )
+      ],
+      default: []
+    },
     fieldSources: { type: Map, of: String, default: {} },
     fieldEvidence: { type: Map, of: String, default: {} },
     fieldConfidence: { type: Map, of: Number, default: {} },
@@ -72,30 +90,4 @@ const CompanySchema = new mongoose.Schema(
 
 const LeadSchema = new mongoose.Schema(
   {
-    userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
-    jobId: { type: String, required: true, index: true },
-    query: { type: String, required: true, trim: true },
-    icp: { type: Object, default: {} },
-    companies: { type: [CompanySchema], default: [] },
-    companiesRequested: { type: Number, default: 10 },
-    companiesDelivered: { type: Number, default: 0 },
-    deliveryStatus: {
-      type: String,
-      enum: ['pending', 'processing', 'completed', 'partial', 'failed', 'expired'],
-      default: 'pending'
-    },
-    completedAt: { type: Date, default: null },
-    exports: { type: Map, of: String, default: {} },
-    createdAt: { type: Date, default: Date.now, index: true },
-    expiresAt: { type: Date, default: () => new Date(Date.now() + TTL_SECONDS * 1000) }
-  },
-  { versionKey: false }
-);
-
-LeadSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
-LeadSchema.index({ userId: 1, createdAt: -1 });
-LeadSchema.index({ jobId: 1 }, { unique: true });
-
-LeadSchema.statics.TTL_DAYS = TTL_DAYS;
-
-module.exports = mongoose.model('Lead', LeadSchema);
+    userId: { type: mongoose.Schema.Types.Obje
