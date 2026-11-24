@@ -928,6 +928,60 @@ class ProfileBuilder {
       }
     );
 
+    console.log(
+      '[ProfileBuilder] Description fields check',
+      {
+        jobId: job.jobId,
+        firstProfile: profiles[0]
+          ? {
+              companyName:
+                profiles[0]
+                  .company_name,
+
+              hasCompanyDescription:
+                Boolean(
+                  profiles[0]
+                    .companyDescription
+                ),
+
+              companyDescriptionLength:
+                (
+                  profiles[0]
+                    .companyDescription ||
+                  ''
+                ).length,
+
+              hasCompanySummary:
+                Boolean(
+                  profiles[0]
+                    .companySummary
+                ),
+
+              companySummaryLength:
+                (
+                  profiles[0]
+                    .companySummary ||
+                  ''
+                ).length,
+
+              companyDescriptionPreview:
+                (
+                  profiles[0]
+                    .companyDescription ||
+                  ''
+                ).slice(0, 200),
+
+              companySummaryPreview:
+                (
+                  profiles[0]
+                    .companySummary ||
+                  ''
+                ).slice(0, 200)
+            }
+          : null
+      }
+    );
+
     await searchJobRepository.updateProfileBuilderResult(
       job.jobId,
       {
