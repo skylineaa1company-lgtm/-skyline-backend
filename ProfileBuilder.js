@@ -1,6 +1,6 @@
 /**
  * ProfileBuilder.js
- * Layer 8: Formats Layer 7 research dossiers into structured 11-field company profiles.
+ * Layer 8: Formats Layer 7 research dossiers into structured company profiles.
  */
 
 const NOT_PUBLICLY_AVAILABLE =
@@ -326,6 +326,141 @@ function buildWhyItMatches(
     : `${dossier.company_name} matches the ICP based on the following evidence: ${explanation}.`;
 }
 
+function buildCompanyDescription(
+  dossier,
+  description,
+  industry,
+  city,
+  country,
+  officialWebsite,
+  supportingUrls
+) {
+  const companyName =
+    dossier.company_name ||
+    'This company';
+
+  const descriptionText =
+    description?.value || '';
+
+  const industryText =
+    industry?.value || '';
+
+  const locationText = [
+    city?.value || '',
+    country?.value || ''
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const paragraphs = [];
+
+  paragraphs.push(
+    `${companyName} is a company${
+      industryText
+        ? ` operating in the ${industryText} sector`
+        : ''
+    }${
+      locationText
+        ? ` based in ${locationText}`
+        : ''
+    }.`
+  );
+
+  if (descriptionText) {
+    paragraphs.push(
+      descriptionText
+    );
+  }
+
+  if (officialWebsite) {
+    paragraphs.push(
+      `More information about ${companyName} is available through its official website: ${officialWebsite}.`
+    );
+  }
+
+  if (
+    Array.isArray(
+      supportingUrls
+    ) &&
+    supportingUrls.length > 0
+  ) {
+    paragraphs.push(
+      `The information in this profile was researched using ${
+        supportingUrls.length
+      } supporting source${
+        supportingUrls.length === 1
+          ? ''
+          : 's'
+      }.`
+    );
+  }
+
+  return paragraphs
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+}
+
+function buildCompanySummary(
+  companyName,
+  description,
+  industry,
+  city,
+  country,
+  whyItMatches
+) {
+  const descriptionText =
+    description?.value || '';
+
+  const industryText =
+    industry?.value || '';
+
+  const locationText = [
+    city?.value || '',
+    country?.value || ''
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const firstSentences =
+    descriptionText
+      .split(/(?<=[.!?])\s+/)
+      .slice(0, 2)
+      .join(' ')
+      .trim();
+
+  const summaryParts = [];
+
+  if (firstSentences) {
+    summaryParts.push(
+      firstSentences
+    );
+  } else {
+    summaryParts.push(
+      `${companyName} is a company${
+        industryText
+          ? ` in the ${industryText} sector`
+          : ''
+      }${
+        locationText
+          ? ` based in ${locationText}`
+          : ''
+      }.`
+    );
+  }
+
+  if (whyItMatches) {
+    summaryParts.push(
+      whyItMatches
+    );
+  }
+
+  return summaryParts
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function validateDossier(dossier) {
   return Boolean(
     dossier &&
@@ -478,6 +613,27 @@ function buildProfile(
       icp
     );
 
+  const companyDescription =
+    buildCompanyDescription(
+      dossier,
+      description,
+      industry,
+      city,
+      country,
+      officialWebsite,
+      supportingUrls
+    );
+
+  const companySummary =
+    buildCompanySummary(
+      dossier.company_name,
+      description,
+      industry,
+      city,
+      country,
+      whyItMatches
+    );
+
   const missingRequiredFields =
     [];
 
@@ -563,8 +719,11 @@ function buildProfile(
     official_website:
       officialWebsite,
 
-    description:
-      description?.value || null,
+    companyDescription:
+      companyDescription || null,
+
+    companySummary:
+      companySummary || null,
 
     industry:
       industry?.value || null,
