@@ -547,10 +547,10 @@ function buildProfile(
   const supportingUrls =
     Array.from(
       new Set(
-        (
-          dossier.supporting_sources ||
-          []
-        )
+        [
+          officialWebsite,
+          ...(dossier.supporting_sources || [])
+        ]
           .map(normalizeSourceUrl)
           .filter(Boolean)
       )
@@ -559,6 +559,16 @@ function buildProfile(
   const fieldSources = {};
   const fieldEvidence = {};
   const fieldConfidence = {};
+
+  if (officialWebsite) {
+    fieldSources.official_website =
+      officialWebsite;
+
+    fieldEvidence.official_website =
+      `Official company website: ${officialWebsite}`;
+
+    fieldConfidence.official_website = 1;
+  }
 
   function recordField(
     fieldName,
@@ -787,7 +797,7 @@ function buildProfile(
         fieldConfidence,
 
       extraction_version:
-        'layer8_v1'
+        'layer8_v2'
     }
   };
 }
@@ -976,7 +986,22 @@ class ProfileBuilder {
                   profiles[0]
                     .companySummary ||
                   ''
-                ).slice(0, 200)
+                ).slice(0, 200),
+
+              supportingUrlCount:
+                (
+                  profiles[0]
+                    .supporting_urls ||
+                  []
+                ).length,
+
+              fieldSourceKeys:
+                Object.keys(
+                  profiles[0]
+                    .internal
+                    ?.field_sources ||
+                  {}
+                )
             }
           : null
       }
