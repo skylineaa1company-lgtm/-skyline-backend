@@ -547,12 +547,18 @@ function buildProfile(
       employeeCount?.value
     );
 
+  const supportingSources =
+    dossier.supporting_sources ||
+    dossier.findings
+      ?.supporting_sources ||
+    [];
+
   const supportingUrls =
     Array.from(
       new Set(
         [
           officialWebsite,
-          ...(dossier.supporting_sources || [])
+          ...supportingSources
         ]
           .map(normalizeSourceUrl)
           .filter(Boolean)
@@ -620,9 +626,19 @@ function buildProfile(
     employeeCount
   );
 
+  const icpMatchEvidence =
+    dossier.icp_match_evidence ||
+    dossier.findings
+      ?.icp_match_evidence ||
+    [];
+
   const whyItMatches =
     buildWhyItMatches(
-      dossier,
+      {
+        ...dossier,
+        icp_match_evidence:
+          icpMatchEvidence
+      },
       icp
     );
 
@@ -800,7 +816,7 @@ function buildProfile(
         fieldConfidence,
 
       extraction_version:
-        'layer8_v2'
+        'layer8_v3'
     }
   };
 }
