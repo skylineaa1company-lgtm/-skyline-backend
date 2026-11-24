@@ -121,6 +121,12 @@ function mapCompany(company) {
     description:
       company.description || '',
 
+    companyDescription:
+      company.companyDescription || '',
+
+    companySummary:
+      company.companySummary || '',
+
     industry: company.industry || '',
 
     city: company.city || '',
