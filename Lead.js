@@ -13,6 +13,14 @@ const CompanySchema = new mongoose.Schema(
     officialWebsite: { type: String, default: null },
     companyInformation: { type: String, default: '' },
     description: { type: String, default: '' },
+    companyDescription: {
+      type: String,
+      default: ''
+    },
+    companySummary: {
+      type: String,
+      default: ''
+    },
     industry: { type: String, default: '' },
     city: { type: String, default: '' },
     country: { type: String, default: '' },
