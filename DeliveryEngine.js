@@ -65,6 +65,89 @@ function normalizeSourceUrls(value) {
   return Array.from(new Set(urls));
 }
 
+function createSourceReference(
+  label,
+  url
+) {
+  if (!url || typeof url !== 'string') {
+    return null;
+  }
+
+  const cleanUrl = url.trim();
+
+  if (!cleanUrl) {
+    return null;
+  }
+
+  return {
+    label: label || 'Source',
+    url: cleanUrl
+  };
+}
+
+function buildSourceReferences(
+  company
+) {
+  const references = [];
+  const fieldSources =
+    company.internal?.field_sources || {};
+
+  const add = (label, url) => {
+    const reference = createSourceReference(
+      label,
+      url
+    );
+
+    if (
+      reference &&
+      !references.some(
+        (item) => item.url === reference.url
+      )
+    ) {
+      references.push(reference);
+    }
+  };
+
+  add(
+    'Official website source',
+    company.official_website
+  );
+
+  add(
+    'Contact page source',
+    fieldSources.business_email
+  );
+
+  add(
+    'Phone number source',
+    fieldSources.phone
+  );
+
+  add(
+    'Company size source',
+    fieldSources.employee_count
+  );
+
+  add(
+    'Company description source',
+    fieldSources.description
+  );
+
+  const supportingUrls =
+    Array.isArray(company.supporting_urls)
+      ? company.supporting_urls
+      : [];
+
+  supportingUrls.forEach((url, index) => {
+    add(
+      `Supporting source ${index + 1}`,
+      url
+    );
+  });
+
+  return references;
+}
+
 function mapCompany(company) {
   const employeeCount =
     company.employee_count;
@@ -179,6 +262,9 @@ function mapCompany(company) {
     sourceUrls: normalizeSourceUrls(
       company.supporting_urls
     ),
+
+    sourceReferences:
+      buildSourceReferences(company),
 
     fieldSources:
       company.internal?.field_sources ||
