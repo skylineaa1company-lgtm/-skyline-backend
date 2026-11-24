@@ -305,14 +305,17 @@ function buildWhyItMatches(
         typeof item === 'string' &&
         item.trim()
     )
-    .slice(0, 4);
+    .slice(0, 5);
 
-  const explanation =
-    matchedParts.join('; ');
-
-  if (!explanation) {
+  if (matchedParts.length === 0) {
     return null;
   }
+
+  const bulletPoints = matchedParts
+    .map(
+      (item) => `- ${item.trim()}`
+    )
+    .join('\n');
 
   const context = [
     industry,
@@ -322,8 +325,8 @@ function buildWhyItMatches(
     .join(' and ');
 
   return context
-    ? `${dossier.company_name} matches the ICP based on evidence for ${context}: ${explanation}.`
-    : `${dossier.company_name} matches the ICP based on the following evidence: ${explanation}.`;
+    ? `${dossier.company_name} matches the ICP based on evidence for ${context}:\n\n${bulletPoints}`
+    : `${dossier.company_name} matches the ICP based on the following evidence:\n\n${bulletPoints}`;
 }
 
 function buildCompanyDescription(
@@ -1001,7 +1004,14 @@ class ProfileBuilder {
                     .internal
                     ?.field_sources ||
                   {}
-                )
+                ),
+
+              whyItMatchesPreview:
+                (
+                  profiles[0]
+                    .why_it_matches ||
+                  ''
+                ).slice(0, 500)
             }
           : null
       }
