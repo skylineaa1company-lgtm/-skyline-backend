@@ -5,7 +5,8 @@ const express = require('express');
 const router = express.Router();
 const { requireAdmin } = require('./adminAuth');
 const User = require('./User');
-const Lead = require('./Lead'); // ✅ Import Lead model
+const Lead = require('./Lead');
+const SearchJob = require('./SearchJob'); // ✅ Import SearchJob
 
 // All routes require admin
 router.use(requireAdmin);
@@ -109,7 +110,7 @@ router.get('/stats', async (req, res) => {
     
     const loginTrendPct = pctChange(currentLogins, prevLogins);
 
-    // ✅ REAL RESEARCH REQUESTS TRACKING
+    // Real Research Requests Tracking
     const currentRequests = await Lead.countDocuments({ 
       createdAt: { $gte: from, $lt: to } 
     });
@@ -122,6 +123,39 @@ router.get('/stats', async (req, res) => {
     }
     
     const requestTrendPct = pctChange(currentRequests, prevRequests);
+
+    // ✅ REAL SUCCESS & FAILURE RATE TRACKING
+    const currentCompleted = await SearchJob.countDocuments({ 
+      status: 'completed',
+      createdAt: { $gte: from, $lt: to } 
+    });
+
+    const currentFailed = await SearchJob.countDocuments({ 
+      status: 'failed',
+      createdAt: { $gte: from, $lt: to } 
+    });
+
+    const totalJobs = currentCompleted + currentFailed;
+    const successRate = totalJobs > 0 ? (currentCompleted / totalJobs) * 100 : 0;
+    const failureRate = totalJobs > 0 ? (currentFailed / totalJobs) * 100 : 0;
+
+    // Previous period for trends
+    let prevCompleted = 0;
+    let prevFailed = 0;
+    if (prevFrom && prevTo) {
+      prevCompleted = await SearchJob.countDocuments({ 
+        status: 'completed',
+        createdAt: { $gte: prevFrom, $lt: prevTo } 
+      });
+      prevFailed = await SearchJob.countDocuments({ 
+        status: 'failed',
+        createdAt: { $gte: prevFrom, $lt: prevTo } 
+      });
+    }
+
+    const prevTotalJobs = prevCompleted + prevFailed;
+    const prevSuccessRate = prevTotalJobs > 0 ? (prevCompleted / prevTotalJobs) * 100 : 0;
+    const prevFailureRate = prevTotalJobs > 0 ? (prevFailed / prevTotalJobs) * 100 : 0;
 
     res.json({
       ok: true,
@@ -141,6 +175,14 @@ router.get('/stats', async (req, res) => {
         value: currentRequests,
         trendPct: Number(requestTrendPct.toFixed(1)),
         prevValue: prevRequests,
+      },
+      successRate: {
+        value: Number(successRate.toFixed(1)),
+        trendPct: Number(pctChange(successRate, prevSuccessRate).toFixed(1)),
+      },
+      failureRate: {
+        value: Number(failureRate.toFixed(1)),
+        trendPct: Number(pctChange(failureRate, prevFailureRate).toFixed(1)),
       },
     });
   } catch (err) {
