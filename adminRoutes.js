@@ -87,12 +87,26 @@ router.get('/stats', async (req, res) => {
     const currentQuery = from ? { createdAt: { $gte: from, $lt: to } } : {};
     const totalUsers = await User.countDocuments(currentQuery);
 
-    // Previous period comparison
+    // Previous period comparison for users
     let prevTotal = 0;
     if (prevFrom && prevTo) {
       prevTotal = await User.countDocuments({ createdAt: { $gte: prevFrom, $lt: prevTo } });
     }
     const trendPct = pctChange(totalUsers, prevTotal);
+
+    // ✅ REAL LOGIN TRACKING
+    const currentLogins = await User.countDocuments({ 
+      lastLogin: { $gte: from, $lt: to } 
+    });
+
+    let prevLogins = 0;
+    if (prevFrom && prevTo) {
+      prevLogins = await User.countDocuments({ 
+        lastLogin: { $gte: prevFrom, $lt: prevTo } 
+      });
+    }
+    
+    const loginTrendPct = pctChange(currentLogins, prevLogins);
 
     res.json({
       ok: true,
@@ -102,6 +116,11 @@ router.get('/stats', async (req, res) => {
         value: totalUsers,
         trendPct: Number(trendPct.toFixed(1)),
         prevValue: prevTotal,
+      },
+      logins: {
+        value: currentLogins,
+        trendPct: Number(loginTrendPct.toFixed(1)),
+        prevValue: prevLogins,
       },
     });
   } catch (err) {
