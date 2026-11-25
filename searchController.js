@@ -1,3 +1,5 @@
+Let's start give me the complete searchController.js code updated 
+
 // searchController.js
 const { generateFreeResponse } = require('./Free');
 const { resolveUserId } = require('./auth');
@@ -93,8 +95,7 @@ const handleLeadsPaginated = async (req, res) => {
                 total: 0,
                 page,
                 pageSize,
-                hasMore: false,
-                jobId: null
+                hasMore: false
             });
         }
 
@@ -103,12 +104,11 @@ const handleLeadsPaginated = async (req, res) => {
         const end = start + pageSize;
         const pageCompanies = lead.companies.slice(start, end);
 
-        console.log(`[LeadsPaginated] total=${total} returning ${pageCompanies.length} (start=${start} end=${end}) jobId=${lead.jobId}`);
+        console.log(`[LeadsPaginated] total=${total} returning ${pageCompanies.length} (start=${start} end=${end})`);
 
         return res.json({
             success: true,
             query: lead.query,
-            jobId: lead.jobId,
             companies: pageCompanies,
             total,
             page,
