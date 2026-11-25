@@ -93,7 +93,8 @@ const handleLeadsPaginated = async (req, res) => {
                 total: 0,
                 page,
                 pageSize,
-                hasMore: false
+                hasMore: false,
+                jobId: null
             });
         }
 
@@ -102,11 +103,12 @@ const handleLeadsPaginated = async (req, res) => {
         const end = start + pageSize;
         const pageCompanies = lead.companies.slice(start, end);
 
-        console.log(`[LeadsPaginated] total=${total} returning ${pageCompanies.length} (start=${start} end=${end})`);
+        console.log(`[LeadsPaginated] total=${total} returning ${pageCompanies.length} (start=${start} end=${end}) jobId=${lead.jobId}`);
 
         return res.json({
             success: true,
             query: lead.query,
+            jobId: lead.jobId,
             companies: pageCompanies,
             total,
             page,
