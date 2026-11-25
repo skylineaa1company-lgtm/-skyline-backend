@@ -1,6 +1,9 @@
 /**
  * ProfileBuilder.js
  * Layer 8: Formats Layer 7 research dossiers into structured company profiles.
+ *
+ * Uses ContactEnrichment data only when DeepResearcher did not find
+ * an email or phone number.
  */
 
 const NOT_PUBLICLY_AVAILABLE =
@@ -473,9 +476,109 @@ function validateDossier(dossier) {
   );
 }
 
+function createEnrichmentLookup(
+  contactEnrichmentResult
+) {
+  const lookup = new Map();
+
+  const companies =
+    contactEnrichmentResult?.companies;
+
+  if (
+    !Array.isArray(companies)
+  ) {
+    return lookup;
+  }
+
+  for (const company of companies) {
+    if (!company) {
+      continue;
+    }
+
+    if (company.candidate_id) {
+      lookup.set(
+        `candidate:${company.candidate_id}`,
+        company
+      );
+    }
+
+    if (
+      company.canonical_company_id
+    ) {
+      lookup.set(
+        `canonical:${company.canonical_company_id}`,
+        company
+      );
+    }
+
+    if (company.company_name) {
+      lookup.set(
+        `name:${company.company_name
+          .toLowerCase()
+          .trim()}`,
+        company
+      );
+    }
+  }
+
+  return lookup;
+}
+
+function findEnrichmentCompany(
+  enrichmentLookup,
+  dossier
+) {
+  if (
+    !enrichmentLookup ||
+    enrichmentLookup.size === 0
+  ) {
+    return null;
+  }
+
+  if (dossier.candidate_id) {
+    const byCandidate =
+      enrichmentLookup.get(
+        `candidate:${dossier.candidate_id}`
+      );
+
+    if (byCandidate) {
+      return byCandidate;
+    }
+  }
+
+  if (
+    dossier.canonical_company_id
+  ) {
+    const byCanonical =
+      enrichmentLookup.get(
+        `canonical:${dossier.canonical_company_id}`
+      );
+
+    if (byCanonical) {
+      return byCanonical;
+    }
+  }
+
+  if (dossier.company_name) {
+    const byName =
+      enrichmentLookup.get(
+        `name:${dossier.company_name
+          .toLowerCase()
+          .trim()}`
+      );
+
+    if (byName) {
+      return byName;
+    }
+  }
+
+  return null;
+}
+
 function buildProfile(
   dossier,
-  icp
+  icp,
+  enrichmentCompany
 ) {
   const findings =
     dossier.findings || {};
@@ -528,7 +631,7 @@ function buildProfile(
           ?.value
     );
 
-  const normalizedEmail =
+  let normalizedEmail =
     businessEmail &&
     isValidEmail(
       businessEmail.value
@@ -536,11 +639,81 @@ function buildProfile(
       ? businessEmail.value.trim()
       : null;
 
-  const normalizedPhone =
+  let normalizedPhone =
     normalizePhone(
       phone?.value,
       country?.value
     );
+
+  let emailSourceUrl =
+    businessEmail?.source_url || null;
+
+  let phoneSourceUrl =
+    phone?.source_url || null;
+
+  let emailStatus = normalizedEmail
+    ? businessEmail?.status ||
+      'unverified'
+    : 'not_found';
+
+  let phoneStatus = normalizedPhone
+    ? 'found'
+    : 'not_found';
+
+  let enrichmentStatus =
+    enrichmentCompany
+      ?.enrichment_status ||
+    'no_enrichment_needed';
+
+  if (
+    !normalizedEmail &&
+    enrichmentCompany?.email &&
+    isValidEmail(
+      enrichmentCompany.email
+    )
+  ) {
+    normalizedEmail =
+      enrichmentCompany.email.trim();
+
+    emailSourceUrl =
+      enrichmentCompany.emailSourceUrl ||
+      null;
+
+    emailStatus =
+      enrichmentCompany.emailStatus ||
+      'unverified';
+
+    enrichmentStatus =
+      enrichmentCompany.enrichment_status ||
+      'email_added';
+  }
+
+  if (
+    !normalizedPhone &&
+    enrichmentCompany?.phone
+  ) {
+    normalizedPhone = normalizePhone(
+      enrichmentCompany.phone,
+      country?.value
+    );
+
+    phoneSourceUrl =
+      enrichmentCompany.phoneSourceUrl ||
+      null;
+
+    phoneStatus = normalizedPhone
+      ? 'found'
+      : 'not_found';
+
+    if (
+      normalizedPhone &&
+      enrichmentStatus ===
+        'no_enrichment_needed'
+    ) {
+      enrichmentStatus =
+        'phone_added';
+    }
+  }
 
   const employeeCountResult =
     normalizeEmployeeCount(
@@ -558,7 +731,9 @@ function buildProfile(
       new Set(
         [
           officialWebsite,
-          ...supportingSources
+          ...supportingSources,
+          emailSourceUrl,
+          phoneSourceUrl
         ]
           .map(normalizeSourceUrl)
           .filter(Boolean)
@@ -614,12 +789,27 @@ function buildProfile(
     country
   );
 
-  recordField(
-    'business_email',
-    businessEmail
-  );
+  if (normalizedEmail) {
+    fieldSources.business_email =
+      emailSourceUrl;
 
-  recordField('phone', phone);
+    fieldEvidence.business_email =
+      `Business email found: ${normalizedEmail}`;
+
+    fieldConfidence.business_email =
+      businessEmail?.confidence || 0.7;
+  }
+
+  if (normalizedPhone) {
+    fieldSources.phone =
+      phoneSourceUrl;
+
+    fieldEvidence.phone =
+      `Business phone number found: ${normalizedPhone}`;
+
+    fieldConfidence.phone =
+      phone?.confidence || 0.7;
+  }
 
   recordField(
     'employee_count',
@@ -728,6 +918,10 @@ function buildProfile(
     );
   }
 
+  const hasDirectContact = Boolean(
+    normalizedEmail || normalizedPhone
+  );
+
   const profileStatus =
     missingRequiredFields.length ===
     0
@@ -766,9 +960,22 @@ function buildProfile(
       normalizedEmail ||
       NOT_PUBLICLY_AVAILABLE,
 
+    email_status: emailStatus,
+
+    email_source_url:
+      emailSourceUrl,
+
     phone:
       normalizedPhone ||
       NOT_PUBLICLY_AVAILABLE,
+
+    phone_status: phoneStatus,
+
+    phone_source_url:
+      phoneSourceUrl,
+
+    has_direct_contact:
+      hasDirectContact,
 
     employee_count:
       employeeCountResult
@@ -806,6 +1013,9 @@ function buildProfile(
         dossier.research_status ||
         'unknown',
 
+      contact_enrichment_status:
+        enrichmentStatus,
+
       field_sources:
         fieldSources,
 
@@ -816,7 +1026,7 @@ function buildProfile(
         fieldConfidence,
 
       extraction_version:
-        'layer8_v3'
+        'layer8_v4'
     }
   };
 }
@@ -842,13 +1052,23 @@ class ProfileBuilder {
 
     const icp = job?.icp;
 
+    const contactEnrichmentResult =
+      job?.contactEnrichmentResult;
+
+    const enrichmentLookup =
+      createEnrichmentLookup(
+        contactEnrichmentResult
+      );
+
     console.log(
       '[ProfileBuilder] buildProfiles() called',
       {
         jobId: job?.jobId,
         dossierCount:
           dossiers.length,
-        hasIcp: Boolean(icp)
+        hasIcp: Boolean(icp),
+        hasContactEnrichment:
+          enrichmentLookup.size > 0
       }
     );
 
@@ -902,11 +1122,19 @@ class ProfileBuilder {
 
     const profiles =
       validDossiers.map(
-        (dossier) =>
-          buildProfile(
+        (dossier) => {
+          const enrichmentCompany =
+            findEnrichmentCompany(
+              enrichmentLookup,
+              dossier
+            );
+
+          return buildProfile(
             dossier,
-            icp
-          )
+            icp,
+            enrichmentCompany
+          );
+        }
       );
 
     const readyForValidation =
@@ -1013,6 +1241,29 @@ class ProfileBuilder {
                     .supporting_urls ||
                   []
                 ).length,
+
+              email:
+                profiles[0]
+                  .business_email,
+
+              emailStatus:
+                profiles[0]
+                  .email_status,
+
+              phone:
+                profiles[0].phone,
+
+              phoneStatus:
+                profiles[0]
+                  .phone_status,
+
+              hasDirectContact:
+                profiles[0]
+                  .has_direct_contact,
+
+              contactEnrichmentStatus:
+                profiles[0].internal
+                  ?.contact_enrichment_status,
 
               fieldSourceKeys:
                 Object.keys(
