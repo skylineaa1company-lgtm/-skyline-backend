@@ -84,6 +84,11 @@ const SearchJobSchema = new mongoose.Schema(
       default: {}
     },
 
+    contactEnrichmentResult: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {}
+    },
+
     profileBuilderResult: {
       type: mongoose.Schema.Types.Mixed,
       default: {}
