@@ -18,7 +18,6 @@ const REQUIRED_FIELDS = [
   'industry',
   'city',
   'country',
-  'business_email',
   'why_it_matches',
   'supporting_urls',
   'last_verified'
@@ -94,6 +93,22 @@ function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
     value.trim()
   );
+}
+
+function isValidPhone(value) {
+  if (
+    !value ||
+    typeof value !== 'string'
+  ) {
+    return false;
+  }
+
+  const digits = value.replace(
+    /[^\d]/g,
+    ''
+  );
+
+  return digits.length >= 7;
 }
 
 function isValidTimestamp(value) {
@@ -207,6 +222,33 @@ async function checkEmailDomain(
   }
 }
 
+function hasDirectContact(
+  profile
+) {
+  const hasEmail = Boolean(
+    profile.business_email &&
+    profile.business_email !==
+      'Not publicly available' &&
+    isValidEmail(
+      profile.business_email
+    )
+  );
+
+  const hasPhone = Boolean(
+    profile.phone &&
+    profile.phone !==
+      'Not publicly available' &&
+    isValidPhone(profile.phone)
+  );
+
+  return {
+    hasEmail,
+    hasPhone,
+    hasDirectContact:
+      hasEmail || hasPhone
+  };
+}
+
 function hasRequiredFields(
   profile
 ) {
@@ -228,10 +270,22 @@ function hasRequiredFields(
     }
   }
 
+  const contact =
+    hasDirectContact(profile);
+
+  if (
+    !contact.hasDirectContact
+  ) {
+    missing.push(
+      'direct_contact_information'
+    );
+  }
+
   return {
     complete:
       missing.length === 0,
-    missing_fields: missing
+    missing_fields: missing,
+    contact
   };
 }
 
@@ -429,6 +483,7 @@ function calculateQualityScore({
   sourceEvidence,
   websiteCheck,
   emailCheck,
+  contact,
   icpFit,
   lastVerified
 }) {
@@ -452,8 +507,19 @@ function calculateQualityScore({
     score += 0.25;
   }
 
-  if (emailCheck.valid) {
+  if (contact.hasEmail) {
     score += 0.1;
+  }
+
+  if (contact.hasPhone) {
+    score += 0.05;
+  }
+
+  if (
+    contact.hasEmail &&
+    contact.hasPhone
+  ) {
+    score += 0.05;
   }
 
   if (
@@ -478,7 +544,10 @@ function calculateQualityScore({
   }
 
   return Number(
-    score.toFixed(2)
+    Math.min(
+      score,
+      1
+    ).toFixed(2)
   );
 }
 
@@ -577,6 +646,9 @@ class ValidationScoringEngine {
         hasRequiredFields(
           profile
         );
+
+      const contact =
+        completeness.contact;
 
       const domain =
         normalizeDomain(
@@ -677,15 +749,44 @@ class ValidationScoringEngine {
         continue;
       }
 
+      if (
+        !contact.hasDirectContact
+      ) {
+        console.log(
+          '[ValidationScoringEngine] Profile rejected: no direct contact information',
+          {
+            company:
+              profile.company_name,
+            email:
+              profile.business_email,
+            phone:
+              profile.phone
+          }
+        );
+
+        rejected.push(
+          createValidationRecord(
+            profile,
+            'rejected',
+            0,
+            0,
+            {
+              reason:
+                'no_email_or_phone_found'
+            }
+          )
+        );
+
+        continue;
+      }
+
       const websiteCheck =
         await checkWebsite(
           profile.official_website
         );
 
       const emailCheck =
-        isValidEmail(
-          profile.business_email
-        )
+        contact.hasEmail
           ? await checkEmailDomain(
               profile.business_email
             )
@@ -725,6 +826,7 @@ class ValidationScoringEngine {
                 websiteCheck,
               email_check:
                 emailCheck,
+              contact,
               icp_fit: icpFit,
               reason:
                 'icp_hard_fail'
@@ -741,6 +843,7 @@ class ValidationScoringEngine {
           sourceEvidence,
           websiteCheck,
           emailCheck,
+          contact,
           icpFit,
           lastVerified:
             profile.last_verified
@@ -755,6 +858,7 @@ class ValidationScoringEngine {
             websiteCheck,
           email_check:
             emailCheck,
+          contact,
           icp_fit: icpFit
         };
 
