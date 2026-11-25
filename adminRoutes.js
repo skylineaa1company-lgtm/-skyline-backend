@@ -64,6 +64,22 @@ function pctChange(current, previous) {
   return ((current - previous) / previous) * 100;
 }
 
+// Helper for "Time Ago" (e.g., "2h ago")
+function getTimeAgo(date) {
+  const seconds = Math.floor((new Date() - date) / 1000);
+  let interval = seconds / 31536000;
+  if (interval > 1) return Math.floor(interval) + "y ago";
+  interval = seconds / 2592000;
+  if (interval > 1) return Math.floor(interval) + "mo ago";
+  interval = seconds / 86400;
+  if (interval > 1) return Math.floor(interval) + "d ago";
+  interval = seconds / 3600;
+  if (interval > 1) return Math.floor(interval) + "h ago";
+  interval = seconds / 60;
+  if (interval > 1) return Math.floor(interval) + "m ago";
+  return "Just now";
+}
+
 /* ─────────── routes ─────────── */
 
 // Verify current session is admin
@@ -207,6 +223,37 @@ router.get('/stats', async (req, res) => {
   } catch (err) {
     console.error('[admin /stats] error:', err?.message || err);
     res.status(500).json({ ok: false, error: 'Failed to load stats' });
+  }
+});
+
+// GET /api/admin/feedback — Fetch all feedback for the dashboard table
+router.get('/feedback', async (req, res) => {
+  try {
+    // Fetch leads that have a rating, sorted by newest feedback first
+    const feedbacks = await Lead.find({ 
+      rating: { $exists: true, $ne: null } 
+    })
+    .sort({ feedbackCreatedAt: -1 })
+    .limit(50) // Limit to last 50 for performance
+    .select('userId query rating feedbackComment feedbackStatus feedbackCreatedAt jobId')
+    .populate('userId', 'username fullName'); // Get user details
+
+    // Format the data for the frontend table
+    const formattedFeedback = feedbacks.map(lead => ({
+      id: lead._id,
+      jobId: lead.jobId,
+      rating: lead.rating,
+      user: lead.userId?.username || lead.userId?.fullName || 'Unknown',
+      query: lead.query,
+      comment: lead.feedbackComment || '',
+      status: lead.feedbackStatus || 'pending',
+      time: lead.feedbackCreatedAt ? getTimeAgo(lead.feedbackCreatedAt) : 'Just now'
+    }));
+
+    res.json({ ok: true, feedback: formattedFeedback });
+  } catch (err) {
+    console.error('[admin /feedback] error:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Failed to load feedback' });
   }
 });
 
