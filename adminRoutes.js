@@ -6,7 +6,7 @@ const router = express.Router();
 const { requireAdmin } = require('./adminAuth');
 const User = require('./User');
 const Lead = require('./Lead');
-const SearchJob = require('./SearchJob'); // ✅ Import SearchJob
+const SearchJob = require('./SearchJob');
 
 // All routes require admin
 router.use(requireAdmin);
@@ -124,7 +124,21 @@ router.get('/stats', async (req, res) => {
     
     const requestTrendPct = pctChange(currentRequests, prevRequests);
 
-    // ✅ REAL SUCCESS & FAILURE RATE TRACKING
+    // ✅ REAL DAILY SIGNUPS TRACKING
+    const currentSignups = await User.countDocuments({ 
+      createdAt: { $gte: from, $lt: to } 
+    });
+
+    let prevSignups = 0;
+    if (prevFrom && prevTo) {
+      prevSignups = await User.countDocuments({ 
+        createdAt: { $gte: prevFrom, $lt: prevTo } 
+      });
+    }
+    
+    const signupTrendPct = pctChange(currentSignups, prevSignups);
+
+    // Real Success & Failure Rate Tracking
     const currentCompleted = await SearchJob.countDocuments({ 
       status: 'completed',
       createdAt: { $gte: from, $lt: to } 
@@ -165,6 +179,11 @@ router.get('/stats', async (req, res) => {
         value: totalUsers,
         trendPct: Number(trendPct.toFixed(1)),
         prevValue: prevTotal,
+      },
+      signups: {
+        value: currentSignups,
+        trendPct: Number(signupTrendPct.toFixed(1)),
+        prevValue: prevSignups,
       },
       logins: {
         value: currentLogins,
