@@ -104,6 +104,17 @@ const LeadSchema = new mongoose.Schema(
     },
     completedAt: { type: Date, default: null },
     exports: { type: Map, of: String, default: {} },
+    
+    // ✅ FEEDBACK FIELDS
+    rating: { type: Number, min: 1, max: 5, default: null, index: true },
+    feedbackComment: { type: String, default: '', trim: true },
+    feedbackStatus: { 
+      type: String, 
+      enum: ['pending', 'reviewed', 'archived'], 
+      default: 'pending' 
+    },
+    feedbackCreatedAt: { type: Date, default: null },
+
     createdAt: { type: Date, default: Date.now, index: true },
     expiresAt: { type: Date, default: () => new Date(Date.now() + TTL_SECONDS * 1000) }
   },
