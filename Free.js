@@ -10,6 +10,7 @@ const DiscoveryEngine = require('./DiscoveryEngine');
 const DeduplicationEngine = require('./DeduplicationEngine');
 const IcpScreener = require('./IcpScreener');
 const DeepResearcher = require('./DeepResearcher');
+const ContactEnrichment = require('./ContactEnrichment');
 const ProfileBuilder = require('./ProfileBuilder');
 const ValidationScoringEngine = require('./ValidationScoringEngine');
 const DeliveryEngine = require('./DeliveryEngine');
@@ -152,6 +153,21 @@ const jobRepository = {
       { new: true }
     ),
 
+  updateContactEnrichmentResult: async (
+    jobId,
+    data
+  ) =>
+    await SearchJob.findOneAndUpdate(
+      { jobId },
+      {
+        $set: {
+          ...data,
+          updatedAt: new Date()
+        }
+      },
+      { new: true }
+    ),
+
   updateProfileBuilderResult: async (
     jobId,
     data
@@ -224,6 +240,7 @@ function isLayerSuccess(result) {
     'deduplication_complete',
     'screening_complete',
     'research_complete',
+    'contact_enrichment_complete',
     'profile_complete',
     'validation_complete',
     'delivery_complete'
@@ -255,6 +272,7 @@ function logLayerResult(
             result?.uniqueCount ||
             result?.approvedCount ||
             result?.researchedCount ||
+            result?.enrichedCount ||
             result?.profileCount ||
             result?.finalDeliveryCount ||
             result?.companiesDelivered
@@ -708,6 +726,51 @@ async function generateFreeResponse(
     );
 
     // ──────────────────────────────────────────────
+    // LAYER 7.5: CONTACT ENRICHMENT
+    // ──────────────────────────────────────────────
+    console.log(
+      '[Layer7.5] Starting Contact Enrichment:',
+      jobId
+    );
+
+    const jobAfterResearch =
+      await getJob(jobId);
+
+    let contactEnrichmentResult = null;
+
+    try {
+      contactEnrichmentResult =
+        await ContactEnrichment.enrich(
+          {
+            ...jobAfterResearch,
+            icp
+          },
+          {
+            searchJobRepository:
+              jobRepository
+          }
+        );
+
+      logLayerResult(
+        'Layer7.5',
+        contactEnrichmentResult
+      );
+    } catch (enrichmentError) {
+      console.error(
+        '[Layer7.5] Contact enrichment failed, continuing with original research data:',
+        enrichmentError
+      );
+
+      contactEnrichmentResult = {
+        status: 'failed',
+        code:
+          'CONTACT_ENRICHMENT_FAILED',
+        message:
+          enrichmentError.message
+      };
+    }
+
+    // ──────────────────────────────────────────────
     // LAYER 8: PROFILE BUILDER
     // ──────────────────────────────────────────────
     console.log(
@@ -715,13 +778,13 @@ async function generateFreeResponse(
       jobId
     );
 
-    const jobAfterResearch =
+    const jobAfterEnrichment =
       await getJob(jobId);
 
     const profileBuilderResult =
       await ProfileBuilder.buildProfiles(
         {
-          ...jobAfterResearch,
+          ...jobAfterEnrichment,
           icp
         },
         {
