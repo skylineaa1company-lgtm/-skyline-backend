@@ -116,8 +116,11 @@ router.get('/google/callback',
     session: false,
     failureRedirect: `${process.env.BACKEND_URL || 'https://skyline-backend-8s0b.onrender.com'}/api/auth/google/failure`
   }),
-  (req, res) => {
+  async (req, res) => { // ✅ Made async
     res.clearCookie('google_fail_count');
+
+    // ✅ RECORD LOGIN TIME
+    await User.findByIdAndUpdate(req.user._id, { lastLogin: new Date() });
 
     const token = jwt.sign(
       { userId: req.user._id, email: req.user.email },
@@ -245,6 +248,9 @@ router.post('/login', async (req, res) => {
     if (!isMatch) {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
+
+    // ✅ RECORD LOGIN TIME
+    await User.findByIdAndUpdate(user._id, { lastLogin: new Date() });
 
     const token = jwt.sign(
       { userId: user._id, email: user.email },
