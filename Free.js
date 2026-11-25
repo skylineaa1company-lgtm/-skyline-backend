@@ -81,17 +81,40 @@ const jobRepository = {
   updateJobStatus: async (
     jobId,
     status
-  ) =>
-    await SearchJob.findOneAndUpdate(
-      { jobId },
-      {
-        $set: {
-          status,
-          updatedAt: new Date()
+  ) => {
+    const updatedJob =
+      await SearchJob.findOneAndUpdate(
+        { jobId },
+        {
+          $set: {
+            status,
+            updatedAt: new Date()
+          }
+        },
+        {
+          new: true,
+          writeConcern: {
+            w: 'majority'
+          }
         }
-      },
-      { new: true }
-    ),
+      );
+
+    if (!updatedJob) {
+      throw new Error(
+        `Could not save status "${status}": SearchJob ${jobId} was not found.`
+      );
+    }
+
+    console.log(
+      '[SearchJob] Status saved:',
+      {
+        jobId,
+        status
+      }
+    );
+
+    return updatedJob;
+  },
 
   updateDiscoveryResult: async (
     jobId,
@@ -322,6 +345,11 @@ async function generateFreeResponse(
         }
       );
 
+    // Capture the job ID immediately, including validation
+    // responses that may already contain a saved job.
+    jobId =
+      validation.job?.jobId || null;
+
     console.log(
       '[Layer1] Result:',
       JSON.stringify(
@@ -353,9 +381,6 @@ async function generateFreeResponse(
         }
       };
     }
-
-    jobId =
-      validation.job.jobId;
 
     const searchBrief =
       validation.job.query;
@@ -943,6 +968,8 @@ async function generateFreeResponse(
       };
     }
 
+    // Save completed status BEFORE sending
+    // the final result to the frontend.
     await jobRepository.updateJobStatus(
       jobId,
       'completed'
@@ -992,27 +1019,61 @@ async function generateFreeResponse(
   } catch (error) {
     console.error(
       '[Orchestrator] Pipeline failed:',
-      error
+      {
+        jobId,
+        message: error?.message,
+        stack: error?.stack
+      }
     );
 
-    progressEmitter.failed(
-      'Something went wrong while processing your company search.'
-    );
+    let failureSaved = false;
 
+    // Save the failure BEFORE notifying the frontend.
     if (jobId) {
       try {
         await jobRepository.updateJobStatus(
           jobId,
           'failed'
         );
-      } catch (
-        updateError
-      ) {
+
+        failureSaved = true;
+      } catch (updateError) {
         console.error(
-          '[Orchestrator] Failed to update job status:',
-          updateError
+          '[Orchestrator] CRITICAL: Failed to persist search failure:',
+          {
+            jobId,
+            pipelineError:
+              error?.message,
+            persistenceError:
+              updateError?.message,
+            stack:
+              updateError?.stack
+          }
         );
       }
+    } else {
+      console.error(
+        '[Orchestrator] Search failed before a job ID was available. No SearchJob failure could be saved.',
+        {
+          message: error?.message
+        }
+      );
+    }
+
+    // Notification errors must not prevent the failure response.
+    try {
+      progressEmitter.failed(
+        'Something went wrong while processing your company search.'
+      );
+    } catch (notificationError) {
+      console.error(
+        '[Orchestrator] Failed to notify frontend:',
+        {
+          jobId,
+          message:
+            notificationError?.message
+        }
+      );
     }
 
     return {
@@ -1021,8 +1082,10 @@ async function generateFreeResponse(
       meta: {
         status: 'failed',
         jobId,
+        failureSaved,
         error:
-          error.message
+          error?.message ||
+          'Unknown pipeline error'
       }
     };
   }
