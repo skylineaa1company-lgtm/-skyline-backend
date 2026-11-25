@@ -114,13 +114,15 @@ function buildSourceReferences(
   );
 
   add(
-    'Contact page source',
-    fieldSources.business_email
+    'Email source',
+    company.email_source_url ||
+      fieldSources.business_email
   );
 
   add(
     'Phone number source',
-    fieldSources.phone
+    company.phone_source_url ||
+      fieldSources.phone
   );
 
   add(
@@ -173,18 +175,23 @@ function mapCompany(company) {
   );
 
   const emailStatus = email
-    ? company.email_validation_status ===
-      'valid'
+    ? company.email_status ||
+      company.email_validation_status ===
+        'valid'
       ? 'verified'
       : company.email_validation_status ===
         'risky'
         ? 'unverified'
-        : 'domain_verified'
+        : 'unverified'
     : 'not_found';
 
   const phone = normalizePhone(
     company.phone
   );
+
+  const phoneStatus = phone
+    ? company.phone_status || 'found'
+    : 'not_found';
 
   return {
     candidateId:
@@ -231,22 +238,33 @@ function mapCompany(company) {
       company.email_quality || null,
 
     emailSourceUrl:
+      company.email_source_url ||
       company.internal?.field_sources
-        ?.business_email || null,
+        ?.business_email ||
+      null,
 
     verificationStatus:
       company.email_validation_status ||
+      company.email_status ||
       null,
 
     phoneNumber: phone,
 
-    phoneStatus: phone
-      ? 'verified'
-      : 'not_found',
+    phoneStatus,
 
     phoneSourceUrl:
+      company.phone_source_url ||
       company.internal?.field_sources
-        ?.phone || null,
+        ?.phone ||
+      null,
+
+    hasDirectContact:
+      Boolean(email || phone),
+
+    contactEnrichmentStatus:
+      company.internal
+        ?.contact_enrichment_status ||
+      'no_enrichment_needed',
 
     companySize,
 
