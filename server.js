@@ -10,6 +10,7 @@ const industryRoutes = require('./industryRoutes');
 const searchRoutes = require('./searchRoutes');
 const leadRoutes = require('./leadRoutes');
 const historyRoutes = require('./historyRoutes');
+const adminRoutes = require('./adminRoutes');   // ⭐ NEW
 
 // ⭐ Paddle imports
 const { handlePaddleWebhook } = require('./paddleWebhook');
@@ -22,6 +23,7 @@ app.use(cors({
   origin: [
     'https://skylineapp-frontend.vercel.app', // ✅ Your current live frontend
     process.env.FRONTEND_URL || 'https://skylineai-app.vercel.app', // Fallback/Env var
+    'https://controlsystem-roan.vercel.app',  // ⭐ NEW — control system
     'http://localhost:3000',
     'http://localhost:5500',
   ],
@@ -74,6 +76,7 @@ app.use('/api/industries', industryRoutes);
 app.use('/api/search', searchRoutes);
 app.use('/api/leads', leadRoutes);
 app.use('/api/history', historyRoutes);
+app.use('/api/admin', adminRoutes);   // ⭐ NEW
 app.use('/api/subscription', subscriptionRoutes);
 
 // Basic health check
