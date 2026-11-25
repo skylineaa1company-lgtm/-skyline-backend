@@ -45,6 +45,14 @@ const userSchema = new mongoose.Schema({
   },
 
   // ═══════════════════════════════════════════
+  // ✅ LOGIN TRACKING
+  // ═══════════════════════════════════════════
+  lastLogin: {
+    type: Date,
+    default: null
+  },
+
+  // ═══════════════════════════════════════════
   // ✅ PADDLE SUBSCRIPTION FIELDS (NEW)
   // ═══════════════════════════════════════════
   subscriptionTier: {
