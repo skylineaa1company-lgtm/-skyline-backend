@@ -6,7 +6,7 @@ const router = express.Router();
 const Lead = require('./Lead');
 const jwt = require('jsonwebtoken');
 
-// Helper to extract user ID from JWT (same as in auth.js)
+// Helper to extract user ID from JWT
 function extractUserId(req) {
   const token =
     req.cookies?.auth_token ||
@@ -24,14 +24,14 @@ function extractUserId(req) {
   }
 }
 
-// Helper to generate consistent Company ID (Must match Frontend)
+// ✅ CRITICAL: This helper MUST match ResultsV2.js exactly
 function companyId(c) {
   const name = (c.companyName || c.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const domain = (c.officialWebsite || c.domain || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   return `${name}-${domain}`;
 }
 
-// GET /api/leads/saved-companies — Returns list of saved company IDs for the current user
+// GET /api/leads/saved-companies
 router.get('/saved-companies', async (req, res) => {
   try {
     const userId = extractUserId(req);
@@ -39,10 +39,8 @@ router.get('/saved-companies', async (req, res) => {
       return res.status(401).json({ ok: false, error: 'Not authenticated' });
     }
 
-    // Fetch all leads for this user that have at least one company
-    const leads = await Lead.find({ userId })
-      .select('companies')
-      .lean();
+    // Fetch all leads for this user
+    const leads = await Lead.find({ userId }).select('companies').lean();
 
     const savedCompanies = [];
     
@@ -50,7 +48,6 @@ router.get('/saved-companies', async (req, res) => {
       if (Array.isArray(lead.companies)) {
         lead.companies.forEach(c => {
           const cid = companyId(c);
-          // Avoid duplicates in the response list
           if (cid && !savedCompanies.some(sc => sc.companyId === cid)) {
             savedCompanies.push({ companyId: cid });
           }
@@ -58,6 +55,7 @@ router.get('/saved-companies', async (req, res) => {
       }
     });
 
+    console.log(`[leadRoutes] Returning ${savedCompanies.length} saved IDs for user ${userId}`);
     res.json({ ok: true, companies: savedCompanies });
 
   } catch (err) {
@@ -66,7 +64,7 @@ router.get('/saved-companies', async (req, res) => {
   }
 });
 
-// POST /api/leads/feedback — Save user feedback for a specific lead/job
+// POST /api/leads/feedback
 router.post('/feedback', async (req, res) => {
   try {
     const userId = extractUserId(req);
@@ -84,14 +82,12 @@ router.post('/feedback', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Rating must be between 1 and 5' });
     }
 
-    // Find the lead and ensure it belongs to the current user
     const lead = await Lead.findOne({ jobId, userId });
 
     if (!lead) {
       return res.status(404).json({ ok: false, error: 'Lead not found or access denied' });
     }
 
-    // Update the lead with feedback
     lead.rating = rating;
     lead.feedbackComment = comment || '';
     lead.feedbackStatus = 'pending';
