@@ -227,45 +227,4 @@ router.delete('/save-company/:companyId', async (req, res) => {
     }
 });
 
-// ────────────────────────────────────────────────────────────────
-// POST /api/leads/feedback — submit rating + comment for a lead
-// Body: { jobId: string, rating: 1-5, comment?: string }
-// ────────────────────────────────────────────────────────────────
-router.post('/feedback', async (req, res) => {
-    const uid = requireUserId(req, res);
-    if (!uid) return;
-
-    const { jobId, rating, comment } = req.body || {};
-
-    if (!jobId || typeof jobId !== 'string') {
-        return res.status(400).json({ ok: false, error: 'jobId is required' });
-    }
-
-    const r = Number(rating);
-    if (!Number.isFinite(r) || r < 1 || r > 5) {
-        return res.status(400).json({ ok: false, error: 'Rating must be between 1 and 5' });
-    }
-
-    try {
-        const lead = await Lead.findOne({ jobId, userId: uid });
-        if (!lead) {
-            return res.status(404).json({ ok: false, error: 'Lead not found or access denied' });
-        }
-
-        // Save feedback fields on the Lead
-        lead.rating = r;
-        lead.feedbackComment = typeof comment === 'string' ? comment.trim().slice(0, 2000) : '';
-        lead.feedbackStatus = 'pending';
-        lead.feedbackCreatedAt = new Date();
-        await lead.save();
-
-        console.log(`[Feedback] saved lead=${lead._id} jobId=${jobId} rating=${r}`);
-
-        res.json({ ok: true, message: 'Feedback submitted successfully' });
-    } catch (err) {
-        console.error('[Feedback POST] error:', err?.message || err);
-        res.status(500).json({ ok: false, error: 'Failed to submit feedback' });
-    }
-});
-
 module.exports = router;
