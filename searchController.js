@@ -1,5 +1,3 @@
-Let's start give me the complete searchController.js code updated 
-
 // searchController.js
 const { generateFreeResponse } = require('./Free');
 const { resolveUserId } = require('./auth');
