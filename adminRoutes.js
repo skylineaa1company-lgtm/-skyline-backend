@@ -5,6 +5,7 @@ const express = require('express');
 const router = express.Router();
 const { requireAdmin } = require('./adminAuth');
 const User = require('./User');
+const Lead = require('./Lead'); // ✅ Import Lead model
 
 // All routes require admin
 router.use(requireAdmin);
@@ -94,7 +95,7 @@ router.get('/stats', async (req, res) => {
     }
     const trendPct = pctChange(totalUsers, prevTotal);
 
-    // ✅ REAL LOGIN TRACKING
+    // Real Login Tracking
     const currentLogins = await User.countDocuments({ 
       lastLogin: { $gte: from, $lt: to } 
     });
@@ -107,6 +108,20 @@ router.get('/stats', async (req, res) => {
     }
     
     const loginTrendPct = pctChange(currentLogins, prevLogins);
+
+    // ✅ REAL RESEARCH REQUESTS TRACKING
+    const currentRequests = await Lead.countDocuments({ 
+      createdAt: { $gte: from, $lt: to } 
+    });
+
+    let prevRequests = 0;
+    if (prevFrom && prevTo) {
+      prevRequests = await Lead.countDocuments({ 
+        createdAt: { $gte: prevFrom, $lt: prevTo } 
+      });
+    }
+    
+    const requestTrendPct = pctChange(currentRequests, prevRequests);
 
     res.json({
       ok: true,
@@ -121,6 +136,11 @@ router.get('/stats', async (req, res) => {
         value: currentLogins,
         trendPct: Number(loginTrendPct.toFixed(1)),
         prevValue: prevLogins,
+      },
+      researchRequests: {
+        value: currentRequests,
+        trendPct: Number(requestTrendPct.toFixed(1)),
+        prevValue: prevRequests,
       },
     });
   } catch (err) {
