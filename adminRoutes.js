@@ -4,11 +4,67 @@
 const express = require('express');
 const router = express.Router();
 const { requireAdmin } = require('./adminAuth');
+const User = require('./User');
 
-// Every route below this line requires admin
+// All routes require admin
 router.use(requireAdmin);
 
-// GET /api/admin/me — verify current session is admin
+/* ─────────── helpers ─────────── */
+function computeRange(rangeKey) {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+  const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+
+  const subtractDays = (d, n) => new Date(d.getTime() - n * 24 * 60 * 60 * 1000);
+  const subtractMonths = (d, n) => {
+    const x = new Date(d);
+    x.setMonth(x.getMonth() - n);
+    return x;
+  };
+
+  switch (rangeKey) {
+    case 'today':
+      return { from: startOfToday, to: now, prevFrom: subtractDays(startOfToday, 1), prevTo: startOfToday };
+    case 'yesterday': {
+      const yStart = subtractDays(startOfToday, 1);
+      return { from: yStart, to: startOfToday, prevFrom: subtractDays(yStart, 1), prevTo: yStart };
+    }
+    case '7d':
+      return { from: subtractDays(now, 7), to: now, prevFrom: subtractDays(now, 14), prevTo: subtractDays(now, 7) };
+    case '30d':
+      return { from: subtractDays(now, 30), to: now, prevFrom: subtractDays(now, 60), prevTo: subtractDays(now, 30) };
+    case '90d':
+      return { from: subtractDays(now, 90), to: now, prevFrom: subtractDays(now, 180), prevTo: subtractDays(now, 90) };
+    case 'this-month':
+      return { from: startOfMonth, to: now, prevFrom: startOfLastMonth, prevTo: startOfMonth };
+    case 'last-month':
+      return { from: startOfLastMonth, to: startOfMonth, prevFrom: subtractMonths(startOfLastMonth, 1), prevTo: startOfLastMonth };
+    case '3m':
+      return { from: subtractMonths(now, 3), to: now, prevFrom: subtractMonths(now, 6), prevTo: subtractMonths(now, 3) };
+    case '6m':
+      return { from: subtractMonths(now, 6), to: now, prevFrom: subtractMonths(now, 12), prevTo: subtractMonths(now, 6) };
+    case '12m':
+      return { from: subtractMonths(now, 12), to: now, prevFrom: subtractMonths(now, 24), prevTo: subtractMonths(now, 12) };
+    case 'this-year': {
+      const jan = new Date(now.getFullYear(), 0, 1);
+      const janLast = new Date(now.getFullYear() - 1, 0, 1);
+      return { from: jan, to: now, prevFrom: janLast, prevTo: jan };
+    }
+    case 'all':
+    default:
+      return { from: null, to: now, prevFrom: null, prevTo: null };
+  }
+}
+
+function pctChange(current, previous) {
+  if (previous === 0) return current === 0 ? 0 : 100;
+  return ((current - previous) / previous) * 100;
+}
+
+/* ─────────── routes ─────────── */
+
+// Verify current session is admin
 router.get('/me', (req, res) => {
   res.json({
     ok: true,
@@ -21,7 +77,40 @@ router.get('/me', (req, res) => {
   });
 });
 
-// Health check for admin routes
+// GET /api/admin/stats?range=today
+router.get('/stats', async (req, res) => {
+  try {
+    const rangeKey = String(req.query.range || 'today').toLowerCase();
+    const { from, to, prevFrom, prevTo } = computeRange(rangeKey);
+
+    // Total users in current range
+    const currentQuery = from ? { createdAt: { $gte: from, $lt: to } } : {};
+    const totalUsers = await User.countDocuments(currentQuery);
+
+    // Previous period comparison
+    let prevTotal = 0;
+    if (prevFrom && prevTo) {
+      prevTotal = await User.countDocuments({ createdAt: { $gte: prevFrom, $lt: prevTo } });
+    }
+    const trendPct = pctChange(totalUsers, prevTotal);
+
+    res.json({
+      ok: true,
+      range: rangeKey,
+      window: { from, to },
+      totalUsers: {
+        value: totalUsers,
+        trendPct: Number(trendPct.toFixed(1)),
+        prevValue: prevTotal,
+      },
+    });
+  } catch (err) {
+    console.error('[admin /stats] error:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Failed to load stats' });
+  }
+});
+
+// Health check
 router.get('/ping', (req, res) => {
   res.json({ ok: true, message: 'admin routes alive', email: req.adminUser.email });
 });
