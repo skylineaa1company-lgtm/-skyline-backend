@@ -300,6 +300,121 @@ router.get('/feedback/:jobId/companies', async (req, res) => {
   }
 });
 
+// GET /api/admin/growth-chart?range=7d — Daily/hourly signups + logins time series
+router.get('/growth-chart', async (req, res) => {
+  try {
+    const rangeKey = String(req.query.range || '7d').toLowerCase();
+    const now = new Date();
+
+    let from, to, bucketFormat; // bucketFormat: 'hour' or 'day'
+
+    switch (rangeKey) {
+      case 'today':
+        from = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        to = now;
+        bucketFormat = 'hour';
+        break;
+      case 'yesterday': {
+        from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        bucketFormat = 'hour';
+        break;
+      }
+      case '7d':
+        from = new Date(now.getTime() - 7 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case '30d':
+        from = new Date(now.getTime() - 30 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case '90d':
+        from = new Date(now.getTime() - 90 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case 'this-month':
+        from = new Date(now.getFullYear(), now.getMonth(), 1);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case 'last-month':
+        from = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        to = new Date(now.getFullYear(), now.getMonth(), 1);
+        bucketFormat = 'day';
+        break;
+      case '3m':
+        from = new Date(now.getTime() - 90 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case '6m':
+        from = new Date(now.getTime() - 180 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case '12m':
+        from = new Date(now.getTime() - 365 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case 'this-year':
+        from = new Date(now.getFullYear(), 0, 1);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case 'all':
+      default: {
+        const earliest = await User.findOne().sort({ createdAt: 1 }).select('createdAt').lean();
+        from = earliest ? earliest.createdAt : new Date(now.getTime() - 365 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      }
+    }
+
+    // Build aggregation pipelines
+    const dateTrunc = bucketFormat === 'hour'
+      ? { $dateToString: { format: '%Y-%m-%dT%H:00', date: '$createdAt' } }
+      : { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } };
+
+    const loginDateTrunc = bucketFormat === 'hour'
+      ? { $dateToString: { format: '%Y-%m-%dT%H:00', date: '$lastLogin' } }
+      : { $dateToString: { format: '%Y-%m-%d', date: '$lastLogin' } };
+
+    const [signupBuckets, loginBuckets] = await Promise.all([
+      User.aggregate([
+        { $match: { createdAt: { $gte: from, $lt: to } } },
+        { $group: { _id: dateTrunc, count: { $sum: 1 } } },
+        { $sort: { _id: 1 } }
+      ]),
+      User.aggregate([
+        { $match: { lastLogin: { $gte: from, $lt: to } } },
+        { $group: { _id: loginDateTrunc, count: { $sum: 1 } } },
+        { $sort: { _id: 1 } }
+      ])
+    ]);
+
+    // Merge into unified bucket list
+    const signupMap = new Map(signupBuckets.map(b => [b._id, b.count]));
+    const loginMap = new Map(loginBuckets.map(b => [b._id, b.count]));
+    const allKeys = [...new Set([...signupMap.keys(), ...loginMap.keys()])].sort();
+
+    const days = allKeys.map(key => ({
+      date: key,
+      signups: signupMap.get(key) || 0,
+      logins: loginMap.get(key) || 0
+    }));
+
+    res.json({ ok: true, range: rangeKey, bucketFormat, days });
+  } catch (err) {
+    console.error('[admin /growth-chart] error:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Failed to load growth chart' });
+  }
+});
+
 // Health check
 router.get('/ping', (req, res) => {
   res.json({ ok: true, message: 'admin routes alive', email: req.adminUser.email });
