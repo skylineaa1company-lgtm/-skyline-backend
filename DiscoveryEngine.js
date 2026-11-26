@@ -26,6 +26,54 @@ const NON_COMPANY_DOMAINS = new Set([
   'pinterest.com'
 ]);
 
+const NON_COMPANY_DOMAIN_PATTERNS = [
+  /\.gov$/,
+  /\.gov\.[a-z]{2,}$/,
+  /\.edu$/,
+  /\.org$/
+];
+
+const NON_COMPANY_PATH_PATTERNS = [
+  /\/events?(\/|$)/i,
+  /\/event\//i,
+  /\/webinars?(\/|$)/i,
+  /\/webinar\//i,
+  /\/news(\/|$)/i,
+  /\/news\//i,
+  /\/articles?(\/|$)/i,
+  /\/article\//i,
+  /\/blog(\/|$)/i,
+  /\/blog\//i,
+  /\/press(-|_)?releases?(\/|$)/i,
+  /\/contact(\/|$)/i,
+  /\/about(\/|$)/i,
+  /\/careers?(\/|$)/i,
+  /\/jobs?(\/|$)/i,
+  /\/directory(\/|$)/i,
+  /\/listings?(\/|$)/i,
+  /\/search(\/|$)/i,
+  /\/tag\//i,
+  /\/category\//i
+];
+
+const NON_COMPANY_TITLE_PATTERNS = [
+  /\bevents?\b/i,
+  /\bwebinars?\b/i,
+  /\bnews\b/i,
+  /\barticles?\b/i,
+  /\bblog\b/i,
+  /\bpress releases?\b/i,
+  /\bcontact\b/i,
+  /\babout us\b/i,
+  /\bcareers?\b/i,
+  /\bjobs?\b/i,
+  /\bdirectory\b/i,
+  /\blistings?\b/i,
+  /\boverview\b/i,
+  /\bsearch results?\b/i,
+  /^(19|20)\d{2}$/
+];
+
 function createCandidateId() {
   return `cand_${crypto.randomUUID()}`;
 }
@@ -64,14 +112,59 @@ function normalizeDomain(url) {
   }
 }
 
-function isValidCompanyUrl(url) {
+function isNonCompanyDomain(domain) {
+  if (NON_COMPANY_DOMAINS.has(domain)) {
+    return true;
+  }
+
+  return NON_COMPANY_DOMAIN_PATTERNS.some(
+    pattern => pattern.test(domain)
+  );
+}
+
+function isNonCompanyUrl(url) {
   const domain = normalizeDomain(url);
 
-  if (!domain) return false;
+  if (!domain) {
+    return true;
+  }
 
-  if (NON_COMPANY_DOMAINS.has(domain)) return false;
+  if (isNonCompanyDomain(domain)) {
+    return true;
+  }
 
-  return true;
+  try {
+    const parsed = new URL(url);
+    const pathname = parsed.pathname || '/';
+
+    return NON_COMPANY_PATH_PATTERNS.some(
+      pattern => pattern.test(pathname)
+    );
+  } catch {
+    return true;
+  }
+}
+
+function isGenericOrNonCompanyTitle(title) {
+  const normalizedTitle = String(title || '')
+    .toLowerCase()
+    .trim();
+
+  if (!normalizedTitle) {
+    return true;
+  }
+
+  if (normalizedTitle.length < 3) {
+    return true;
+  }
+
+  return NON_COMPANY_TITLE_PATTERNS.some(
+    pattern => pattern.test(normalizedTitle)
+  );
+}
+
+function isValidCompanyUrl(url) {
+  return !isNonCompanyUrl(url);
 }
 
 function cleanCompanyName(title, domain) {
@@ -97,14 +190,14 @@ function cleanCompanyName(title, domain) {
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (name.length < 3) {
+  if (!name || name.length < 3) {
     const domainParts = domain.split('.');
 
     name = domainParts[0]
       .replace(/[-_]/g, ' ')
       .replace(
         /\b\w/g,
-        (character) => character.toUpperCase()
+        character => character.toUpperCase()
       );
   }
 
@@ -122,6 +215,12 @@ function extractCandidate(
     return null;
   }
 
+  const title = result?.title || '';
+
+  if (isGenericOrNonCompanyTitle(title)) {
+    return null;
+  }
+
   const domain = normalizeDomain(url);
   const normalizedUrl = normalizeUrl(url);
 
@@ -130,11 +229,15 @@ function extractCandidate(
   }
 
   const companyName = cleanCompanyName(
-    result.title,
+    title,
     domain
   );
 
-  if (!companyName || companyName.length < 3) {
+  if (
+    !companyName ||
+    companyName.length < 3 ||
+    isGenericOrNonCompanyTitle(companyName)
+  ) {
     return null;
   }
 
@@ -207,7 +310,7 @@ async function runTavilyQuery(queryObj) {
             response.headers.get('Retry-After')
           ) || 2;
 
-        await new Promise((resolve) =>
+        await new Promise(resolve =>
           setTimeout(
             resolve,
             retryAfter * 1000
@@ -262,7 +365,7 @@ async function runTavilyQuery(queryObj) {
         };
       }
 
-      await new Promise((resolve) =>
+      await new Promise(resolve =>
         setTimeout(
           resolve,
           1000 * (attempt + 1)
@@ -344,6 +447,7 @@ class DiscoveryEngine {
     let failedSearches = 0;
     let totalRawResults = 0;
     let duplicateResultsRemoved = 0;
+    let invalidResultsRejected = 0;
 
     const queries = plan.queries;
 
@@ -365,9 +469,7 @@ class DiscoveryEngine {
       );
 
       const responses = await Promise.all(
-        batch.map((query) =>
-          runTavilyQuery(query)
-        )
+        batch.map(query => runTavilyQuery(query))
       );
 
       for (
@@ -418,14 +520,14 @@ class DiscoveryEngine {
             break;
           }
 
-          const candidate =
-            extractCandidate(
-              result,
-              query,
-              query.query_id
-            );
+          const candidate = extractCandidate(
+            result,
+            query,
+            query.query_id
+          );
 
           if (!candidate) {
+            invalidResultsRejected++;
             continue;
           }
 
@@ -465,8 +567,7 @@ class DiscoveryEngine {
     )
       .sort(
         (a, b) =>
-          b.discovery_score -
-          a.discovery_score
+          b.discovery_score - a.discovery_score
       )
       .slice(0, plan.max_candidates);
 
@@ -482,6 +583,8 @@ class DiscoveryEngine {
           candidatePool.length,
         duplicate_results_removed:
           duplicateResultsRemoved,
+        invalid_results_rejected:
+          invalidResultsRejected,
         candidates: candidatePool
       },
       search_usage: {
@@ -500,7 +603,8 @@ class DiscoveryEngine {
         candidateCount:
           candidatePool.length,
         totalRawResults,
-        failedSearches
+        failedSearches,
+        invalidResultsRejected
       }
     );
 
@@ -526,7 +630,8 @@ class DiscoveryEngine {
       {
         jobId: job.jobId,
         candidateCount:
-          candidatePool.length
+          candidatePool.length,
+        invalidResultsRejected
       }
     );
 
