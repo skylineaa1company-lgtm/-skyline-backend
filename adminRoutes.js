@@ -187,6 +187,15 @@ router.get('/stats', async (req, res) => {
     const prevSuccessRate = prevTotalJobs > 0 ? (prevCompleted / prevTotalJobs) * 100 : 0;
     const prevFailureRate = prevTotalJobs > 0 ? (prevFailed / prevTotalJobs) * 100 : 0;
 
+    // ✅ REAL AVERAGE RATING (all-time — product quality metric, not range-filtered)
+    const ratingAgg = await Lead.aggregate([
+      { $match: { rating: { $exists: true, $ne: null } } },
+      { $group: { _id: null, avgRating: { $avg: '$rating' }, count: { $sum: 1 } } }
+    ]);
+
+    const avgRatingValue = ratingAgg.length > 0 ? Number(ratingAgg[0].avgRating.toFixed(1)) : 0;
+    const avgRatingCount = ratingAgg.length > 0 ? ratingAgg[0].count : 0;
+
     res.json({
       ok: true,
       range: rangeKey,
@@ -218,6 +227,10 @@ router.get('/stats', async (req, res) => {
       failureRate: {
         value: Number(failureRate.toFixed(1)),
         trendPct: Number(pctChange(failureRate, prevFailureRate).toFixed(1)),
+      },
+      avgRating: {
+        value: avgRatingValue,
+        count: avgRatingCount,
       },
     });
   } catch (err) {
