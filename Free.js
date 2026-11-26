@@ -463,21 +463,31 @@ async function generateFreeResponse(
         planResult
       )
     ) {
+      const isCityRequired =
+        planResult.code ===
+        'CITY_REQUIRED';
+
       await jobRepository.updateJobStatus(
         jobId,
         'failed'
       );
 
+      const userMessage = isCityRequired
+        ? planResult.message
+        : planResult.message ||
+          'We could not prepare the search plan. Please try again.';
+
       progressEmitter.failed(
-        planResult.message
+        userMessage
       );
 
       return {
-        reply:
-          planResult.message,
+        reply: userMessage,
         meta: {
-          status:
-            planResult.status,
+          status: isCityRequired
+            ? 'needs_location'
+            : planResult.status,
+          code: planResult.code,
           jobId
         }
       };
