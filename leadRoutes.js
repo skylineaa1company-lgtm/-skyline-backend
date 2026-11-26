@@ -17,6 +17,47 @@ function generateCompanyId(company) {
 }
 
 // ────────────────────────────────────────────────────────────────
+// POST /api/leads/feedback
+// ────────────────────────────────────────────────────────────────
+router.post('/feedback', async (req, res) => {
+    const uid = requireUserId(req, res);
+    if (!uid) return;
+
+    const { jobId, rating, comment } = req.body;
+
+    if (!jobId) {
+        return res.status(400).json({ ok: false, error: 'Job ID is required' });
+    }
+
+    if (!rating || rating < 1 || rating > 5) {
+        return res.status(400).json({ ok: false, error: 'Rating must be between 1 and 5' });
+    }
+
+    try {
+        // Find the lead and ensure it belongs to the current user
+        const lead = await Lead.findOne({ jobId, userId: uid });
+
+        if (!lead) {
+            return res.status(404).json({ ok: false, error: 'Lead not found or access denied' });
+        }
+
+        // Update the lead with feedback
+        lead.rating = rating;
+        lead.feedbackComment = comment || '';
+        lead.feedbackStatus = 'pending';
+        lead.feedbackCreatedAt = new Date();
+
+        await lead.save();
+
+        res.json({ ok: true, message: 'Feedback submitted successfully' });
+
+    } catch (err) {
+        console.error('[leadRoutes /feedback] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to submit feedback' });
+    }
+});
+
+// ────────────────────────────────────────────────────────────────
 // GET /api/leads
 // ────────────────────────────────────────────────────────────────
 router.get('/', async (req, res) => {
