@@ -84,6 +84,14 @@ function isValidEmail(value) {
   );
 }
 
+function isMaskedEmail(value) {
+  if (typeof value !== 'string') {
+    return false;
+  }
+
+  return value.includes('******');
+}
+
 function decodeObfuscatedEmail(value) {
   if (typeof value !== 'string') {
     return null;
@@ -131,12 +139,13 @@ function extractEmails(text) {
   return Array.from(
     new Set(
       matches
-        .map((email) =>
-          email
-            .toLowerCase()
-            .trim()
+        .map(email =>
+          email.toLowerCase().trim()
         )
         .filter(isValidEmail)
+        .filter(
+          email => !isMaskedEmail(email)
+        )
     )
   );
 }
@@ -155,11 +164,9 @@ function extractPhoneNumbers(text) {
   return Array.from(
     new Set(
       matches
-        .map((phone) =>
-          phone.trim()
-        )
+        .map(phone => phone.trim())
         .filter(
-          (phone) =>
+          phone =>
             phone.replace(
               /[^\d]/g,
               ''
@@ -225,6 +232,10 @@ function getExistingEmail(dossier) {
     return null;
   }
 
+  if (isMaskedEmail(normalized)) {
+    return null;
+  }
+
   return normalized;
 }
 
@@ -278,17 +289,14 @@ async function fetchPage(
   }
 
   try {
-    const response = await fetch(
-      url,
-      {
-        method: 'GET',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (compatible; SkylineCompanyResearch/1.0)'
-        },
-        redirect: 'follow'
-      }
-    );
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (compatible; SkylineCompanyResearch/1.0)'
+      },
+      redirect: 'follow'
+    });
 
     if (!response.ok) {
       return '';
@@ -329,17 +337,13 @@ async function searchWeb(
           Authorization:
             `Bearer ${apiKey}`
         },
-        body: JSON.stringify(
-          {
-            query,
-            search_depth:
-              'basic',
-            max_results: 5,
-            include_answer: false,
-            include_raw_content:
-              false
-          }
-        )
+        body: JSON.stringify({
+          query,
+          search_depth: 'basic',
+          max_results: 5,
+          include_answer: false,
+          include_raw_content: false
+        })
       }
     );
 
@@ -350,9 +354,7 @@ async function searchWeb(
     const data =
       await response.json();
 
-    return Array.isArray(
-      data?.results
-    )
+    return Array.isArray(data?.results)
       ? data.results
       : [];
   } catch {
@@ -382,9 +384,7 @@ async function enrichCompany(
   const officialWebsite =
     getOfficialWebsite(dossier);
 
-  const country = getCountry(
-    dossier
-  );
+  const country = getCountry(dossier);
 
   const result = {
     candidate_id:
@@ -441,16 +441,11 @@ async function enrichCompany(
   }
 
   const domain = officialWebsite
-    .replace(
-      /^https:\/\//,
-      ''
-    )
+    .replace(/^https:\/\//, '')
     .replace(/\/$/, '');
 
   const emailQueries =
-    buildEmailSearchQueries(
-      domain
-    );
+    buildEmailSearchQueries(domain);
 
   for (
     let index = 0;
@@ -465,8 +460,7 @@ async function enrichCompany(
       break;
     }
 
-    const query =
-      emailQueries[index];
+    const query = emailQueries[index];
 
     const searchResults =
       await searchWeb(
@@ -489,9 +483,7 @@ async function enrichCompany(
         extractEmails(content);
 
       const phones =
-        extractPhoneNumbers(
-          content
-        );
+        extractPhoneNumbers(content);
 
       if (
         !result.email &&
@@ -524,11 +516,10 @@ async function enrichCompany(
         !result.phone &&
         phones.length > 0
       ) {
-        result.phone =
-          normalizePhone(
-            phones[0],
-            country
-          );
+        result.phone = normalizePhone(
+          phones[0],
+          country
+        );
 
         result.phoneSourceUrl =
           searchResult?.url || null;
@@ -578,11 +569,10 @@ async function enrichCompany(
 
       const pageUrl = `${officialWebsite}${CONTACT_PAGE_PATHS[index]}`;
 
-      const html =
-        await fetchPage(
-          pageUrl,
-          dependencies
-        );
+      const html = await fetchPage(
+        pageUrl,
+        dependencies
+      );
 
       result.pagesFetched += 1;
 
@@ -594,9 +584,7 @@ async function enrichCompany(
         extractEmails(html);
 
       const phones =
-        extractPhoneNumbers(
-          html
-        );
+        extractPhoneNumbers(html);
 
       if (
         !result.email &&
@@ -628,11 +616,10 @@ async function enrichCompany(
         !result.phone &&
         phones.length > 0
       ) {
-        result.phone =
-          normalizePhone(
-            phones[0],
-            country
-          );
+        result.phone = normalizePhone(
+          phones[0],
+          country
+        );
 
         result.phoneSourceUrl =
           pageUrl;
@@ -693,8 +680,7 @@ class ContactEnrichment {
       '[ContactEnrichment] enrich() called',
       {
         jobId: job?.jobId,
-        dossierCount:
-          dossiers.length
+        dossierCount: dossiers.length
       }
     );
 
@@ -705,7 +691,8 @@ class ContactEnrichment {
       const emptyResult = {
         jobId: job?.jobId || null,
         status: 'ready',
-        code: 'NO_COMPANIES_TO_ENRICH',
+        code:
+          'NO_COMPANIES_TO_ENRICH',
         companies: [],
         summary: {
           inputCompanies: 0,
@@ -784,58 +771,51 @@ class ContactEnrichment {
           }
         );
 
-        enrichedCompanies.push(
-          {
-            candidate_id:
-              dossier?.candidate_id ||
-              null,
+        enrichedCompanies.push({
+          candidate_id:
+            dossier?.candidate_id ||
+            null,
 
-            canonical_company_id:
-              dossier?.canonical_company_id ||
-              null,
+          canonical_company_id:
+            dossier
+              ?.canonical_company_id ||
+            null,
 
-            company_name:
-              dossier?.company_name ||
-              null,
+          company_name:
+            dossier?.company_name ||
+            null,
 
-            email:
-              getExistingEmail(
-                dossier
-              ),
+          email: getExistingEmail(
+            dossier
+          ),
 
-            emailStatus:
-              getExistingEmail(
-                dossier
-              )
-                ? 'unverified'
-                : 'not_found',
+          emailStatus:
+            getExistingEmail(dossier)
+              ? 'unverified'
+              : 'not_found',
 
-            emailSourceUrl:
-              dossier?.findings
-                ?.business_email
-                ?.source_url ||
-              null,
+          emailSourceUrl:
+            dossier?.findings
+              ?.business_email
+              ?.source_url || null,
 
-            phone:
-              getExistingPhone(
-                dossier
-              ),
+          phone: getExistingPhone(
+            dossier
+          ),
 
-            phoneSourceUrl:
-              dossier?.findings
-                ?.phone?.source_url ||
-              null,
+          phoneSourceUrl:
+            dossier?.findings?.phone
+              ?.source_url || null,
 
-            enrichment_status:
-              'enrichment_failed',
+          enrichment_status:
+            'enrichment_failed',
 
-            sources: [],
+          sources: [],
 
-            searchesUsed: 0,
+          searchesUsed: 0,
 
-            pagesFetched: 0
-          }
-        );
+          pagesFetched: 0
+        });
       }
     }
 
