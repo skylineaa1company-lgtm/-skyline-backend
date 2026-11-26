@@ -19,6 +19,7 @@ const ProgressEmitter = require('./ProgressEmitter');
 const SearchJob = require('./SearchJob');
 const Lead = require('./Lead');
 const BudgetGuard = require('./BudgetGuard');
+const SearchHistory = require('./SearchHistory'); // ✅ NEW: Import for saving recent searches
 
 const budgetGuard = new BudgetGuard(50);
 
@@ -391,6 +392,28 @@ async function generateFreeResponse(
     progressEmitter.requestReceived(
       searchBrief
     );
+
+    // ✅ FIX: Save Search History Immediately After Validation Success
+    // This ensures "Recent Searches" works even if frontend fails to call POST /api/history
+    try {
+      await SearchHistory.findOneAndUpdate(
+        { 
+          userId: jobData.userId, 
+          query: searchBrief.trim().slice(0, 500) 
+        },
+        { 
+          $set: { createdAt: new Date() } 
+        },
+        { 
+          upsert: true, 
+          setDefaultsOnInsert: true 
+        }
+      );
+      console.log('[History] Saved search query for user:', jobData.userId);
+    } catch (histErr) {
+      // Non-critical error: Log warning but DO NOT stop the pipeline
+      console.warn('[History] Failed to save search history (non-blocking):', histErr.message);
+    }
 
     // ──────────────────────────────────────────────
     // LAYER 2: ICP BUILDER
