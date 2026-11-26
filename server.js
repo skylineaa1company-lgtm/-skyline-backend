@@ -42,7 +42,9 @@ app.post(
 );
 
 // ─── JSON parser (after webhook) ───
-app.use(express.json());
+// ✅ FIX C4: Explicit body limit — signup payloads are ~200 bytes,
+//    10kb is generous enough for any legitimate request
+app.use(express.json({ limit: '10kb' }));
 app.use(cookieParser());
 app.use(passport.initialize());
 
@@ -72,6 +74,29 @@ app.use('/api/subscription', subscriptionRoutes);
 // Basic health check
 app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/api/health', (req, res) => res.status(200).json({ ok: true }));
+
+// ✅ FIX O10: 404 handler for unknown API routes
+app.use('/api/*', (req, res) => {
+  res.status(404).json({ ok: false, error: 'Endpoint not found' });
+});
+
+// ✅ FIX C3: Global error handler — catches unhandled errors from any middleware/route
+// Prevents Express default (HTML + stack trace) from reaching the client
+app.use((err, req, res, _next) => {
+  // Log the real error server-side for debugging
+  console.error('[unhandled error]', err?.stack || err?.message || err);
+
+  // Map known Express errors to friendly messages
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ ok: false, error: 'Invalid request format' });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ ok: false, error: 'Request too large' });
+  }
+
+  // Everything else gets a generic message — never expose internals
+  res.status(500).json({ ok: false, error: 'Something went wrong. Please try again.' });
+});
 
 // Start server
 const PORT = process.env.PORT || 3000;
