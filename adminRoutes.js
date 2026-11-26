@@ -270,6 +270,35 @@ router.get('/feedback', async (req, res) => {
   }
 });
 
+// GET /api/admin/feedback/:jobId/companies — Return stored company snapshot for a feedback entry
+router.get('/feedback/:jobId/companies', async (req, res) => {
+  try {
+    const { jobId } = req.params;
+    if (!jobId) {
+      return res.status(400).json({ ok: false, error: 'jobId is required' });
+    }
+
+    const lead = await Lead.findOne({ jobId })
+      .select('companies query jobId createdAt')
+      .lean();
+
+    if (!lead) {
+      return res.status(404).json({ ok: false, error: 'Lead not found' });
+    }
+
+    res.json({
+      ok: true,
+      jobId: lead.jobId,
+      query: lead.query,
+      createdAt: lead.createdAt,
+      companies: lead.companies || []
+    });
+  } catch (err) {
+    console.error('[admin /feedback/:jobId/companies] error:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Failed to load output' });
+  }
+});
+
 // Health check
 router.get('/ping', (req, res) => {
   res.json({ ok: true, message: 'admin routes alive', email: req.adminUser.email });
