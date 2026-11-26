@@ -106,6 +106,7 @@ const handleLeadsPaginated = async (req, res) => {
 
         return res.json({
             success: true,
+            jobId: lead.jobId,          // ✅ ADDED — frontend needs this to submit feedback
             query: lead.query,
             companies: pageCompanies,
             total,
