@@ -428,6 +428,114 @@ router.get('/growth-chart', async (req, res) => {
   }
 });
 
+// ✅ NEW: GET /api/admin/requests-chart?range=7d — Daily/hourly completed + failed jobs
+router.get('/requests-chart', async (req, res) => {
+  try {
+    const rangeKey = String(req.query.range || '7d').toLowerCase();
+    const now = new Date();
+
+    let from, to, bucketFormat;
+
+    switch (rangeKey) {
+      case 'today':
+        from = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        to = now;
+        bucketFormat = 'hour';
+        break;
+      case 'yesterday':
+        from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        bucketFormat = 'hour';
+        break;
+      case '7d':
+        from = new Date(now.getTime() - 7 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case '30d':
+        from = new Date(now.getTime() - 30 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case '90d':
+        from = new Date(now.getTime() - 90 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case 'this-month':
+        from = new Date(now.getFullYear(), now.getMonth(), 1);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case 'last-month':
+        from = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        to = new Date(now.getFullYear(), now.getMonth(), 1);
+        bucketFormat = 'day';
+        break;
+      case '3m':
+        from = new Date(now.getTime() - 90 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case '6m':
+        from = new Date(now.getTime() - 180 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case '12m':
+        from = new Date(now.getTime() - 365 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case 'this-year':
+        from = new Date(now.getFullYear(), 0, 1);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      case 'all':
+      default: {
+        const earliest = await SearchJob.findOne().sort({ createdAt: 1 }).select('createdAt').lean();
+        from = earliest ? earliest.createdAt : new Date(now.getTime() - 365 * 86400000);
+        to = now;
+        bucketFormat = 'day';
+        break;
+      }
+    }
+
+    const dateTrunc = bucketFormat === 'hour'
+      ? { $dateToString: { format: '%Y-%m-%dT%H:00', date: '$createdAt' } }
+      : { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } };
+
+    // Single aggregation: group by bucket + status
+    const buckets = await SearchJob.aggregate([
+      { $match: { createdAt: { $gte: from, $lt: to }, status: { $in: ['completed', 'failed'] } } },
+      { $group: { _id: { bucket: dateTrunc, status: '$status' }, count: { $sum: 1 } } },
+      { $sort: { '_id.bucket': 1 } }
+    ]);
+
+    const completedMap = new Map();
+    const failedMap = new Map();
+    buckets.forEach(b => {
+      const key = b._id.bucket;
+      if (b._id.status === 'completed') completedMap.set(key, b.count);
+      else if (b._id.status === 'failed') failedMap.set(key, b.count);
+    });
+
+    const allKeys = [...new Set([...completedMap.keys(), ...failedMap.keys()])].sort();
+
+    const days = allKeys.map(key => ({
+      date: key,
+      completed: completedMap.get(key) || 0,
+      failed: failedMap.get(key) || 0
+    }));
+
+    res.json({ ok: true, range: rangeKey, bucketFormat, days });
+  } catch (err) {
+    console.error('[admin /requests-chart] error:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Failed to load requests chart' });
+  }
+});
+
 // Health check
 router.get('/ping', (req, res) => {
   res.json({ ok: true, message: 'admin routes alive', email: req.adminUser.email });
