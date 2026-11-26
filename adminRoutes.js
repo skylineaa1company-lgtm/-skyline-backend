@@ -235,7 +235,7 @@ router.get('/feedback', async (req, res) => {
     })
     .sort({ feedbackCreatedAt: -1 })
     .limit(50) // Limit to last 50 for performance
-    .select('userId query rating feedbackComment feedbackStatus feedbackCreatedAt jobId')
+    .select('userId query rating feedbackComment feedbackStatus feedbackCreatedAt jobId requestType resultQuality')
     .populate('userId', 'username fullName'); // Get user details
 
     // Format the data for the frontend table
@@ -245,6 +245,8 @@ router.get('/feedback', async (req, res) => {
       rating: lead.rating,
       user: lead.userId?.username || lead.userId?.fullName || 'Unknown',
       query: lead.query,
+      requestType: lead.requestType || 'Company search',
+      resultQuality: lead.resultQuality || 'High',
       comment: lead.feedbackComment || '',
       status: lead.feedbackStatus || 'pending',
       time: lead.feedbackCreatedAt ? getTimeAgo(lead.feedbackCreatedAt) : 'Just now'
