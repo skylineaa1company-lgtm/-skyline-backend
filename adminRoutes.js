@@ -240,9 +240,10 @@ router.get('/feedback', async (req, res) => {
 
     // ✅ Lead.userId has no `ref`, so .populate() silently returns nothing.
     // Look up the users explicitly instead — no schema change required.
+    // ✅ Include email for Google signups that may lack username/fullName.
     const userIds = [...new Set(feedbacks.map(f => String(f.userId)).filter(Boolean))];
     const users = await User.find({ _id: { $in: userIds } })
-      .select('username fullName')
+      .select('username fullName email')
       .lean();
     const userMap = new Map(users.map(u => [String(u._id), u]));
 
@@ -253,7 +254,7 @@ router.get('/feedback', async (req, res) => {
         id: lead._id,
         jobId: lead.jobId,
         rating: lead.rating,
-        user: u?.username || u?.fullName || 'Unknown',
+        user: u?.username || u?.fullName || u?.email || 'Unknown',
         query: lead.query,
         requestType: lead.requestType || 'Company search',
         resultQuality: lead.resultQuality || 'High',
