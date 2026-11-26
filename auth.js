@@ -38,12 +38,6 @@ function resolveUserId(req) {
             ? req.headers.authorization.slice(7)
             : null);
 
-    // ✅ TEMP DEBUG — remove once saving is confirmed
-    console.log('[auth.resolveUserId]',
-        '| cookie:', req.cookies?.auth_token ? 'YES' : 'NO',
-        '| header:', req.headers?.authorization ? 'YES' : 'NO',
-        '| token-length:', token ? token.length : 0);
-
     if (!token) return null;
 
     try {
@@ -53,16 +47,10 @@ function resolveUserId(req) {
             decoded._id ||
             decoded.id ||
             decoded.sub;
-        if (!id) {
-            console.log('[auth.resolveUserId] decoded but no id field:', Object.keys(decoded));
-            return null;
-        }
+        if (!id) return null;
         const s = String(id);
-        const ok = mongoose.Types.ObjectId.isValid(s);
-        console.log('[auth.resolveUserId] decoded →', s, '| valid ObjectId:', ok);
-        return ok ? s : null;
-    } catch (err) {
-        console.log('[auth.resolveUserId] JWT verify failed:', err?.message || err);
+        return mongoose.Types.ObjectId.isValid(s) ? s : null;
+    } catch {
         return null;
     }
 }
