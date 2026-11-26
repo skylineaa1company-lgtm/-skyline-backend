@@ -3,6 +3,7 @@ const passport = require('passport');
 const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const User = require('./User');
 const SearchHistory = require('./SearchHistory');
 const SavedCompany = require('./SavedCompany');
@@ -36,16 +37,62 @@ function extractUserId(req) {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// ⭐ GOOGLE OAUTH STRATEGY — Now creates new accounts
+// ✅ FIX C6: In-memory rate limiter for /login
+// 10 attempts per IP per 15-minute window. No external dependency.
+// ═══════════════════════════════════════════════════════════════
+const loginAttempts = new Map();
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const RATE_LIMIT_MAX = 10;
+
+function loginRateLimiter(req, res, next) {
+  const ip = req.ip || req.connection?.remoteAddress || 'unknown';
+  const now = Date.now();
+
+  // Clean expired entries periodically
+  if (loginAttempts.size > 1000) {
+    for (const [key, record] of loginAttempts) {
+      if (now - record.windowStart > RATE_LIMIT_WINDOW_MS) {
+        loginAttempts.delete(key);
+      }
+    }
+  }
+
+  let record = loginAttempts.get(ip);
+  if (!record || now - record.windowStart > RATE_LIMIT_WINDOW_MS) {
+    record = { count: 0, windowStart: now };
+  }
+
+  record.count++;
+  loginAttempts.set(ip, record);
+
+  if (record.count > RATE_LIMIT_MAX) {
+    return res.status(429).json({
+      message: 'Too many login attempts. Please wait 15 minutes before trying again.'
+    });
+  }
+
+  next();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// ⭐ GOOGLE OAUTH STRATEGY
+// ✅ FIX C5: Uses state parameter to distinguish login vs signup intent.
+//   - state=login  → only existing users allowed, no account creation
+//   - state=signup → creates new accounts (existing behavior)
 // ═══════════════════════════════════════════════════════════════
 passport.use(new GoogleStrategy({
     clientID: process.env.GOOGLE_CLIENT_ID,
     clientSecret: process.env.GOOGLE_CLIENT_SECRET,
     callbackURL: `${process.env.BACKEND_URL || 'https://skyline-backend-8s0b.onrender.com'}/api/auth/google/callback`,
-    scope: ['profile', 'email']
+    scope: ['profile', 'email'],
+    passReqToCallback: true   // ✅ Pass req so we can read state in verify callback
   },
-  async (accessToken, refreshToken, profile, done) => {
+  async (req, accessToken, refreshToken, profile, done) => {
     try {
+      // Read intent from state parameter
+      const state = req.query?.state || '';
+      const isLoginIntent = state === 'login';
+
       // ─── Find existing user by googleId ───
       let user = await User.findOne({ googleId: profile.id });
 
@@ -71,8 +118,14 @@ passport.use(new GoogleStrategy({
         return done(null, existingByEmail);
       }
 
+      // ✅ FIX C5: If this is a LOGIN attempt, do NOT create an account
+      if (isLoginIntent) {
+        console.log(`[Google OAuth] Login attempt for non-existent user: ${email}`);
+        return done(null, false, { message: 'no_account' });
+      }
+
       // ═══════════════════════════════════════════════════════════
-      // ⭐ NEW USER — Create account with Google credentials
+      // SIGNUP intent — Create account with Google credentials
       // ═══════════════════════════════════════════════════════════
       console.log(`[Google OAuth] Creating new account for: ${email}`);
 
@@ -104,11 +157,33 @@ passport.use(new GoogleStrategy({
   }
 ));
 
-// GET /api/auth/google — account chooser
-router.get('/google', passport.authenticate('google', {
-  scope: ['profile', 'email'],
-  prompt: 'select_account'
-}));
+// ✅ FIX C5: Separate Google endpoints for login vs signup
+// GET /api/auth/google/login — only allows existing accounts
+router.get('/google/login', (req, res, next) => {
+  passport.authenticate('google', {
+    scope: ['profile', 'email'],
+    prompt: 'select_account',
+    state: 'login'   // ✅ Tells strategy: do NOT create accounts
+  })(req, res, next);
+});
+
+// GET /api/auth/google/signup — allows new account creation
+router.get('/google/signup', (req, res, next) => {
+  passport.authenticate('google', {
+    scope: ['profile', 'email'],
+    prompt: 'select_account',
+    state: 'signup'  // ✅ Tells strategy: create accounts if needed
+  })(req, res, next);
+});
+
+// Keep old /google endpoint as alias for signup (backward compatibility)
+router.get('/google', (req, res, next) => {
+  passport.authenticate('google', {
+    scope: ['profile', 'email'],
+    prompt: 'select_account',
+    state: 'signup'
+  })(req, res, next);
+});
 
 // GET /api/auth/google/callback
 router.get('/google/callback',
@@ -116,7 +191,7 @@ router.get('/google/callback',
     session: false,
     failureRedirect: `${process.env.BACKEND_URL || 'https://skyline-backend-8s0b.onrender.com'}/api/auth/google/failure`
   }),
-  async (req, res) => { // ✅ Made async
+  async (req, res) => {
     res.clearCookie('google_fail_count');
 
     // ✅ RECORD LOGIN TIME
@@ -231,7 +306,8 @@ router.post('/register', async (req, res) => {
 });
 
 // POST /api/auth/login
-router.post('/login', async (req, res) => {
+// ✅ FIX C6: Rate limited — 10 attempts per IP per 15 minutes
+router.post('/login', loginRateLimiter, async (req, res) => {
   try {
     const { identifier, password, rememberMe } = req.body;
 
@@ -288,7 +364,8 @@ router.post('/login', async (req, res) => {
 
   } catch (err) {
     console.error('Login error:', err);
-    res.status(500).json({ message: 'Internal server error during login' });
+    // ✅ Friendly message instead of exposing internals
+    res.status(500).json({ message: 'Something went wrong. Please try again.' });
   }
 });
 
