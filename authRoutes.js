@@ -167,20 +167,34 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ message: 'All fields are required' });
     }
 
+    // ✅ FIX C1: Validate username length and format (matches /username route)
+    const cleanUsername = username.toLowerCase().trim();
+    if (cleanUsername.length < 3 || cleanUsername.length > 30) {
+      return res.status(400).json({ message: 'Username must be between 3 and 30 characters' });
+    }
+    if (!/^[a-z0-9_]+$/.test(cleanUsername)) {
+      return res.status(400).json({ message: 'Username can only contain letters, numbers, and underscores' });
+    }
+
     if (password.length < 8) {
       return res.status(400).json({ message: 'Password must be at least 8 characters' });
     }
 
-    const existingUser = await User.findOne({
-      $or: [
-        { username: username.toLowerCase() },
-        { email: email.toLowerCase() }
-      ]
-    });
+    // ✅ FIX S9: Check email conflict only (generic message prevents enumeration)
+    const existingEmail = await User.findOne({ email: email.toLowerCase() });
+    if (existingEmail) {
+      return res.status(409).json({ message: 'An account with this email already exists' });
+    }
 
-    if (existingUser) {
-      const conflictField = existingUser.username === username.toLowerCase() ? 'Username' : 'Email';
-      return res.status(409).json({ message: `${conflictField} already registered` });
+    // ✅ FIX C2: Auto-uniquify username (same pattern as Google strategy)
+    let finalUsername = cleanUsername;
+    let suffix = 1;
+    while (await User.findOne({ username: finalUsername })) {
+      finalUsername = `${cleanUsername}${suffix}`;
+      suffix++;
+      if (suffix > 999) {
+        return res.status(400).json({ message: 'Unable to generate a unique username. Please try a different name.' });
+      }
     }
 
     const salt = await bcrypt.genSalt(12);
@@ -188,7 +202,7 @@ router.post('/register', async (req, res) => {
 
     const user = await User.create({
       fullName,
-      username: username.toLowerCase(),
+      username: finalUsername,
       email: email.toLowerCase(),
       passwordHash,
       googleId: null
@@ -212,7 +226,7 @@ router.post('/register', async (req, res) => {
 
   } catch (err) {
     console.error('Registration error:', err);
-    res.status(500).json({ message: 'Internal server error during registration' });
+    res.status(500).json({ message: 'Something went wrong creating your account. Please try again.' });
   }
 });
 
