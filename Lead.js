@@ -114,6 +114,10 @@ const LeadSchema = new mongoose.Schema(
       default: 'pending' 
     },
     feedbackCreatedAt: { type: Date, default: null },
+    
+    // ✅ NEW FIELDS FOR DASHBOARD TABLE
+    requestType: { type: String, default: 'Company search' },
+    resultQuality: { type: String, enum: ['High', 'Medium', 'Low'], default: 'High' },
 
     createdAt: { type: Date, default: Date.now, index: true },
     expiresAt: { type: Date, default: () => new Date(Date.now() + TTL_SECONDS * 1000) }
