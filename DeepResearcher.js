@@ -20,6 +20,93 @@ const CONCURRENCY_LIMIT = 3;
 const MAX_SEARCHES_PER_COMPANY = 4;
 const MAX_EVIDENCE_LENGTH = 500;
 
+const MARKETING_AGENCY_SIGNALS = [
+  'marketing agency',
+  'advertising agency',
+  'digital marketing agency',
+  'branding agency',
+  'creative agency',
+  'creative studio',
+  'pr agency',
+  'public relations agency',
+  'media agency',
+  'seo agency',
+  'social media agency',
+  'performance marketing agency',
+  'content marketing agency',
+  'inbound marketing agency',
+  'growth marketing agency',
+  'marketing consultancy',
+  'advertising company',
+  'marketing company',
+  'full service marketing',
+  'full-service marketing',
+  'digital agency',
+  'brand agency',
+  'communications agency'
+];
+
+const NON_AGENCY_SIGNALS = [
+  'law firm',
+  'legal services',
+  'attorney',
+  'lawyers',
+  'financial services',
+  'investment association',
+  'asset management',
+  'hedge fund',
+  'private equity',
+  'venture capital',
+  'bank',
+  'insurance',
+  'telecommunications',
+  'telecom',
+  'news agency',
+  'news outlet',
+  'newspaper',
+  'media company',
+  'publisher',
+  'government agency',
+  'government body',
+  'trade promotion',
+  'trade association',
+  'industry association',
+  'nonprofit',
+  'non-profit',
+  'charity',
+  'university',
+  'college',
+  'school',
+  'event organiser',
+  'event organizer',
+  'conference organiser',
+  'conference organizer',
+  'convention organiser',
+  'convention organizer',
+  'exhibition organiser',
+  'exhibition organizer'
+];
+
+const GENERIC_NON_COMPANY_TITLES = [
+  'events',
+  'event',
+  'webinars',
+  'webinar',
+  'webinars and events',
+  'events overview',
+  'news',
+  'articles',
+  'blog',
+  'contact',
+  'about us',
+  'careers',
+  'jobs',
+  'directory',
+  'listings',
+  'overview',
+  'search results'
+];
+
 const RESEARCH_SYSTEM_PROMPT = `
 You are a careful B2B company researcher.
 
@@ -48,9 +135,12 @@ RULES:
 19. Do not use vague statements such as "matches the ICP" without explaining why.
 20. Do not claim a company is a good fit unless the supplied search results explicitly support it.
 21. For each ICP-match statement, identify the source URL that supports it when possible.
+22. If the candidate is not a real company, or is not a marketing/advertising agency, set is_valid_marketing_agency to false.
 
 Return only valid JSON using this exact schema:
 {
+  "is_valid_marketing_agency": true,
+  "company_type": "string or null",
   "description": {
     "value": "string or null",
     "confidence": 0,
@@ -165,6 +255,89 @@ function normalizeConfidence(value) {
   );
 }
 
+function normalizeText(value) {
+  if (typeof value !== 'string') {
+    return '';
+  }
+
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function containsAnyPhrase(text, phrases) {
+  const normalizedText = normalizeText(text);
+
+  if (!normalizedText) {
+    return false;
+  }
+
+  return phrases.some(phrase => {
+    const normalizedPhrase = normalizeText(phrase);
+
+    if (!normalizedPhrase) {
+      return false;
+    }
+
+    return normalizedText.includes(
+      normalizedPhrase
+    );
+  });
+}
+
+function isGenericNonCompanyTitle(candidate) {
+  const companyName = normalizeText(
+    candidate.company_name
+  );
+
+  if (!companyName) {
+    return true;
+  }
+
+  return GENERIC_NON_COMPANY_TITLES.some(
+    title =>
+      companyName === normalizeText(title)
+  );
+}
+
+function isInvalidCandidate(candidate) {
+  const searchableText = [
+    candidate.company_name,
+    candidate.description,
+    candidate.industry,
+    candidate.source_snippet
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  if (isGenericNonCompanyTitle(candidate)) {
+    return {
+      invalid: true,
+      reason: 'generic_non_company_title'
+    };
+  }
+
+  if (
+    containsAnyPhrase(
+      searchableText,
+      NON_AGENCY_SIGNALS
+    )
+  ) {
+    return {
+      invalid: true,
+      reason: 'company_type_not_icp_match'
+    };
+  }
+
+  return {
+    invalid: false,
+    reason: null
+  };
+}
+
 function normalizeFinding(finding) {
   if (
     !finding ||
@@ -209,6 +382,14 @@ function validateFindings(
   }
 
   const normalized = {
+    is_valid_marketing_agency:
+      findings.is_valid_marketing_agency ===
+      true,
+    company_type:
+      typeof findings.company_type ===
+      'string'
+        ? findings.company_type
+        : null,
     description: normalizeFinding(
       findings.description
     ),
@@ -265,8 +446,7 @@ function validateFindings(
   )
     ? findings.icp_match_evidence
         .filter(
-          (item) =>
-            typeof item === 'string'
+          item => typeof item === 'string'
         )
         .slice(0, 10)
     : [];
@@ -275,10 +455,8 @@ function validateFindings(
     findings.supporting_sources
   )
     ? findings.supporting_sources
-        .filter((url) =>
-          isValidUrl(url)
-        )
-        .filter((url) =>
+        .filter(url => isValidUrl(url))
+        .filter(url =>
           allowedSourceUrls.has(url)
         )
         .slice(0, 10)
@@ -314,6 +492,13 @@ function getResearchStatus(findings) {
     return 'failed';
   }
 
+  if (
+    findings.is_valid_marketing_agency ===
+    false
+  ) {
+    return 'rejected';
+  }
+
   const hasDescription = Boolean(
     findings.description.value
   );
@@ -335,12 +520,21 @@ function getResearchStatus(findings) {
   );
 
   const hasSources =
-    findings.supporting_sources
-      .length > 0;
+    findings.supporting_sources.length > 0;
 
   const hasIcpEvidence =
-    findings.icp_match_evidence
-      .length > 0;
+    findings.icp_match_evidence.length > 0;
+
+  const hasAgencySignal = containsAnyPhrase(
+    [
+      findings.description.value,
+      findings.industry.value,
+      findings.company_type
+    ]
+      .filter(Boolean)
+      .join(' '),
+    MARKETING_AGENCY_SIGNALS
+  );
 
   const coreFieldsFound =
     hasDescription &&
@@ -352,7 +546,8 @@ function getResearchStatus(findings) {
   if (
     coreFieldsFound &&
     hasEmail &&
-    hasIcpEvidence
+    hasIcpEvidence &&
+    hasAgencySignal
   ) {
     return 'completed';
   }
@@ -373,8 +568,7 @@ async function fetchWithTimeout(
   url,
   options
 ) {
-  const controller =
-    new AbortController();
+  const controller = new AbortController();
 
   const timeout = setTimeout(
     () => controller.abort(),
@@ -391,9 +585,7 @@ async function fetchWithTimeout(
   }
 }
 
-async function runTavilySearch(
-  payload
-) {
+async function runTavilySearch(payload) {
   let attempt = 0;
 
   while (attempt <= MAX_RETRIES) {
@@ -408,9 +600,7 @@ async function runTavilySearch(
                 'application/json',
               Authorization: `Bearer ${TAVILY_API_KEY}`
             },
-            body: JSON.stringify(
-              payload
-            )
+            body: JSON.stringify(payload)
           }
         );
 
@@ -434,7 +624,7 @@ async function runTavilySearch(
 
       attempt++;
 
-      await new Promise((resolve) =>
+      await new Promise(resolve =>
         setTimeout(
           resolve,
           1000 * attempt
@@ -447,7 +637,7 @@ async function runTavilySearch(
         return [];
       }
 
-      await new Promise((resolve) =>
+      await new Promise(resolve =>
         setTimeout(
           resolve,
           1000 * attempt
@@ -468,28 +658,23 @@ function buildSearchQueries(
 
   const domain = candidate.domain;
 
-  const officialDomain = domain
-    ? [domain]
-    : [];
+  const officialDomain = domain ? [domain] : [];
 
   const queries = [
     {
       name: 'official_company',
       query: `${companyName} about services industry`,
-      include_domains:
-        officialDomain
+      include_domains: officialDomain
     },
     {
       name: 'official_contact',
       query: `${companyName} contact email phone location address`,
-      include_domains:
-        officialDomain
+      include_domains: officialDomain
     },
     {
       name: 'official_product_pricing',
       query: `${companyName} product pricing features`,
-      include_domains:
-        officialDomain
+      include_domains: officialDomain
     }
   ];
 
@@ -514,9 +699,42 @@ async function researchCandidate(
   candidate,
   icp
 ) {
+  const invalidCheck =
+    isInvalidCandidate(candidate);
+
+  if (invalidCheck.invalid) {
+    return {
+      ...candidate,
+      research_status: 'rejected',
+      failure_reason:
+        invalidCheck.reason,
+      findings: null,
+      search_logs: [],
+      researched_at:
+        new Date().toISOString()
+    };
+  }
+
+  if (
+    candidate.screening_decision ===
+      'rejected' ||
+    candidate.screening_decision ===
+      'needs_more_data'
+  ) {
+    return {
+      ...candidate,
+      research_status: 'rejected',
+      failure_reason:
+        'candidate_not_approved_for_research',
+      findings: null,
+      search_logs: [],
+      researched_at:
+        new Date().toISOString()
+    };
+  }
+
   const domain = normalizeDomain(
-    candidate.domain ||
-      candidate.website
+    candidate.domain || candidate.website
   );
 
   if (!domain) {
@@ -531,23 +749,22 @@ async function researchCandidate(
     };
   }
 
-  const officialWebsiteUrl = `https://${domain}`;
+  const officialWebsiteUrl =
+    `https://${domain}`;
 
-  const queries =
-    buildSearchQueries(
-      candidate,
-      icp
-    );
+  const queries = buildSearchQueries(
+    candidate,
+    icp
+  );
 
   const allResults = [];
   const searchLogs = [];
 
   const searchPromises = queries.map(
-    async (queryConfig) => {
+    async queryConfig => {
       const results =
         await runTavilySearch({
-          query:
-            queryConfig.query,
+          query: queryConfig.query,
           max_results: 5,
           search_depth: 'basic',
           include_raw_content: false,
@@ -556,11 +773,9 @@ async function researchCandidate(
         });
 
       searchLogs.push({
-        query_name:
-          queryConfig.name,
+        query_name: queryConfig.name,
         query: queryConfig.query,
-        result_count:
-          results.length
+        result_count: results.length
       });
 
       return results;
@@ -589,9 +804,7 @@ async function researchCandidate(
   }
 
   const allowedSourceUrls = new Set(
-    allResults.map(
-      (result) => result.url
-    )
+    allResults.map(result => result.url)
   );
 
   allowedSourceUrls.add(
@@ -599,7 +812,7 @@ async function researchCandidate(
   );
 
   const searchContext = allResults.map(
-    (result) => ({
+    result => ({
       title: result.title,
       url: result.url,
       content: result.content
@@ -608,32 +821,32 @@ async function researchCandidate(
 
   try {
     const completion =
-      await openai.chat.completions.create(
-        {
-          model: MODEL,
-          temperature: 0,
-          response_format: {
-            type: 'json_object'
+      await openai.chat.completions.create({
+        model: MODEL,
+        temperature: 0,
+        response_format: {
+          type: 'json_object'
+        },
+        messages: [
+          {
+            role: 'system',
+            content: RESEARCH_SYSTEM_PROMPT
           },
-          messages: [
-            {
-              role: 'system',
-              content:
-                RESEARCH_SYSTEM_PROMPT
-            },
-            {
-              role: 'user',
-              content: `Company: ${candidate.company_name}
+          {
+            role: 'user',
+            content: `Company: ${candidate.company_name}
 Official domain: ${domain}
 Official website: ${officialWebsiteUrl}
 ICP context: ${JSON.stringify(
-                icp.firmographics
-              )}
+              icp.firmographics
+            )}
 
 Search results:
 ${JSON.stringify(searchContext)}
 
 Important:
+- Determine whether this is a real company and whether it is a marketing/advertising agency.
+- If it is an event page, news page, directory, association, law firm, government body, news agency, or non-marketing company, set is_valid_marketing_agency to false.
 - Include the official website in supporting_sources.
 - Include the contact page in supporting_sources if it appears in the search results.
 - Include the product or pricing page in supporting_sources if it appears in the search results.
@@ -644,31 +857,28 @@ Each reason must be supported by a search result.
 Mention the exact capability, location, industry, customer segment, pricing model, or company size when available.
 Do not make unsupported claims.
 Use the exact URL from the search result that supports each reason.`
-            }
-          ]
-        }
-      );
+          }
+        ]
+      });
 
     const rawFindings = JSON.parse(
-      completion.choices?.[0]
-        ?.message?.content || '{}'
+      completion.choices?.[0]?.message
+        ?.content || '{}'
     );
 
     console.log(
       '[DeepResearcher] Raw AI findings',
       {
-        company:
-          candidate.company_name,
+        company: candidate.company_name,
         rawFindings
       }
     );
 
-    const findings =
-      validateFindings(
-        rawFindings,
-        allowedSourceUrls,
-        officialWebsiteUrl
-      );
+    const findings = validateFindings(
+      rawFindings,
+      allowedSourceUrls,
+      officialWebsiteUrl
+    );
 
     const researchStatus =
       getResearchStatus(findings);
@@ -676,16 +886,16 @@ Use the exact URL from the search result that supports each reason.`
     console.log(
       '[DeepResearcher] Validated findings',
       {
-        company:
-          candidate.company_name,
+        company: candidate.company_name,
         researchStatus,
+        isValidMarketingAgency:
+          findings?.is_valid_marketing_agency,
         icpMatchEvidenceCount:
-          findings
-            ?.icp_match_evidence
+          findings?.icp_match_evidence
             ?.length || 0,
         supportingSources:
-          findings
-            ?.supporting_sources || [],
+          findings?.supporting_sources ||
+          [],
         fieldSources: {
           description:
             findings?.description
@@ -694,8 +904,8 @@ Use the exact URL from the search result that supports each reason.`
             findings?.industry
               ?.source_url || null,
           city:
-            findings?.city
-              ?.source_url || null,
+            findings?.city?.source_url ||
+            null,
           country:
             findings?.country
               ?.source_url || null,
@@ -714,8 +924,7 @@ Use the exact URL from the search result that supports each reason.`
 
     return {
       ...candidate,
-      research_status:
-        researchStatus,
+      research_status: researchStatus,
       findings,
       search_logs: searchLogs,
       researched_at:
@@ -725,8 +934,7 @@ Use the exact URL from the search result that supports each reason.`
     console.error(
       '[DeepResearcher] AI extraction failed',
       {
-        company:
-          candidate.company_name,
+        company: candidate.company_name,
         error: error.message
       }
     );
@@ -756,10 +964,9 @@ async function runWithConcurrency(
     while (index < items.length) {
       const currentIndex = index++;
 
-      results[currentIndex] =
-        await worker(
-          items[currentIndex]
-        );
+      results[currentIndex] = await worker(
+        items[currentIndex]
+      );
     }
   }
 
@@ -844,13 +1051,13 @@ class DeepResearcher {
     if (candidates.length === 0) {
       const emptyResult = {
         jobId: job.jobId,
-        status:
-          'research_complete',
+        status: 'research_complete',
         research_summary: {
           input_candidates: 0,
           completed: 0,
           partial: 0,
           needs_more_research: 0,
+          rejected: 0,
           failed: 0
         },
         research_dossiers: [],
@@ -861,8 +1068,7 @@ class DeepResearcher {
       await searchHistoryRepository.updateResearchResult(
         job.jobId,
         {
-          researchResult:
-            emptyResult
+          researchResult: emptyResult
         }
       );
 
@@ -877,7 +1083,7 @@ class DeepResearcher {
     const dossiers =
       await runWithConcurrency(
         candidates,
-        (candidate) =>
+        candidate =>
           researchCandidate(
             candidate,
             icp
@@ -886,7 +1092,7 @@ class DeepResearcher {
       );
 
     const completed = dossiers.filter(
-      (dossier) =>
+      dossier =>
         dossier.research_status ===
         'completed'
     ).length;
@@ -899,21 +1105,26 @@ class DeepResearcher {
           candidates.length,
         completed,
         partial: dossiers.filter(
-          (dossier) =>
+          dossier =>
             dossier.research_status ===
             'partial'
         ).length,
         needs_more_research:
           dossiers.filter(
-            (dossier) =>
+            dossier =>
               dossier.research_status ===
               'needs_more_research'
           ).length,
+        rejected: dossiers.filter(
+          dossier =>
+            dossier.research_status ===
+            'rejected'
+        ).length,
         failed: dossiers.filter(
-          (dossier) =>
+          dossier =>
             dossier.research_status ===
             'failed'
-          ).length
+        ).length
       },
       research_dossiers: dossiers,
       updatedAt:
@@ -933,6 +1144,9 @@ class DeepResearcher {
         needsMoreResearch:
           result.research_summary
             .needs_more_research,
+        rejected:
+          result.research_summary
+            .rejected,
         failed:
           result.research_summary
             .failed
@@ -950,8 +1164,7 @@ class DeepResearcher {
       '[DeepResearcher] Research result saved',
       {
         jobId: job.jobId,
-        researched:
-          dossiers.length,
+        researched: dossiers.length,
         completed
       }
     );
