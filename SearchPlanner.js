@@ -88,6 +88,40 @@ function normalizeText(value) {
     .trim();
 }
 
+function getRequiredLocation(
+  icp
+) {
+  const location =
+    icp?.firmographics?.locations
+      ?.must_have?.[0];
+
+  if (!location) {
+    return null;
+  }
+
+  return {
+    city:
+      location.city || null,
+    state:
+      location.state || null,
+    country:
+      location.country || null
+  };
+}
+
+function buildLocationMessage(
+  location
+) {
+  const exampleCity =
+    location?.country ===
+      'United Kingdom' ||
+    location?.country === 'UK'
+      ? 'Manchester, United Kingdom'
+      : 'New York, United States';
+
+  return `Please add a city to your search. For example: "Marketing agencies in ${exampleCity}".`;
+}
+
 function validateSearchPlan(
   plan,
   icp
@@ -187,8 +221,7 @@ function validateSearchPlan(
   }
 
   const icpLocation =
-    icp?.firmographics?.locations
-      ?.must_have?.[0];
+    getRequiredLocation(icp);
 
   if (icpLocation?.city) {
     const city =
@@ -313,6 +346,58 @@ class SearchPlanner {
       job.icp?.firmographics
         ?.industries?.primary
     );
+
+    // ──────────────────────────────────────────────
+    // LOCATION CHECK
+    // Stop before calling OpenAI if no city exists.
+    // ──────────────────────────────────────────────
+    const requiredLocation =
+      getRequiredLocation(
+        job.icp
+      );
+
+    if (
+      !requiredLocation ||
+      !requiredLocation.city
+    ) {
+      console.warn(
+        '[SearchPlanner] Required city is missing. Stopping before search planning.',
+        {
+          jobId: job.jobId,
+          location: requiredLocation
+        }
+      );
+
+      const locationMessage =
+        buildLocationMessage(
+          requiredLocation
+        );
+
+      await SearchJob.updateOne(
+        {
+          jobId: job.jobId
+        },
+        {
+          $set: {
+            status: 'needs_location',
+            planningStatus:
+              'needs_location',
+            failureReason:
+              'CITY_REQUIRED',
+            promptVersion:
+              PROMPT_VERSION,
+            modelVersion: MODEL,
+            updatedAt: new Date()
+          }
+        }
+      );
+
+      return {
+        status: 'needs_location',
+        code: 'CITY_REQUIRED',
+        message: locationMessage
+      };
+    }
 
     let lastError = null;
 
