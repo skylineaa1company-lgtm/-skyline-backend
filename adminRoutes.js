@@ -230,27 +230,38 @@ router.get('/stats', async (req, res) => {
 router.get('/feedback', async (req, res) => {
   try {
     // Fetch leads that have a rating, sorted by newest feedback first
-    const feedbacks = await Lead.find({ 
-      rating: { $exists: true, $ne: null } 
+    const feedbacks = await Lead.find({
+      rating: { $exists: true, $ne: null }
     })
     .sort({ feedbackCreatedAt: -1 })
     .limit(50) // Limit to last 50 for performance
     .select('userId query rating feedbackComment feedbackStatus feedbackCreatedAt jobId requestType resultQuality')
-    .populate('userId', 'username fullName'); // Get user details
+    .lean();
+
+    // ✅ Lead.userId has no `ref`, so .populate() silently returns nothing.
+    // Look up the users explicitly instead — no schema change required.
+    const userIds = [...new Set(feedbacks.map(f => String(f.userId)).filter(Boolean))];
+    const users = await User.find({ _id: { $in: userIds } })
+      .select('username fullName')
+      .lean();
+    const userMap = new Map(users.map(u => [String(u._id), u]));
 
     // Format the data for the frontend table
-    const formattedFeedback = feedbacks.map(lead => ({
-      id: lead._id,
-      jobId: lead.jobId,
-      rating: lead.rating,
-      user: lead.userId?.username || lead.userId?.fullName || 'Unknown',
-      query: lead.query,
-      requestType: lead.requestType || 'Company search',
-      resultQuality: lead.resultQuality || 'High',
-      comment: lead.feedbackComment || '',
-      status: lead.feedbackStatus || 'pending',
-      time: lead.feedbackCreatedAt ? getTimeAgo(lead.feedbackCreatedAt) : 'Just now'
-    }));
+    const formattedFeedback = feedbacks.map(lead => {
+      const u = userMap.get(String(lead.userId));
+      return {
+        id: lead._id,
+        jobId: lead.jobId,
+        rating: lead.rating,
+        user: u?.username || u?.fullName || 'Unknown',
+        query: lead.query,
+        requestType: lead.requestType || 'Company search',
+        resultQuality: lead.resultQuality || 'High',
+        comment: lead.feedbackComment || '',
+        status: lead.feedbackStatus || 'pending',
+        time: lead.feedbackCreatedAt ? getTimeAgo(lead.feedbackCreatedAt) : 'Just now'
+      };
+    });
 
     res.json({ ok: true, feedback: formattedFeedback });
   } catch (err) {
