@@ -4,7 +4,94 @@
  */
 
 const APPROVE_THRESHOLD = 0.75;
-const REVIEW_THRESHOLD = 0.25;
+const REVIEW_THRESHOLD = 0.45;
+
+const MARKETING_AGENCY_SIGNALS = [
+  'marketing agency',
+  'advertising agency',
+  'digital marketing agency',
+  'branding agency',
+  'creative agency',
+  'creative studio',
+  'pr agency',
+  'public relations agency',
+  'media agency',
+  'seo agency',
+  'social media agency',
+  'performance marketing agency',
+  'content marketing agency',
+  'inbound marketing agency',
+  'growth marketing agency',
+  'marketing consultancy',
+  'advertising company',
+  'marketing company',
+  'full service marketing',
+  'full-service marketing',
+  'digital agency',
+  'brand agency',
+  'communications agency'
+];
+
+const NON_AGENCY_SIGNALS = [
+  'law firm',
+  'legal services',
+  'attorney',
+  'lawyers',
+  'financial services',
+  'investment association',
+  'asset management',
+  'hedge fund',
+  'private equity',
+  'venture capital',
+  'bank',
+  'insurance',
+  'telecommunications',
+  'telecom',
+  'news agency',
+  'news outlet',
+  'newspaper',
+  'media company',
+  'publisher',
+  'government agency',
+  'government body',
+  'trade promotion',
+  'trade association',
+  'industry association',
+  'nonprofit',
+  'non-profit',
+  'charity',
+  'university',
+  'college',
+  'school',
+  'event organiser',
+  'event organizer',
+  'conference organiser',
+  'conference organizer',
+  'convention organiser',
+  'convention organizer',
+  'exhibition organiser',
+  'exhibition organizer'
+];
+
+const GENERIC_NON_COMPANY_TITLES = [
+  'events',
+  'event',
+  'webinars',
+  'webinar',
+  'webinars and events',
+  'events overview',
+  'news',
+  'articles',
+  'blog',
+  'contact',
+  'about us',
+  'careers',
+  'jobs',
+  'directory',
+  'listings',
+  'overview',
+  'search results'
+];
 
 function normalizeText(value) {
   if (typeof value !== 'string') {
@@ -24,10 +111,7 @@ function toArray(value) {
     return value;
   }
 
-  if (
-    value &&
-    typeof value === 'string'
-  ) {
+  if (value && typeof value === 'string') {
     return [value];
   }
 
@@ -55,15 +139,33 @@ function containsWord(text, term) {
   return pattern.test(normalizedText);
 }
 
+function containsAnyPhrase(text, phrases) {
+  const normalizedText = normalizeText(text);
+
+  if (!normalizedText) {
+    return false;
+  }
+
+  return phrases.some(phrase => {
+    const normalizedPhrase = normalizeText(phrase);
+
+    if (!normalizedPhrase) {
+      return false;
+    }
+
+    return normalizedText.includes(
+      normalizedPhrase
+    );
+  });
+}
+
 function validateIcp(icp) {
   const industries = toArray(
-    icp?.firmographics?.industries
-      ?.primary
+    icp?.firmographics?.industries?.primary
   );
 
   const locations = toArray(
-    icp?.firmographics?.locations
-      ?.must_have
+    icp?.firmographics?.locations?.must_have
   );
 
   return Boolean(
@@ -99,10 +201,22 @@ function getSearchableText(candidate) {
     .join(' ');
 }
 
-function checkHardExclusions(
-  candidate,
-  icp
-) {
+function isGenericNonCompanyTitle(candidate) {
+  const companyName = normalizeText(
+    candidate.company_name
+  );
+
+  if (!companyName) {
+    return true;
+  }
+
+  return GENERIC_NON_COMPANY_TITLES.some(
+    title =>
+      companyName === normalizeText(title)
+  );
+}
+
+function checkHardExclusions(candidate, icp) {
   const searchableText =
     getSearchableText(candidate);
 
@@ -128,12 +242,38 @@ function checkHardExclusions(
           exclusionTerm
         ).replace(/\s+/g, '_')}`,
         evidence: {
-          matched_exclusion:
-            exclusionTerm,
+          matched_exclusion: exclusionTerm,
           matched_text: searchableText
         }
       };
     }
+  }
+
+  if (isGenericNonCompanyTitle(candidate)) {
+    return {
+      rejected: true,
+      reason: 'generic_non_company_title',
+      evidence: {
+        company_name: candidate.company_name,
+        matched_text: searchableText
+      }
+    };
+  }
+
+  if (
+    containsAnyPhrase(
+      searchableText,
+      NON_AGENCY_SIGNALS
+    )
+  ) {
+    return {
+      rejected: true,
+      reason: 'company_type_not_icp_match',
+      evidence: {
+        company_name: candidate.company_name,
+        matched_text: searchableText
+      }
+    };
   }
 
   return {
@@ -141,65 +281,87 @@ function checkHardExclusions(
   };
 }
 
-function checkIndustryMatch(
-  candidate,
-  icp
-) {
+function checkIndustryMatch(candidate, icp) {
   const searchableText =
     getSearchableText(candidate);
 
   const primaryIndustries = toArray(
-    icp.firmographics.industries
-      .primary
+    icp.firmographics.industries.primary
   );
 
   const subIndustries = toArray(
-    icp.firmographics.industries
-      .sub_industries
+    icp.firmographics.industries.sub_industries
   );
 
-  for (const industry of primaryIndustries) {
-    if (
-      containsWord(
-        searchableText,
-        industry
-      )
-    ) {
-      return {
-        matched: true,
-        confidence: 0.3,
-        evidence: `Primary industry term found: ${industry}`
-      };
-    }
+  const hasAgencySignal = containsAnyPhrase(
+    searchableText,
+    MARKETING_AGENCY_SIGNALS
+  );
+
+  const primaryIndustryMatch =
+    primaryIndustries.some(industry =>
+      containsWord(searchableText, industry)
+    );
+
+  const subIndustryMatch = subIndustries.some(
+    subIndustry =>
+      containsWord(searchableText, subIndustry)
+  );
+
+  if (hasAgencySignal && primaryIndustryMatch) {
+    return {
+      matched: true,
+      confidence: 0.45,
+      evidence:
+        'Candidate has both a marketing-agency signal and a target primary industry match.'
+    };
   }
 
-  for (const subIndustry of subIndustries) {
-    if (
-      containsWord(
-        searchableText,
-        subIndustry
-      )
-    ) {
-      return {
-        matched: true,
-        confidence: 0.2,
-        evidence: `Sub-industry term found: ${subIndustry}`
-      };
-    }
+  if (hasAgencySignal && subIndustryMatch) {
+    return {
+      matched: true,
+      confidence: 0.4,
+      evidence:
+        'Candidate has both a marketing-agency signal and a target sub-industry match.'
+    };
+  }
+
+  if (hasAgencySignal) {
+    return {
+      matched: true,
+      confidence: 0.3,
+      evidence:
+        'Candidate has a marketing-agency signal, but no explicit target-industry match.'
+    };
+  }
+
+  if (primaryIndustryMatch) {
+    return {
+      matched: true,
+      confidence: 0.15,
+      evidence:
+        'Target primary industry term found, but no clear marketing-agency signal.'
+    };
+  }
+
+  if (subIndustryMatch) {
+    return {
+      matched: true,
+      confidence: 0.1,
+      evidence:
+        'Target sub-industry term found, but no clear marketing-agency signal.'
+    };
   }
 
   return {
     matched: false,
     confidence: 0,
     evidence:
-      'No industry evidence found in available candidate data.'
+      'No marketing-agency signal or target-industry evidence found.'
   };
 }
 
-function checkLocationMatch(
-  candidate,
-  icp
-) {
+function checkLocationMatch(candidate, icp) {
   const candidateCity = normalizeText(
     candidate.city
   );
@@ -212,8 +374,7 @@ function checkLocationMatch(
     getSearchableText(candidate);
 
   const targetLocations = toArray(
-    icp.firmographics.locations
-      .must_have
+    icp.firmographics.locations.must_have
   );
 
   for (const location of targetLocations) {
@@ -237,10 +398,7 @@ function checkLocationMatch(
 
     const textCityMatches =
       targetCity &&
-      containsWord(
-        searchableText,
-        targetCity
-      );
+      containsWord(searchableText, targetCity);
 
     const textCountryMatches =
       targetCountry &&
@@ -249,18 +407,31 @@ function checkLocationMatch(
         targetCountry
       );
 
+    if (cityMatches && countryMatches) {
+      return {
+        matched: true,
+        confidence: 0.3,
+        evidence: `Structured city and country match: ${targetCity}, ${targetCountry}`
+      };
+    }
+
     if (cityMatches || countryMatches) {
       return {
         matched: true,
         confidence: 0.25,
-        evidence: `Structured location match: ${targetCity || ''} ${targetCountry || ''}`.trim()
+        evidence: `Structured location match: ${targetCity || targetCountry}`
       };
     }
 
-    if (
-      textCityMatches ||
-      textCountryMatches
-    ) {
+    if (textCityMatches && textCountryMatches) {
+      return {
+        matched: true,
+        confidence: 0.2,
+        evidence: `City and country terms found in candidate text: ${targetCity}, ${targetCountry}`
+      };
+    }
+
+    if (textCityMatches || textCountryMatches) {
       return {
         matched: true,
         confidence: 0.15,
@@ -278,13 +449,10 @@ function checkLocationMatch(
 }
 
 function checkWebsite(candidate) {
-  if (
-    candidate.domain ||
-    candidate.website
-  ) {
+  if (candidate.domain || candidate.website) {
     return {
       matched: true,
-      confidence: 0.15,
+      confidence: 0.1,
       evidence:
         'Candidate has a usable website or domain.'
     };
@@ -298,10 +466,7 @@ function checkWebsite(candidate) {
   };
 }
 
-function checkCompanySize(
-  candidate,
-  icp
-) {
+function checkCompanySize(candidate, icp) {
   const employeeCount = Number(
     candidate.employee_count
   );
@@ -358,10 +523,7 @@ function checkCompanySize(
   };
 }
 
-function checkPositiveSignals(
-  candidate,
-  icp
-) {
+function checkPositiveSignals(candidate, icp) {
   const positiveSignals = toArray(
     icp.positive_signals
   );
@@ -374,10 +536,7 @@ function checkPositiveSignals(
 
   for (const signal of positiveSignals) {
     if (
-      containsWord(
-        searchableText,
-        signal
-      )
+      containsWord(searchableText, signal)
     ) {
       matchedSignals.push(signal);
       confidence += 0.05;
@@ -386,20 +545,14 @@ function checkPositiveSignals(
 
   return {
     matched: matchedSignals.length > 0,
-    confidence: Math.min(
-      confidence,
-      0.15
-    ),
+    confidence: Math.min(confidence, 0.15),
     evidence: matchedSignals.length
       ? `Positive signals found: ${matchedSignals.join(', ')}`
       : 'No positive ICP signals found.'
   };
 }
 
-function calculateScreening(
-  candidate,
-  icp
-) {
+function calculateScreening(candidate, icp) {
   const checks = {
     industry: checkIndustryMatch(
       candidate,
@@ -414,11 +567,10 @@ function calculateScreening(
       candidate,
       icp
     ),
-    positive_signals:
-      checkPositiveSignals(
-        candidate,
-        icp
-      )
+    positive_signals: checkPositiveSignals(
+      candidate,
+      icp
+    )
   };
 
   let score = 0;
@@ -477,8 +629,7 @@ function createScreeningRecord(
     matched_icp_signals: matchedSignals,
     missing_evidence: missingEvidence,
     screening_evidence: evidence,
-    screened_at:
-      new Date().toISOString()
+    screened_at: new Date().toISOString()
   };
 }
 
@@ -498,8 +649,8 @@ class IcpScreener {
 
     const candidates =
       job?.deduplicationResult
-        ?.unique_candidate_pool
-        ?.candidates || [];
+        ?.unique_candidate_pool?.candidates ||
+      [];
 
     const icp = job?.icp;
 
@@ -508,8 +659,7 @@ class IcpScreener {
       {
         jobId: job?.jobId,
         hasIcp: Boolean(icp),
-        candidateCount:
-          candidates.length
+        candidateCount: candidates.length
       }
     );
 
@@ -530,11 +680,9 @@ class IcpScreener {
             icp?.firmographics
           ),
           industries:
-            icp?.firmographics
-              ?.industries,
+            icp?.firmographics?.industries,
           locations:
-            icp?.firmographics
-              ?.locations
+            icp?.firmographics?.locations
         }
       );
 
@@ -546,14 +694,14 @@ class IcpScreener {
       };
     }
 
-    const validCandidates =
-      candidates.filter(validateCandidate);
+    const validCandidates = candidates.filter(
+      validateCandidate
+    );
 
     console.log(
       '[IcpScreener] Valid candidates after ID validation',
       {
-        inputCandidates:
-          candidates.length,
+        inputCandidates: candidates.length,
         validCandidates:
           validCandidates.length
       }
@@ -577,10 +725,7 @@ class IcpScreener {
 
     for (const candidate of validCandidates) {
       const exclusionCheck =
-        checkHardExclusions(
-          candidate,
-          icp
-        );
+        checkHardExclusions(candidate, icp);
 
       if (exclusionCheck.rejected) {
         rejected.push(
@@ -598,11 +743,10 @@ class IcpScreener {
         continue;
       }
 
-      const screening =
-        calculateScreening(
-          candidate,
-          icp
-        );
+      const screening = calculateScreening(
+        candidate,
+        icp
+      );
 
       if (screening.hardFail) {
         rejected.push(
@@ -621,13 +765,22 @@ class IcpScreener {
       }
 
       const hasWebsite = Boolean(
-        candidate.domain ||
-          candidate.website
+        candidate.domain || candidate.website
       );
+
+      const hasStrongIndustryEvidence =
+        screening.ruleResults.industry
+          .confidence >= 0.3;
+
+      const hasLocationEvidence =
+        screening.ruleResults.location
+          .matched;
 
       if (
         screening.score >=
-        APPROVE_THRESHOLD
+          APPROVE_THRESHOLD &&
+        hasStrongIndustryEvidence &&
+        hasLocationEvidence
       ) {
         approved.push(
           createScreeningRecord(
@@ -647,7 +800,8 @@ class IcpScreener {
       if (
         screening.score >=
           REVIEW_THRESHOLD &&
-        hasWebsite
+        hasWebsite &&
+        hasStrongIndustryEvidence
       ) {
         needsReview.push(
           createScreeningRecord(
@@ -664,6 +818,25 @@ class IcpScreener {
         continue;
       }
 
+      if (
+        hasWebsite &&
+        hasStrongIndustryEvidence
+      ) {
+        needsReview.push(
+          createScreeningRecord(
+            candidate,
+            'needs_review',
+            screening.score,
+            screening.matchedSignals,
+            screening.missingEvidence,
+            'insufficient_location_evidence_requires_deep_research',
+            screening.ruleResults
+          )
+        );
+
+        continue;
+      }
+
       if (hasWebsite) {
         needsReview.push(
           createScreeningRecord(
@@ -672,7 +845,7 @@ class IcpScreener {
             screening.score,
             screening.matchedSignals,
             screening.missingEvidence,
-            'insufficient_discovery_evidence_requires_deep_research',
+            'insufficient_industry_evidence_requires_deep_research',
             screening.ruleResults
           )
         );
@@ -702,8 +875,7 @@ class IcpScreener {
         approved_for_research:
           approved.length,
         rejected: rejected.length,
-        needs_review:
-          needsReview.length,
+        needs_review: needsReview.length,
         needs_more_data:
           needsMoreData.length
       },
@@ -712,8 +884,7 @@ class IcpScreener {
       rejected_candidates: rejected,
       more_data_candidates:
         needsMoreData,
-      updatedAt:
-        new Date().toISOString()
+      updatedAt: new Date().toISOString()
     };
 
     console.log(
@@ -724,8 +895,7 @@ class IcpScreener {
           validCandidates.length,
         approved: approved.length,
         rejected: rejected.length,
-        needsReview:
-          needsReview.length,
+        needsReview: needsReview.length,
         needsMoreData:
           needsMoreData.length
       }
@@ -743,8 +913,7 @@ class IcpScreener {
       {
         jobId: job.jobId,
         approved: approved.length,
-        needsReview:
-          needsReview.length
+        needsReview: needsReview.length
       }
     );
 
@@ -754,8 +923,7 @@ class IcpScreener {
       approvedCount: approved.length,
       rejectedCount: rejected.length,
       reviewCount: needsReview.length,
-      moreDataCount:
-        needsMoreData.length
+      moreDataCount: needsMoreData.length
     };
   }
 }
