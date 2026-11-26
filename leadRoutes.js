@@ -18,6 +18,9 @@ function generateCompanyId(company) {
 
 // ────────────────────────────────────────────────────────────────
 // POST /api/leads/feedback
+// Targeted $set update — does NOT load or re-validate the companies array.
+// (Existing documents contain phoneStatus:'found', which is outside the
+//  CompanySchema enum; a full .save() would throw on that pre-existing data.)
 // ────────────────────────────────────────────────────────────────
 router.post('/feedback', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -29,25 +32,28 @@ router.post('/feedback', async (req, res) => {
         return res.status(400).json({ ok: false, error: 'Job ID is required' });
     }
 
-    if (!rating || rating < 1 || rating > 5) {
+    const numericRating = Number(rating);
+    if (!Number.isInteger(numericRating) || numericRating < 1 || numericRating > 5) {
         return res.status(400).json({ ok: false, error: 'Rating must be between 1 and 5' });
     }
 
     try {
-        // Find the lead and ensure it belongs to the current user
-        const lead = await Lead.findOne({ jobId, userId: uid });
+        const updated = await Lead.findOneAndUpdate(
+            { jobId, userId: uid },
+            {
+                $set: {
+                    rating: numericRating,
+                    feedbackComment: typeof comment === 'string' ? comment.trim() : '',
+                    feedbackStatus: 'pending',
+                    feedbackCreatedAt: new Date()
+                }
+            },
+            { new: true, select: 'jobId rating feedbackStatus feedbackCreatedAt' }
+        ).lean();
 
-        if (!lead) {
+        if (!updated) {
             return res.status(404).json({ ok: false, error: 'Lead not found or access denied' });
         }
-
-        // Update the lead with feedback
-        lead.rating = rating;
-        lead.feedbackComment = comment || '';
-        lead.feedbackStatus = 'pending';
-        lead.feedbackCreatedAt = new Date();
-
-        await lead.save();
 
         res.json({ ok: true, message: 'Feedback submitted successfully' });
 
