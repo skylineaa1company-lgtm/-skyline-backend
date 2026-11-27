@@ -48,6 +48,39 @@ const GENERIC_COMPANY_NAMES = [
   'direct marketing mail services'
 ];
 
+const NON_COMPANY_TITLE_PATTERNS = [
+  /\bbest\s+(digital\s+)?marketing\s+agenc(y|ies)\b/i,
+  /\btop\s+\d+\s+(digital\s+)?marketing\s+agenc(y|ies)\b/i,
+  /\btop\s+\d+\b/i,
+  /\bbest\s+\d+\b/i,
+  /\bcompare\s+\d+\b/i,
+  /\bmarketing\s+agenc(y|ies)\s+(in|for)\b/i,
+  /\bagency\s+(directory|list|rankings?)\b/i,
+  /\bdirectory\b/i,
+  /\brankings?\b/i,
+  /\blist\s+of\s+agenc(y|ies)\b/i
+];
+
+const NON_COMPANY_DOMAIN_KEYWORDS = [
+  'directory',
+  'directories',
+  'agencylist',
+  'topagencies',
+  'bestagencies',
+  'clutch',
+  'goodfirms',
+  'designrush',
+  'upcity',
+  'sortlist',
+  'themanifest',
+  'semrush',
+  'yelp',
+  'crunchbase',
+  'medium.com',
+  'blogspot',
+  'linkedin.com'
+];
+
 function normalizeText(value) {
   if (typeof value !== 'string') {
     return '';
@@ -539,6 +572,79 @@ function validateDossier(dossier) {
   );
 }
 
+function extractUrlDomain(value) {
+  if (
+    !value ||
+    typeof value !== 'string'
+  ) {
+    return '';
+  }
+
+  try {
+    const url = new URL(
+      value.startsWith('http')
+        ? value
+        : `https://${value}`
+    );
+
+    return url.hostname
+      .toLowerCase()
+      .replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function isNonCompanySource(dossier) {
+  const title = normalizeText(
+    dossier.company_name ||
+    dossier.title ||
+    dossier.pageTitle ||
+    ''
+  );
+
+  const description = normalizeText(
+    dossier.description ||
+    dossier.findings?.description?.value ||
+    ''
+  );
+
+  const website =
+    dossier.website ||
+    dossier.findings?.website?.value ||
+    '';
+
+  const domain = extractUrlDomain(
+    website
+  );
+
+  const titleLooksLikeList =
+    NON_COMPANY_TITLE_PATTERNS.some(
+      pattern =>
+        pattern.test(title)
+    );
+
+  const domainLooksLikeDirectory =
+    NON_COMPANY_DOMAIN_KEYWORDS.some(
+      keyword =>
+        domain.includes(keyword)
+    );
+
+  const descriptionLooksLikeDirectory =
+    /\b(list|directory|rankings?|compare)\b/i.test(
+      description
+    ) &&
+    /\b(agenc(y|ies)|marketing agencies|digital marketing agencies)\b/i.test(
+      description
+    );
+
+  return (
+    titleLooksLikeList ||
+    domainLooksLikeDirectory ||
+    descriptionLooksLikeDirectory
+  );
+}
+
 function shouldBuildProfile(dossier) {
   const researchStatus =
     dossier.research_status;
@@ -556,6 +662,23 @@ function shouldBuildProfile(dossier) {
       ?.is_valid_marketing_agency ===
     false
   ) {
+    return false;
+  }
+
+  if (isNonCompanySource(dossier)) {
+    console.log(
+      '[ProfileBuilder] Rejected non-company source',
+      {
+        company_name:
+          dossier.company_name,
+
+        website: dossier.website,
+
+        reason:
+          'list_or_directory_page'
+      }
+    );
+
     return false;
   }
 
@@ -1102,7 +1225,7 @@ function buildProfile(
         fieldConfidence,
 
       extraction_version:
-        'layer8_v5'
+        'layer8_v6_non_company_filter'
     }
   };
 }
