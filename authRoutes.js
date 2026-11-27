@@ -37,18 +37,17 @@ function extractUserId(req) {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// ✅ FIX C6: In-memory rate limiter for /login
-// 10 attempts per IP per 15-minute window. No external dependency.
+// In-memory rate limiter for /login
+// 10 attempts per IP per 15-minute window.
 // ═══════════════════════════════════════════════════════════════
 const loginAttempts = new Map();
-const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX = 10;
 
 function loginRateLimiter(req, res, next) {
   const ip = req.ip || req.connection?.remoteAddress || 'unknown';
   const now = Date.now();
 
-  // Clean expired entries periodically
   if (loginAttempts.size > 1000) {
     for (const [key, record] of loginAttempts) {
       if (now - record.windowStart > RATE_LIMIT_WINDOW_MS) {
@@ -75,25 +74,20 @@ function loginRateLimiter(req, res, next) {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// ⭐ GOOGLE OAUTH STRATEGY
-// ✅ FIX C5: Uses state parameter to distinguish login vs signup intent.
-//   - state=login  → only existing users allowed, no account creation
-//   - state=signup → creates new accounts (existing behavior)
+// GOOGLE OAUTH STRATEGY
 // ═══════════════════════════════════════════════════════════════
 passport.use(new GoogleStrategy({
     clientID: process.env.GOOGLE_CLIENT_ID,
     clientSecret: process.env.GOOGLE_CLIENT_SECRET,
     callbackURL: `${process.env.BACKEND_URL || 'https://skyline-backend-8s0b.onrender.com'}/api/auth/google/callback`,
     scope: ['profile', 'email'],
-    passReqToCallback: true   // ✅ Pass req so we can read state in verify callback
+    passReqToCallback: true
   },
   async (req, accessToken, refreshToken, profile, done) => {
     try {
-      // Read intent from state parameter
       const state = req.query?.state || '';
       const isLoginIntent = state === 'login';
 
-      // ─── Find existing user by googleId ───
       let user = await User.findOne({ googleId: profile.id });
 
       if (user) {
@@ -101,7 +95,6 @@ passport.use(new GoogleStrategy({
         return done(null, user);
       }
 
-      // ─── No user found by googleId → check email conflict ───
       const email = profile.emails?.[0]?.value?.toLowerCase();
       if (!email) {
         console.error('[Google OAuth] No email from Google profile');
@@ -111,25 +104,19 @@ passport.use(new GoogleStrategy({
       const existingByEmail = await User.findOne({ email });
 
       if (existingByEmail) {
-        // ─── Email exists but not linked to Google → link it ───
         console.log(`[Google OAuth] Linking Google to existing account: ${email}`);
         existingByEmail.googleId = profile.id;
         await existingByEmail.save();
         return done(null, existingByEmail);
       }
 
-      // ✅ FIX C5: If this is a LOGIN attempt, do NOT create an account
       if (isLoginIntent) {
         console.log(`[Google OAuth] Login attempt for non-existent user: ${email}`);
         return done(null, false, { message: 'no_account' });
       }
 
-      // ═══════════════════════════════════════════════════════════
-      // SIGNUP intent — Create account with Google credentials
-      // ═══════════════════════════════════════════════════════════
       console.log(`[Google OAuth] Creating new account for: ${email}`);
 
-      // Generate a unique username from email
       const baseUsername = email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_').substring(0, 25);
       let username = baseUsername;
       let suffix = 1;
@@ -143,7 +130,7 @@ passport.use(new GoogleStrategy({
         username,
         email,
         googleId: profile.id,
-        passwordHash: null,   // ⭐ No password for Google users
+        passwordHash: null,
         location: { city: '', state: '', country: '' }
       });
 
@@ -157,26 +144,25 @@ passport.use(new GoogleStrategy({
   }
 ));
 
-// ✅ FIX C5: Separate Google endpoints for login vs signup
-// GET /api/auth/google/login — only allows existing accounts
+// Google login intent
 router.get('/google/login', (req, res, next) => {
   passport.authenticate('google', {
     scope: ['profile', 'email'],
     prompt: 'select_account',
-    state: 'login'   // ✅ Tells strategy: do NOT create accounts
+    state: 'login'
   })(req, res, next);
 });
 
-// GET /api/auth/google/signup — allows new account creation
+// Google signup intent
 router.get('/google/signup', (req, res, next) => {
   passport.authenticate('google', {
     scope: ['profile', 'email'],
     prompt: 'select_account',
-    state: 'signup'  // ✅ Tells strategy: create accounts if needed
+    state: 'signup'
   })(req, res, next);
 });
 
-// Keep old /google endpoint as alias for signup (backward compatibility)
+// Backward compatible alias
 router.get('/google', (req, res, next) => {
   passport.authenticate('google', {
     scope: ['profile', 'email'],
@@ -194,7 +180,6 @@ router.get('/google/callback',
   async (req, res) => {
     res.clearCookie('google_fail_count');
 
-    // ✅ RECORD LOGIN TIME
     await User.findByIdAndUpdate(req.user._id, { lastLogin: new Date() });
 
     const token = jwt.sign(
@@ -213,7 +198,7 @@ router.get('/google/callback',
   }
 );
 
-// Google failure + attempt tracking
+// Google failure
 router.get('/google/failure', (req, res) => {
   const currentCount = parseInt(req.cookies.google_fail_count || '0', 10);
   const newCount = currentCount + 1;
@@ -242,7 +227,6 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ message: 'All fields are required' });
     }
 
-    // ✅ FIX C1: Validate username length and format (matches /username route)
     const cleanUsername = username.toLowerCase().trim();
     if (cleanUsername.length < 3 || cleanUsername.length > 30) {
       return res.status(400).json({ message: 'Username must be between 3 and 30 characters' });
@@ -255,13 +239,11 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ message: 'Password must be at least 8 characters' });
     }
 
-    // ✅ FIX S9: Check email conflict only (generic message prevents enumeration)
     const existingEmail = await User.findOne({ email: email.toLowerCase() });
     if (existingEmail) {
       return res.status(409).json({ message: 'An account with this email already exists' });
     }
 
-    // ✅ FIX C2: Auto-uniquify username (same pattern as Google strategy)
     let finalUsername = cleanUsername;
     let suffix = 1;
     while (await User.findOne({ username: finalUsername })) {
@@ -306,7 +288,6 @@ router.post('/register', async (req, res) => {
 });
 
 // POST /api/auth/login
-// ✅ FIX C6: Rate limited — 10 attempts per IP per 15 minutes
 router.post('/login', loginRateLimiter, async (req, res) => {
   try {
     const { identifier, password, rememberMe } = req.body;
@@ -326,7 +307,6 @@ router.post('/login', loginRateLimiter, async (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
-    // ⭐ Specific error for Google-only accounts
     if (!user.passwordHash) {
       return res.status(401).json({
         message: 'This account was created with Google. Please click "Continue with Google" below to sign in.',
@@ -339,7 +319,6 @@ router.post('/login', loginRateLimiter, async (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
-    // ✅ RECORD LOGIN TIME
     await User.findByIdAndUpdate(user._id, { lastLogin: new Date() });
 
     const token = jwt.sign(
@@ -364,12 +343,11 @@ router.post('/login', loginRateLimiter, async (req, res) => {
 
   } catch (err) {
     console.error('Login error:', err);
-    // ✅ Friendly message instead of exposing internals
     res.status(500).json({ message: 'Something went wrong. Please try again.' });
   }
 });
 
-// GET /api/auth/me — user profile + location + stats
+// GET /api/auth/me — user profile + location + stats + hasPassword
 router.get('/me', async (req, res) => {
     try {
         const userId = extractUserId(req);
@@ -377,7 +355,7 @@ router.get('/me', async (req, res) => {
             return res.status(401).json({ ok: false, error: 'Not authenticated' });
         }
 
-        const user = await User.findById(userId).select('fullName username email location');
+        const user = await User.findById(userId).select('fullName username email location passwordHash');
         if (!user) {
             return res.status(404).json({ ok: false, error: 'User not found' });
         }
@@ -402,6 +380,7 @@ router.get('/me', async (req, res) => {
                 fullName: user.fullName || null,
                 username: user.username || null,
                 email: user.email || null,
+                hasPassword: Boolean(user.passwordHash),
                 location: {
                     city:    user.location?.city    || '',
                     state:   user.location?.state   || '',
@@ -577,7 +556,7 @@ router.post('/location', async (req, res) => {
     }
 });
 
-// POST /api/auth/logout — clear the auth cookie on this device
+// POST /api/auth/logout
 router.post('/logout', (req, res) => {
     try {
         res.clearCookie('auth_token', {
@@ -592,7 +571,9 @@ router.post('/logout', (req, res) => {
     }
 });
 
-// DELETE /api/auth/account — verify password, then delete the user + all their data
+// DELETE /api/auth/account — supports both password and Google accounts
+// - Password accounts: { password: "..." }
+// - Google accounts:   { confirmText: "DELETE" }
 router.delete('/account', async (req, res) => {
     try {
         const userId = extractUserId(req);
@@ -600,26 +581,31 @@ router.delete('/account', async (req, res) => {
             return res.status(401).json({ ok: false, error: 'Not authenticated' });
         }
 
-        const { password } = req.body || {};
-        if (!password || typeof password !== 'string') {
-            return res.status(400).json({ ok: false, error: 'Password is required to delete your account' });
-        }
+        const { password, confirmText } = req.body || {};
 
         const user = await User.findById(userId).select('+passwordHash');
         if (!user) {
             return res.status(404).json({ ok: false, error: 'User not found' });
         }
 
-        if (!user.passwordHash) {
-            return res.status(400).json({
-                ok: false,
-                error: 'This account uses Google sign-in. Please contact support to delete your account.'
-            });
-        }
-
-        const isMatch = await user.comparePassword(password);
-        if (!isMatch) {
-            return res.status(401).json({ ok: false, error: 'Password is incorrect' });
+        // ⭐ Detect account type using the SAME logic as /login
+        if (user.passwordHash) {
+            // ─── Password account: require password ───
+            if (!password || typeof password !== 'string') {
+                return res.status(400).json({ ok: false, error: 'Password is required to delete your account' });
+            }
+            const isMatch = await user.comparePassword(password);
+            if (!isMatch) {
+                return res.status(401).json({ ok: false, error: 'Password is incorrect' });
+            }
+        } else {
+            // ─── Google account: require confirmText === "DELETE" ───
+            if (typeof confirmText !== 'string' || confirmText !== 'DELETE') {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'Type DELETE (all caps) to confirm account deletion'
+                });
+            }
         }
 
         const [deletedUser, deletedSearches, deletedSaved, deletedLeads] = await Promise.all([
