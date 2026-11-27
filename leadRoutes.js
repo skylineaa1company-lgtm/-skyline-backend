@@ -19,8 +19,6 @@ function generateCompanyId(company) {
 // ────────────────────────────────────────────────────────────────
 // POST /api/leads/feedback
 // Targeted $set update — does NOT load or re-validate the companies array.
-// (Existing documents contain phoneStatus:'found', which is outside the
-//  CompanySchema enum; a full .save() would throw on that pre-existing data.)
 // ────────────────────────────────────────────────────────────────
 router.post('/feedback', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -206,26 +204,62 @@ router.post('/', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// DELETE /api/leads/:id
+// DELETE /api/leads/save-company/:companyId
+// ⚠️  DECLARED BEFORE '/:id' so Express doesn't swallow this route
+//     with the generic ObjectId handler below.
 // ────────────────────────────────────────────────────────────────
-router.delete('/:id', async (req, res) => {
+router.delete('/save-company/:companyId', async (req, res) => {
     const uid = requireUserId(req, res);
-    if (!uid) return;
-
-    const id = req.params.id;
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-        return res.status(400).json({ ok: false, error: 'Invalid lead id' });
+    if (!uid) {
+        console.error('[Unsave] requireUserId returned falsy — auth failed');
+        return;
     }
 
+    const { companyId } = req.params;
+
+    console.log('════════════════════════════════════════');
+    console.log('[Unsave] HIT — request received');
+    console.log('[Unsave] user:', String(uid));
+    console.log('[Unsave] companyId:', JSON.stringify(companyId));
+    console.log('[Unsave] params:', req.params);
+    console.log('[Unsave] headers.origin:', req.headers.origin);
+    console.log('════════════════════════════════════════');
+
     try {
-        const result = await Lead.deleteOne({ _id: id, userId: uid });
+        const result = await SavedCompany.deleteOne({ userId: uid, companyId });
+
+        console.log('[Unsave] deleteOne result:', JSON.stringify(result));
+
         if (result.deletedCount === 0) {
-            return res.status(404).json({ ok: false, error: 'Lead not found' });
+            console.warn('[Unsave] NOT FOUND — no document matched');
+            console.warn('[Unsave] query was:', { userId: String(uid), companyId });
+
+            const existing = await SavedCompany.find({ userId: uid }).select('companyId').lean();
+            console.warn('[Unsave] existing companyIds for user:', existing.map(d => d.companyId));
+
+            return res.status(404).json({
+                ok: false,
+                error: 'Saved company not found',
+                companyId,
+            });
         }
-        res.json({ ok: true, deleted: id });
+
+        console.log('[Unsave] SUCCESS — deleted', result.deletedCount, 'document(s)');
+        res.json({ ok: true, companyId, deleted: result.deletedCount });
+
     } catch (err) {
-        console.error('[Leads DELETE] error:', err?.message || err);
-        res.status(500).json({ ok: false, error: 'Failed to delete lead' });
+        console.error('[Unsave] ❌ EXCEPTION');
+        console.error('[Unsave] name:', err?.name);
+        console.error('[Unsave] message:', err?.message);
+        console.error('[Unsave] stack:', err?.stack);
+        console.error('[Unsave] full error:', err);
+
+        res.status(500).json({
+            ok: false,
+            error: 'Failed to unsave company',
+            details: err?.message || String(err),
+            errorName: err?.name,
+        });
     }
 });
 
@@ -243,6 +277,8 @@ router.post('/save-company', async (req, res) => {
 
     const companyId = generateCompanyId(company);
 
+    console.log('[Save] user:', String(uid), 'companyId:', JSON.stringify(companyId));
+
     try {
         await SavedCompany.findOneAndUpdate(
             { userId: uid, companyId },
@@ -257,20 +293,30 @@ router.post('/save-company', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// DELETE /api/leads/save-company/:companyId
+// DELETE /api/leads/:id
+// ⚠️  MUST stay AFTER '/save-company/:companyId'
 // ────────────────────────────────────────────────────────────────
-router.delete('/save-company/:companyId', async (req, res) => {
+router.delete('/:id', async (req, res) => {
     const uid = requireUserId(req, res);
     if (!uid) return;
 
-    const { companyId } = req.params;
+    const id = req.params.id;
+
+    console.log('[Leads DELETE] user:', String(uid), 'id:', JSON.stringify(id));
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ ok: false, error: 'Invalid lead id' });
+    }
 
     try {
-        await SavedCompany.deleteOne({ userId: uid, companyId });
-        res.json({ ok: true, companyId });
+        const result = await Lead.deleteOne({ _id: id, userId: uid });
+        if (result.deletedCount === 0) {
+            return res.status(404).json({ ok: false, error: 'Lead not found' });
+        }
+        res.json({ ok: true, deleted: id });
     } catch (err) {
-        console.error('[Unsave Company] error:', err?.message || err);
-        res.status(500).json({ ok: false, error: 'Failed to unsave company' });
+        console.error('[Leads DELETE] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Failed to delete lead' });
     }
 });
 
