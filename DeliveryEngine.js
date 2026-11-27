@@ -28,12 +28,24 @@ function normalizeWebsite(value) {
   }
 }
 
+function isMaskedEmail(value) {
+  if (typeof value !== 'string') {
+    return false;
+  }
+
+  return value.includes('******');
+}
+
 function normalizeEmail(value) {
   if (!value || typeof value !== 'string') {
     return null;
   }
 
   const email = value.trim().toLowerCase();
+
+  if (isMaskedEmail(email)) {
+    return null;
+  }
 
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
     email
@@ -57,9 +69,9 @@ function normalizeSourceUrls(value) {
 
   const urls = value
     .filter(
-      (url) => typeof url === 'string'
+      url => typeof url === 'string'
     )
-    .map((url) => url.trim())
+    .map(url => url.trim())
     .filter(Boolean);
 
   return Array.from(new Set(urls));
@@ -93,15 +105,13 @@ function buildSourceReferences(
     company.internal?.field_sources || {};
 
   const add = (label, url) => {
-    const reference = createSourceReference(
-      label,
-      url
-    );
+    const reference =
+      createSourceReference(label, url);
 
     if (
       reference &&
       !references.some(
-        (item) => item.url === reference.url
+        item => item.url === reference.url
       )
     ) {
       references.push(reference);
@@ -135,10 +145,11 @@ function buildSourceReferences(
     fieldSources.description
   );
 
-  const supportingUrls =
-    Array.isArray(company.supporting_urls)
-      ? company.supporting_urls
-      : [];
+  const supportingUrls = Array.isArray(
+    company.supporting_urls
+  )
+    ? company.supporting_urls
+    : [];
 
   supportingUrls.forEach((url, index) => {
     add(
@@ -167,8 +178,8 @@ function mapCompany(company) {
         /\d+\s*[-–to]+\s*\d+/i.test(
           employeeCount
         )
-        ? 'range_only'
-        : 'unknown';
+      ? 'range_only'
+      : 'unknown';
 
   const email = normalizeEmail(
     company.business_email
@@ -181,8 +192,8 @@ function mapCompany(company) {
       ? 'verified'
       : company.email_validation_status ===
         'risky'
-        ? 'unverified'
-        : 'unverified'
+      ? 'unverified'
+      : 'unverified'
     : 'not_found';
 
   const phone = normalizePhone(
@@ -200,10 +211,9 @@ function mapCompany(company) {
     companyName:
       company.company_name || '',
 
-    officialWebsite:
-      normalizeWebsite(
-        company.official_website
-      ),
+    officialWebsite: normalizeWebsite(
+      company.official_website
+    ),
 
     companyInformation:
       company.description || '',
@@ -258,8 +268,9 @@ function mapCompany(company) {
         ?.phone ||
       null,
 
-    hasDirectContact:
-      Boolean(email || phone),
+    hasDirectContact: Boolean(
+      email || phone
+    ),
 
     contactEnrichmentStatus:
       company.internal
@@ -285,8 +296,8 @@ function mapCompany(company) {
       buildSourceReferences(company),
 
     fieldSources:
-      company.internal?.field_sources ||
-      {},
+      company.internal
+        ?.field_sources || {},
 
     fieldEvidence:
       company.internal
@@ -309,10 +320,9 @@ function mapCompany(company) {
     informationStatus:
       company.quality_score >= 0.85
         ? 'verified'
-        : company.quality_score >=
-          0.7
-          ? 'partial'
-          : 'estimated',
+        : company.quality_score >= 0.7
+        ? 'partial'
+        : 'estimated',
 
     lastVerified:
       company.last_verified
@@ -353,8 +363,8 @@ class DeliveryEngine {
         ? 'failed'
         : companiesDelivered <
           companiesRequested
-          ? 'partial'
-          : 'completed';
+        ? 'partial'
+        : 'completed';
 
     const mappedCompanies =
       finalCompanies.map(mapCompany);
