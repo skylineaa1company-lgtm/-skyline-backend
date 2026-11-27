@@ -6,6 +6,12 @@
  * an email or phone number.
  */
 
+const OpenAI = require('openai');
+
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY
+});
+
 const NOT_PUBLICLY_AVAILABLE =
   'Not publicly available';
 
@@ -49,16 +55,17 @@ const GENERIC_COMPANY_NAMES = [
 ];
 
 const NON_COMPANY_TITLE_PATTERNS = [
-  /\bbest\s+(digital\s+)?marketing\s+agenc(y|ies)\b/i,
+  /\bbest\s+\d+\s+(digital\s+)?marketing\s+agenc(y|ies)\b/i,
   /\btop\s+\d+\s+(digital\s+)?marketing\s+agenc(y|ies)\b/i,
-  /\btop\s+\d+\b/i,
-  /\bbest\s+\d+\b/i,
-  /\bcompare\s+\d+\b/i,
-  /\bmarketing\s+agenc(y|ies)\s+(in|for)\b/i,
-  /\bagency\s+(directory|list|rankings?)\b/i,
-  /\bdirectory\b/i,
-  /\brankings?\b/i,
-  /\blist\s+of\s+agenc(y|ies)\b/i
+  /\b\d+\s+best\s+(digital\s+)?marketing\s+agenc(y|ies)\b/i,
+  /\b\d+\s+top\s+(digital\s+)?marketing\s+agenc(y|ies)\b/i,
+  /\bcompare\s+\d+\s+(digital\s+)?marketing\s+agenc(y|ies)\b/i,
+  /\bmarketing\s+agency\s+directory\b/i,
+  /\bmarketing\s+agencies\s+directory\b/i,
+  /\bdirectory\s+of\s+marketing\s+agenc(y|ies)\b/i,
+  /\blist\s+of\s+(digital\s+)?marketing\s+agenc(y|ies)\b/i,
+  /\bmarketing\s+agency\s+rankings?\b/i,
+  /\bmarketing\s+agencies\s+rankings?\b/i
 ];
 
 const NON_COMPANY_DOMAIN_KEYWORDS = [
@@ -603,12 +610,6 @@ function isNonCompanySource(dossier) {
     ''
   );
 
-  const description = normalizeText(
-    dossier.description ||
-    dossier.findings?.description?.value ||
-    ''
-  );
-
   const website =
     dossier.website ||
     dossier.findings?.website?.value ||
@@ -630,18 +631,9 @@ function isNonCompanySource(dossier) {
         domain.includes(keyword)
     );
 
-  const descriptionLooksLikeDirectory =
-    /\b(list|directory|rankings?|compare)\b/i.test(
-      description
-    ) &&
-    /\b(agenc(y|ies)|marketing agencies|digital marketing agencies)\b/i.test(
-      description
-    );
-
   return (
     titleLooksLikeList ||
-    domainLooksLikeDirectory ||
-    descriptionLooksLikeDirectory
+    domainLooksLikeDirectory
   );
 }
 
@@ -667,7 +659,7 @@ function shouldBuildProfile(dossier) {
 
   if (isNonCompanySource(dossier)) {
     console.log(
-      '[ProfileBuilder] Rejected non-company source',
+      '[ProfileBuilder] Rule-based non-company source rejected',
       {
         company_name:
           dossier.company_name,
@@ -683,6 +675,105 @@ function shouldBuildProfile(dossier) {
   }
 
   return true;
+}
+
+async function resolveCompanyNameWithAI(
+  dossier,
+  officialWebsite
+) {
+  const title =
+    dossier.company_name ||
+    dossier.title ||
+    dossier.pageTitle ||
+    '';
+
+  const description =
+    dossier.description ||
+    dossier.findings?.description?.value ||
+    '';
+
+  const supportingSources = Array.isArray(
+    dossier.supporting_sources
+  )
+    ? dossier.supporting_sources
+        .slice(0, 5)
+        .join('\n')
+    : '';
+
+  const prompt = `
+You are identifying the real company behind a website.
+
+WEBSITE:
+${officialWebsite || 'Not provided'}
+
+CURRENT EXTRACTED NAME:
+${title || 'Not provided'}
+
+COMPANY DESCRIPTION:
+${description || 'Not provided'}
+
+SUPPORTING SOURCES:
+${supportingSources || 'Not provided'}
+
+TASK:
+1. Identify the actual company or brand name shown on the official website.
+2. Do not use an SEO page title, blog title, directory title, article title, or navigation label as the company name.
+3. If the website belongs to a real company, return its real name.
+4. If the website is a blog, news website, directory, list page, comparison page, or otherwise not a real company selling services, mark it as not a company.
+
+Return only valid JSON in this exact format:
+{
+  "company_name": "string or null",
+  "is_company": true or false,
+  "reason": "short explanation"
+}
+`;
+
+  const completion =
+    await openai.chat.completions.create(
+      {
+        model: 'gpt-4o-mini',
+
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are a precise company-name extraction and website-classification assistant. Return only valid JSON.'
+          },
+          {
+            role: 'user',
+            content: prompt
+          }
+        ],
+
+        response_format: {
+          type: 'json_object'
+        },
+
+        temperature: 0
+      }
+    );
+
+  const rawContent =
+    completion.choices?.[0]?.message
+      ?.content || '{}';
+
+  const parsed = JSON.parse(rawContent);
+
+  return {
+    companyName:
+      typeof parsed.company_name ===
+        'string' &&
+      parsed.company_name.trim()
+        ? parsed.company_name.trim()
+        : null,
+
+    isCompany:
+      parsed.is_company === true,
+
+    reason:
+      parsed.reason || ''
+  };
 }
 
 function createEnrichmentLookup(
@@ -835,13 +926,33 @@ function buildProfile(
   let companyName =
     dossier.company_name;
 
+  const domainName =
+    createNameFromDomain(domain);
+
   if (
     !companyName ||
     isGenericCompanyName(companyName)
   ) {
     companyName =
-      createNameFromDomain(domain) ||
-      companyName;
+      domainName || companyName;
+  }
+
+  if (
+    companyName &&
+    companyName.length > 60
+  ) {
+    companyName =
+      domainName || companyName;
+  }
+
+  if (
+    companyName &&
+    /\b(best|top|list|directory|rankings?|compare)\b/i.test(
+      companyName
+    ) &&
+    domainName
+  ) {
+    companyName = domainName;
   }
 
   let normalizedEmail =
@@ -1225,7 +1336,7 @@ function buildProfile(
         fieldConfidence,
 
       extraction_version:
-        'layer8_v6_non_company_filter'
+        'layer8_v7_ai_company_name'
     }
   };
 }
@@ -1313,21 +1424,79 @@ class ProfileBuilder {
       };
     }
 
-    const profiles = validDossiers.map(
-      dossier => {
-        const enrichmentCompany =
-          findEnrichmentCompany(
-            enrichmentLookup,
-            dossier
-          );
+    const profiles = [];
 
-        return buildProfile(
-          dossier,
-          icp,
-          enrichmentCompany
+    for (const dossier of validDossiers) {
+      const officialWebsite =
+        normalizeWebsite(
+          dossier.website ||
+            dossier.findings?.website
+              ?.value
+        );
+
+      let aiNameResult = null;
+
+      try {
+        aiNameResult =
+          await resolveCompanyNameWithAI(
+            dossier,
+            officialWebsite
+          );
+      } catch (error) {
+        console.warn(
+          '[ProfileBuilder] AI company-name resolution failed',
+          {
+            company_name:
+              dossier.company_name,
+
+            website: officialWebsite,
+
+            error: error.message
+          }
         );
       }
-    );
+
+      if (
+        aiNameResult &&
+        aiNameResult.isCompany === false
+      ) {
+        console.log(
+          '[ProfileBuilder] AI rejected non-company source',
+          {
+            company_name:
+              dossier.company_name,
+
+            website: officialWebsite,
+
+            reason:
+              aiNameResult.reason
+          }
+        );
+
+        continue;
+      }
+
+      if (
+        aiNameResult?.companyName
+      ) {
+        dossier.company_name =
+          aiNameResult.companyName;
+      }
+
+      const enrichmentCompany =
+        findEnrichmentCompany(
+          enrichmentLookup,
+          dossier
+        );
+
+      const profile = buildProfile(
+        dossier,
+        icp,
+        enrichmentCompany
+      );
+
+      profiles.push(profile);
+    }
 
     const readyForValidation =
       profiles.filter(
