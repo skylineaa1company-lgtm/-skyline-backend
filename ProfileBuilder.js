@@ -868,70 +868,6 @@ function findEnrichmentCompany(
   return null;
 }
 
-function isObviousJunkEmail(email) {
-  if (!email) {
-    return true;
-  }
-
-  const blockedDomainPatterns = [
-    /@mail\.ru$/i,
-    /@yandex\.ru$/i,
-    /@sentry-next\.wixpress\.com$/i,
-    /@sentry\.wixpress\.com$/i,
-    /@wixpress\.com$/i,
-    /@example\.com$/i,
-    /@test\.com$/i,
-    /@domain\.com$/i
-  ];
-
-  const blockedLocalPatterns = [
-    /^noreply@/i,
-    /^no-reply@/i,
-    /^donotreply@/i,
-    /^do-not-reply@/i,
-    /^privacy@/i,
-    /^abuse@/i,
-    /^postmaster@/i,
-    /^webmaster@/i,
-    /^test@/i,
-    /^example@/i,
-    /^sample@/i,
-    /^sentry@/i
-  ];
-
-  return (
-    blockedDomainPatterns.some(pattern =>
-      pattern.test(email)
-    ) ||
-    blockedLocalPatterns.some(pattern =>
-      pattern.test(email)
-    )
-  );
-}
-
-function isCompanyDomainEmail(
-  email,
-  companyDomain
-) {
-  if (!email || !companyDomain) {
-    return false;
-  }
-
-  const emailDomain =
-    email.split('@')[1];
-
-  if (!emailDomain) {
-    return false;
-  }
-
-  return (
-    emailDomain === companyDomain ||
-    emailDomain.endsWith(
-      `.${companyDomain}`
-    )
-  );
-}
-
 function buildProfile(
   dossier,
   icp,
@@ -1052,25 +988,6 @@ function buildProfile(
     'no_enrichment_needed';
 
   if (
-    normalizedEmail &&
-    isObviousJunkEmail(normalizedEmail)
-  ) {
-    console.log(
-      '[ProfileBuilder] Obvious junk email rejected',
-      {
-        company_name:
-          dossier.company_name,
-
-        email: normalizedEmail
-      }
-    );
-
-    normalizedEmail = null;
-    emailStatus = 'rejected_junk';
-    emailSourceUrl = null;
-  }
-
-  if (
     !normalizedEmail &&
     enrichmentCompany?.email &&
     isValidEmail(
@@ -1080,43 +997,21 @@ function buildProfile(
       enrichmentCompany.email
     )
   ) {
-    const enrichmentCandidateEmail =
+    normalizedEmail =
       enrichmentCompany.email.trim();
 
-    if (
-      isObviousJunkEmail(
-        enrichmentCandidateEmail
-      )
-    ) {
-      console.log(
-        '[ProfileBuilder] Obvious junk enrichment email rejected',
-        {
-          company_name:
-            dossier.company_name,
+    emailSourceUrl =
+      enrichmentCompany.emailSourceUrl ||
+      null;
 
-          email:
-            enrichmentCandidateEmail
-        }
-      );
+    emailStatus =
+      enrichmentCompany.emailStatus ||
+      'unverified';
 
-      emailStatus = 'rejected_junk';
-    } else {
-      normalizedEmail =
-        enrichmentCandidateEmail;
-
-      emailSourceUrl =
-        enrichmentCompany.emailSourceUrl ||
-        null;
-
-      emailStatus =
-        enrichmentCompany.emailStatus ||
-        'unverified';
-
-      enrichmentStatus =
-        enrichmentCompany
-          .enrichment_status ||
-        'email_added';
-    }
+    enrichmentStatus =
+      enrichmentCompany
+        .enrichment_status ||
+      'email_added';
   }
 
   if (
