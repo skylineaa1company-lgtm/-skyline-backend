@@ -3,6 +3,7 @@
 
 const jwt = require('jsonwebtoken');
 const User = require('./User');
+const { USER_COOKIE, ADMIN_COOKIE } = require('./auth');
 
 function getAdminEmails() {
   const raw = process.env.ADMIN_EMAILS || '';
@@ -13,8 +14,10 @@ function getAdminEmails() {
 }
 
 function extractUserId(req) {
+  // ✅ Admin cookie checked FIRST — prevents user session from shadowing admin session
   const token =
-    req.cookies?.auth_token ||
+    req.cookies?.[ADMIN_COOKIE] ||
+    req.cookies?.[USER_COOKIE] ||
     (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
       ? req.headers.authorization.slice(7)
       : null);
