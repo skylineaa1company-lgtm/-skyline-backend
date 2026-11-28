@@ -7,6 +7,8 @@ const { requireAdmin } = require('./adminAuth');
 const User = require('./User');
 const Lead = require('./Lead');
 const SearchJob = require('./SearchJob');
+const CorrectionReport = require('./CorrectionReport');
+const SavedCompany = require('./SavedCompany');
 
 // All routes require admin
 router.use(requireAdmin);
@@ -533,6 +535,175 @@ router.get('/requests-chart', async (req, res) => {
   } catch (err) {
     console.error('[admin /requests-chart] error:', err?.message || err);
     res.status(500).json({ ok: false, error: 'Failed to load requests chart' });
+  }
+});
+
+/* ════════════════════════════════════════════════════════════
+   ✅ NEW: CORRECTION REPORTS
+   ════════════════════════════════════════════════════════════ */
+
+// GET /api/admin/correction-reports/stats
+// ⚠️ Declared BEFORE '/correction-reports/:id' so it isn't shadowed.
+router.get('/correction-reports/stats', async (req, res) => {
+  try {
+    const counts = await CorrectionReport.aggregate([
+      { $group: { _id: '$status', count: { $sum: 1 } } }
+    ]);
+
+    const map = new Map(counts.map(c => [c._id, c.count]));
+    const pending  = map.get('pending')  || 0;
+    const applied  = map.get('applied')  || 0;
+    const rejected = map.get('rejected') || 0;
+
+    res.json({
+      ok: true,
+      pending,
+      applied,
+      rejected,
+      total: pending + applied + rejected
+    });
+  } catch (err) {
+    console.error('[admin /correction-reports/stats] error:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Failed to load report stats' });
+  }
+});
+
+// GET /api/admin/correction-reports?page=1&pageSize=20&status=pending&field=industry&search=acme
+router.get('/correction-reports', async (req, res) => {
+  try {
+    const page     = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize, 10) || 20));
+    const status   = String(req.query.status || 'all').toLowerCase();
+    const field    = String(req.query.field || 'all');
+    const search   = String(req.query.search || '').trim();
+
+    const query = {};
+
+    if (status !== 'all' && CorrectionReport.REPORT_STATUSES.includes(status)) {
+      query.status = status;
+    }
+    if (field !== 'all' && CorrectionReport.REPORTABLE_FIELDS.includes(field)) {
+      query.field = field;
+    }
+    if (search) {
+      const safe = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const rx = new RegExp(safe, 'i');
+      query.$or = [
+        { companyName: rx },
+        { correction: rx },
+        { currentValue: rx }
+      ];
+    }
+
+    const total = await CorrectionReport.countDocuments(query);
+
+    const docs = await CorrectionReport.find(query)
+      .sort({ reportedAt: -1 })
+      .skip((page - 1) * pageSize)
+      .limit(pageSize)
+      .lean();
+
+    // Resolve reporter identities (userId has no ref — same pattern as /feedback)
+    const userIds = [...new Set(docs.map(d => String(d.userId)).filter(Boolean))];
+    const users = await User.find({ _id: { $in: userIds } })
+      .select('username fullName email')
+      .lean();
+    const userMap = new Map(users.map(u => [String(u._id), u]));
+
+    const reports = docs.map(d => {
+      const u = userMap.get(String(d.userId));
+      return {
+        id: String(d._id),
+        companyId: d.companyId,
+        companyName: d.companyName || 'Unknown company',
+        field: d.field,
+        currentValue: d.currentValue || '',
+        correction: d.correction,
+        status: d.status,
+        user: u?.username || u?.fullName || u?.email || 'Unknown',
+        userEmail: u?.email || '',
+        reportedAt: d.reportedAt,
+        time: d.reportedAt ? getTimeAgo(d.reportedAt) : 'Just now',
+        resolvedAt: d.resolvedAt || null,
+        resolvedBy: d.resolvedBy || null
+      };
+    });
+
+    res.json({
+      ok: true,
+      reports,
+      total,
+      page,
+      pageSize,
+      hasMore: page * pageSize < total
+    });
+  } catch (err) {
+    console.error('[admin /correction-reports] error:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Failed to load correction reports' });
+  }
+});
+
+// PATCH /api/admin/correction-reports/:id  { status: 'applied' | 'rejected' }
+// 'applied' also writes the corrected value into every SavedCompany copy.
+router.patch('/correction-reports/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body || {};
+
+    const mongoose = require('mongoose');
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ ok: false, error: 'Invalid report id' });
+    }
+
+    if (!['applied', 'rejected'].includes(status)) {
+      return res.status(400).json({ ok: false, error: 'Status must be applied or rejected' });
+    }
+
+    const report = await CorrectionReport.findById(id);
+    if (!report) {
+      return res.status(404).json({ ok: false, error: 'Report not found' });
+    }
+
+    if (report.status !== 'pending') {
+      return res.status(409).json({ ok: false, error: 'This report has already been resolved' });
+    }
+
+    let updatedSavedCount = 0;
+
+    // Apply the correction to stored company snapshots
+    if (status === 'applied' && report.field !== 'other') {
+      const savedDocs = await SavedCompany.find({ companyId: report.companyId });
+
+      for (const doc of savedDocs) {
+        const data = doc.companyData || {};
+        data[report.field] = report.correction;
+        doc.companyData = data;
+        doc.markModified('companyData');
+        await doc.save();
+        updatedSavedCount++;
+      }
+    }
+
+    report.status = status;
+    report.resolvedAt = new Date();
+    report.resolvedBy = req.adminUser?.email || String(req.adminUser?._id || 'admin');
+    await report.save();
+
+    console.log(`[admin correction] ${status} report=${id} company=${report.companyId} field=${report.field} savedUpdated=${updatedSavedCount}`);
+
+    res.json({
+      ok: true,
+      report: {
+        id: String(report._id),
+        status: report.status,
+        resolvedAt: report.resolvedAt,
+        resolvedBy: report.resolvedBy
+      },
+      savedCompaniesUpdated: updatedSavedCount
+    });
+  } catch (err) {
+    console.error('[admin PATCH /correction-reports/:id] error:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Failed to update report' });
   }
 });
 
