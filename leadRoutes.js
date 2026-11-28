@@ -5,6 +5,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const Lead = require('./Lead');
 const SavedCompany = require('./SavedCompany');
+const CorrectionReport = require('./CorrectionReport');
 const { requireUserId } = require('./auth');
 
 const router = express.Router();
@@ -289,6 +290,92 @@ router.post('/save-company', async (req, res) => {
     } catch (err) {
         console.error('[Save Company] error:', err?.message || err);
         res.status(500).json({ ok: false, error: 'Failed to save company' });
+    }
+});
+
+// ────────────────────────────────────────────────────────────────
+// ✅ NEW: POST /api/leads/report-correction
+// User submits a data correction from inside the View Details modal.
+// Body: { companyId, companyName, field, currentValue, correction }
+// ────────────────────────────────────────────────────────────────
+router.post('/report-correction', async (req, res) => {
+    const uid = requireUserId(req, res);
+    if (!uid) return;
+
+    const { companyId, companyName, field, currentValue, correction } = req.body || {};
+
+    // ── Validate companyId ──
+    if (typeof companyId !== 'string' || !companyId.trim()) {
+        return res.status(400).json({ ok: false, error: 'Company ID is required' });
+    }
+
+    // ── Validate field against whitelist ──
+    if (typeof field !== 'string' || !CorrectionReport.REPORTABLE_FIELDS.includes(field)) {
+        return res.status(400).json({ ok: false, error: 'Please select a valid field' });
+    }
+
+    // ── Validate correction text ──
+    if (typeof correction !== 'string' || !correction.trim()) {
+        return res.status(400).json({ ok: false, error: 'Please describe the correct information' });
+    }
+
+    const cleanCorrection = correction.trim().slice(0, 500);
+    const cleanCompanyId = companyId.trim();
+    const cleanCompanyName = typeof companyName === 'string' ? companyName.trim().slice(0, 200) : '';
+    const cleanCurrentValue = typeof currentValue === 'string' ? currentValue.trim().slice(0, 2000) : '';
+
+    try {
+        // ── Rate limit: 10 reports per user per hour ──
+        const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+        const recentCount = await CorrectionReport.countDocuments({
+            userId: uid,
+            reportedAt: { $gte: oneHourAgo }
+        });
+
+        if (recentCount >= 10) {
+            return res.status(429).json({
+                ok: false,
+                error: 'You have submitted several reports recently. Please try again later.'
+            });
+        }
+
+        // ── Duplicate guard: same user + company + field still pending ──
+        const duplicate = await CorrectionReport.findOne({
+            userId: uid,
+            companyId: cleanCompanyId,
+            field,
+            status: 'pending'
+        }).select('_id').lean();
+
+        if (duplicate) {
+            return res.status(409).json({
+                ok: false,
+                error: 'You already reported this field. It is awaiting review.'
+            });
+        }
+
+        const report = await CorrectionReport.create({
+            companyId: cleanCompanyId,
+            companyName: cleanCompanyName,
+            userId: uid,
+            field,
+            currentValue: cleanCurrentValue,
+            correction: cleanCorrection,
+            status: 'pending',
+            reportedAt: new Date()
+        });
+
+        console.log(`[ReportCorrection] user=${uid} company=${cleanCompanyId} field=${field} id=${report._id}`);
+
+        res.status(201).json({
+            ok: true,
+            message: 'Thank you. Your correction has been submitted and will be reviewed.',
+            reportId: String(report._id)
+        });
+
+    } catch (err) {
+        console.error('[ReportCorrection] error:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Could not submit your report. Please try again.' });
     }
 });
 
