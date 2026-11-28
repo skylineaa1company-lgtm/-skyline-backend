@@ -22,13 +22,13 @@ const REQUIRED_FIELDS = [
   'industry',
   'city',
   'country',
+  'business_email',
   'why_it_matches',
   'supporting_urls',
   'last_verified'
 ];
 
 const OPTIONAL_FIELDS = [
-  'business_email',
   'phone',
   'employee_count'
 ];
@@ -776,104 +776,6 @@ Return only valid JSON in this exact format:
   };
 }
 
-async function validateEmailWithAI({
-  email,
-  companyName,
-  companyWebsite,
-  emailSourceUrl,
-  evidence
-}) {
-  const prompt = `
-You are validating whether an email address is a legitimate
-business contact email for a specific company.
-
-COMPANY NAME:
-${companyName || 'Not provided'}
-
-COMPANY WEBSITE:
-${companyWebsite || 'Not provided'}
-
-CANDIDATE EMAIL:
-${email || 'Not provided'}
-
-EMAIL SOURCE URL:
-${emailSourceUrl || 'Not provided'}
-
-EVIDENCE AROUND EMAIL:
-${evidence || 'Not provided'}
-
-TASK:
-Decide whether this email is a legitimate business contact email
-for the company above.
-
-Reject the email if it is:
-- A personal email without clear company affiliation
-- A tracking, analytics, error-reporting, or system-generated email
-- A privacy, abuse, postmaster, webmaster, no-reply, or test address
-- From an unrelated domain
-- Not clearly connected to the company
-
-Prefer emails using the company's own website domain.
-
-Return only valid JSON:
-{
-  "is_valid_business_email": true or false,
-  "confidence": number between 0 and 1,
-  "email_type": "company_domain", "business_provider", "personal", "system", or "unknown",
-  "reason": "short explanation"
-}
-`;
-
-  const completion =
-    await openai.chat.completions.create(
-      {
-        model: 'gpt-4o-mini',
-
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are a strict business-email validation assistant. Return only valid JSON.'
-          },
-          {
-            role: 'user',
-            content: prompt
-          }
-        ],
-
-        response_format: {
-          type: 'json_object'
-        },
-
-        temperature: 0
-      }
-    );
-
-  const rawContent =
-    completion.choices?.[0]?.message
-      ?.content || '{}';
-
-  const parsed = JSON.parse(rawContent);
-
-  return {
-    isValid:
-      parsed.is_valid_business_email ===
-      true,
-
-    confidence:
-      typeof parsed.confidence ===
-      'number'
-        ? parsed.confidence
-        : 0,
-
-    emailType:
-      parsed.email_type || 'unknown',
-
-    reason:
-      parsed.reason || ''
-  };
-}
-
 function createEnrichmentLookup(
   contactEnrichmentResult
 ) {
@@ -1026,14 +928,11 @@ function isCompanyDomainEmail(
     emailDomain === companyDomain ||
     emailDomain.endsWith(
       `.${companyDomain}`
-    ) ||
-    companyDomain.endsWith(
-      `.${emailDomain}`
     )
   );
 }
 
-async function buildProfile(
+function buildProfile(
   dossier,
   icp,
   enrichmentCompany
@@ -1120,110 +1019,12 @@ async function buildProfile(
     companyName = domainName;
   }
 
-  let normalizedEmail = null;
-  let emailStatus = 'not_found';
-  let emailValidation = null;
-
-  const candidateEmail =
+  let normalizedEmail =
     businessEmail &&
     isValidEmail(businessEmail.value) &&
     !isMaskedEmail(businessEmail.value)
-      ? businessEmail.value
-          .trim()
-          .toLowerCase()
+      ? businessEmail.value.trim()
       : null;
-
-  if (candidateEmail) {
-    if (
-      isObviousJunkEmail(
-        candidateEmail
-      )
-    ) {
-      console.log(
-        '[ProfileBuilder] Obvious junk email rejected',
-        {
-          company_name:
-            dossier.company_name,
-
-          email: candidateEmail
-        }
-      );
-    } else if (
-      isCompanyDomainEmail(
-        candidateEmail,
-        domain
-      )
-    ) {
-      normalizedEmail =
-        candidateEmail;
-
-      emailStatus = 'source_found';
-    } else {
-      try {
-        emailValidation =
-          await validateEmailWithAI({
-            email: candidateEmail,
-
-            companyName:
-              dossier.company_name,
-
-            companyWebsite:
-              officialWebsite,
-
-            emailSourceUrl:
-              businessEmail.source_url,
-
-            evidence:
-              businessEmail.evidence
-          });
-
-        const isValid =
-          emailValidation.isValid ===
-          true;
-
-        const confidence =
-          emailValidation.confidence;
-
-        if (
-          isValid &&
-          confidence >= 0.7
-        ) {
-          normalizedEmail =
-            candidateEmail;
-
-          emailStatus =
-            confidence >= 0.9
-              ? 'ai_validated'
-              : 'source_found';
-        } else {
-          console.log(
-            '[ProfileBuilder] Uncertain email rejected by AI',
-            {
-              company_name:
-                dossier.company_name,
-
-              email: candidateEmail,
-
-              reason:
-                emailValidation.reason
-            }
-          );
-        }
-      } catch (error) {
-        console.warn(
-          '[ProfileBuilder] AI email validation failed',
-          {
-            company_name:
-              dossier.company_name,
-
-            email: candidateEmail,
-
-            error: error.message
-          }
-        );
-      }
-    }
-  }
 
   let normalizedPhone = normalizePhone(
     phone?.value,
@@ -1236,6 +1037,11 @@ async function buildProfile(
   let phoneSourceUrl =
     phone?.source_url || null;
 
+  let emailStatus = normalizedEmail
+    ? businessEmail?.status ||
+      'unverified'
+    : 'not_found';
+
   let phoneStatus = normalizedPhone
     ? 'found'
     : 'not_found';
@@ -1244,6 +1050,25 @@ async function buildProfile(
     enrichmentCompany
       ?.enrichment_status ||
     'no_enrichment_needed';
+
+  if (
+    normalizedEmail &&
+    isObviousJunkEmail(normalizedEmail)
+  ) {
+    console.log(
+      '[ProfileBuilder] Obvious junk email rejected',
+      {
+        company_name:
+          dossier.company_name,
+
+        email: normalizedEmail
+      }
+    );
+
+    normalizedEmail = null;
+    emailStatus = 'rejected_junk';
+    emailSourceUrl = null;
+  }
 
   if (
     !normalizedEmail &&
@@ -1256,9 +1081,7 @@ async function buildProfile(
     )
   ) {
     const enrichmentCandidateEmail =
-      enrichmentCompany.email
-        .trim()
-        .toLowerCase();
+      enrichmentCompany.email.trim();
 
     if (
       isObviousJunkEmail(
@@ -1275,105 +1098,24 @@ async function buildProfile(
             enrichmentCandidateEmail
         }
       );
-    } else if (
-      isCompanyDomainEmail(
-        enrichmentCandidateEmail,
-        domain
-      )
-    ) {
+
+      emailStatus = 'rejected_junk';
+    } else {
       normalizedEmail =
         enrichmentCandidateEmail;
 
       emailSourceUrl =
-        enrichmentCompany
-          .emailSourceUrl || null;
+        enrichmentCompany.emailSourceUrl ||
+        null;
 
-      emailStatus = 'source_found';
+      emailStatus =
+        enrichmentCompany.emailStatus ||
+        'unverified';
 
       enrichmentStatus =
         enrichmentCompany
           .enrichment_status ||
         'email_added';
-    } else {
-      try {
-        const enrichmentEmailValidation =
-          await validateEmailWithAI({
-            email:
-              enrichmentCandidateEmail,
-
-            companyName:
-              dossier.company_name,
-
-            companyWebsite:
-              officialWebsite,
-
-            emailSourceUrl:
-              enrichmentCompany
-                .emailSourceUrl,
-
-            evidence:
-              enrichmentCompany
-                .emailEvidence || ''
-          });
-
-        const isValid =
-          enrichmentEmailValidation
-            .isValid === true;
-
-        const confidence =
-          enrichmentEmailValidation
-            .confidence;
-
-        if (
-          isValid &&
-          confidence >= 0.7
-        ) {
-          normalizedEmail =
-            enrichmentCandidateEmail;
-
-          emailSourceUrl =
-            enrichmentCompany
-              .emailSourceUrl || null;
-
-          emailStatus =
-            confidence >= 0.9
-              ? 'ai_validated'
-              : 'source_found';
-
-          enrichmentStatus =
-            enrichmentCompany
-              .enrichment_status ||
-            'email_added';
-        } else {
-          console.log(
-            '[ProfileBuilder] Uncertain enrichment email rejected by AI',
-            {
-              company_name:
-                dossier.company_name,
-
-              email:
-                enrichmentCandidateEmail,
-
-              reason:
-                enrichmentEmailValidation
-                  .reason
-            }
-          );
-        }
-      } catch (error) {
-        console.warn(
-          '[ProfileBuilder] AI enrichment email validation failed',
-          {
-            company_name:
-              dossier.company_name,
-
-            email:
-              enrichmentCandidateEmail,
-
-            error: error.message
-          }
-        );
-      }
     }
   }
 
@@ -1479,9 +1221,7 @@ async function buildProfile(
       `Business email found: ${normalizedEmail}`;
 
     fieldConfidence.business_email =
-      emailValidation?.confidence ||
-      businessEmail?.confidence ||
-      0.7;
+      businessEmail?.confidence || 0.7;
   }
 
   if (normalizedPhone) {
@@ -1577,9 +1317,9 @@ async function buildProfile(
     );
   }
 
-  if (!normalizedEmail && !normalizedPhone) {
+  if (!normalizedEmail) {
     missingRequiredFields.push(
-      'direct_contact'
+      'business_email'
     );
   }
 
@@ -1693,23 +1433,6 @@ async function buildProfile(
       contact_enrichment_status:
         enrichmentStatus,
 
-      email_validation:
-        emailValidation
-          ? {
-              isValid:
-                emailValidation.isValid,
-
-              confidence:
-                emailValidation.confidence,
-
-              emailType:
-                emailValidation.emailType,
-
-              reason:
-                emailValidation.reason
-            }
-          : null,
-
       field_sources: fieldSources,
 
       field_evidence: fieldEvidence,
@@ -1718,7 +1441,7 @@ async function buildProfile(
         fieldConfidence,
 
       extraction_version:
-        'layer8_v9_tiered_email_validation'
+        'layer8_v7_ai_company_name'
     }
   };
 }
@@ -1871,12 +1594,11 @@ class ProfileBuilder {
           dossier
         );
 
-      const profile =
-        await buildProfile(
-          dossier,
-          icp,
-          enrichmentCompany
-        );
+      const profile = buildProfile(
+        dossier,
+        icp,
+        enrichmentCompany
+      );
 
       profiles.push(profile);
     }
