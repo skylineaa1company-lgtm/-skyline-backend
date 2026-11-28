@@ -8,6 +8,7 @@ const User = require('./User');
 const SearchHistory = require('./SearchHistory');
 const SavedCompany = require('./SavedCompany');
 const Lead = require('./Lead');
+const { USER_COOKIE, ADMIN_COOKIE } = require('./auth');
 
 const router = express.Router();
 
@@ -21,7 +22,8 @@ const COOKIE_OPTS = {
 // Helper: extract user id from JWT in cookie or header.
 function extractUserId(req) {
   const token =
-    req.cookies?.auth_token ||
+    req.cookies?.[USER_COOKIE] ||
+    req.cookies?.[ADMIN_COOKIE] ||
     (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
       ? req.headers.authorization.slice(7)
       : null);
@@ -188,7 +190,8 @@ router.get('/google/callback',
       { expiresIn: '7d' }
     );
 
-    res.cookie('auth_token', token, {
+    // ✅ Use separated user cookie name
+    res.cookie(USER_COOKIE, token, {
       ...COOKIE_OPTS,
       maxAge: 7 * 24 * 60 * 60 * 1000
     });
@@ -271,7 +274,8 @@ router.post('/register', async (req, res) => {
       { expiresIn: '7d' }
     );
 
-    res.cookie('auth_token', token, {
+    // ✅ Use separated user cookie name
+    res.cookie(USER_COOKIE, token, {
       ...COOKIE_OPTS,
       maxAge: 7 * 24 * 60 * 60 * 1000
     });
@@ -331,7 +335,8 @@ router.post('/login', loginRateLimiter, async (req, res) => {
       ? 30 * 24 * 60 * 60 * 1000
       : 7 * 24 * 60 * 60 * 1000;
 
-    res.cookie('auth_token', token, {
+    // ✅ Use separated user cookie name
+    res.cookie(USER_COOKIE, token, {
       ...COOKIE_OPTS,
       maxAge
     });
@@ -559,7 +564,13 @@ router.post('/location', async (req, res) => {
 // POST /api/auth/logout
 router.post('/logout', (req, res) => {
     try {
-        res.clearCookie('auth_token', {
+        // ✅ Clear BOTH cookie names to ensure full logout
+        res.clearCookie(USER_COOKIE, {
+            httpOnly: true,
+            secure: true,
+            sameSite: 'none',
+        });
+        res.clearCookie(ADMIN_COOKIE, {
             httpOnly: true,
             secure: true,
             sameSite: 'none',
@@ -572,8 +583,6 @@ router.post('/logout', (req, res) => {
 });
 
 // DELETE /api/auth/account — supports both password and Google accounts
-// - Password accounts: { password: "..." }
-// - Google accounts:   { confirmText: "DELETE" }
 router.delete('/account', async (req, res) => {
     try {
         const userId = extractUserId(req);
@@ -588,9 +597,7 @@ router.delete('/account', async (req, res) => {
             return res.status(404).json({ ok: false, error: 'User not found' });
         }
 
-        // ⭐ Detect account type using the SAME logic as /login
         if (user.passwordHash) {
-            // ─── Password account: require password ───
             if (!password || typeof password !== 'string') {
                 return res.status(400).json({ ok: false, error: 'Password is required to delete your account' });
             }
@@ -599,7 +606,6 @@ router.delete('/account', async (req, res) => {
                 return res.status(401).json({ ok: false, error: 'Password is incorrect' });
             }
         } else {
-            // ─── Google account: require confirmText === "DELETE" ───
             if (typeof confirmText !== 'string' || confirmText !== 'DELETE') {
                 return res.status(400).json({
                     ok: false,
@@ -617,7 +623,13 @@ router.delete('/account', async (req, res) => {
 
         console.log(`[auth /account] deleted user=${userId} searches=${deletedSearches.deletedCount} saved=${deletedSaved.deletedCount} leads=${deletedLeads.deletedCount}`);
 
-        res.clearCookie('auth_token', {
+        // ✅ Clear BOTH cookie names
+        res.clearCookie(USER_COOKIE, {
+            httpOnly: true,
+            secure: true,
+            sameSite: 'none',
+        });
+        res.clearCookie(ADMIN_COOKIE, {
             httpOnly: true,
             secure: true,
             sameSite: 'none',
