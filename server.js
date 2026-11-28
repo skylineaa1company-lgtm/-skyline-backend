@@ -49,10 +49,14 @@ app.use(express.json({ limit: '10kb' }));
 app.use(cookieParser());
 app.use(passport.initialize());
 
-// Bridge HttpOnly cookie → Authorization header
+// ✅ FIX: Bridge BOTH separated cookie names → Authorization header
+// skyline_user_token  = regular user sessions (Skyline app)
+// skyline_admin_token = admin sessions (Control System)
+// Admin cookie checked first so admin routes prefer the admin session
 app.use((req, res, next) => {
-  if (req.cookies.auth_token && !req.headers.authorization) {
-    req.headers.authorization = `Bearer ${req.cookies.auth_token}`;
+  const token = req.cookies?.skyline_admin_token || req.cookies?.skyline_user_token;
+  if (token && !req.headers.authorization) {
+    req.headers.authorization = `Bearer ${token}`;
   }
   next();
 });
