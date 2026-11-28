@@ -39,7 +39,7 @@ function extractUserId(req) {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// In-memory rate limiter for /login
+// In-memory rate limiter for /login and /admin-login
 // 10 attempts per IP per 15-minute window.
 // ═══════════════════════════════════════════════════════════════
 const loginAttempts = new Map();
@@ -348,6 +348,68 @@ router.post('/login', loginRateLimiter, async (req, res) => {
 
   } catch (err) {
     console.error('Login error:', err);
+    res.status(500).json({ message: 'Something went wrong. Please try again.' });
+  }
+});
+
+// ✅ NEW: POST /api/auth/admin-login
+// Uses the same logic as /login but sets the ADMIN_COOKIE instead of USER_COOKIE
+router.post('/admin-login', loginRateLimiter, async (req, res) => {
+  try {
+    const { identifier, password, rememberMe } = req.body;
+
+    if (!identifier || !password) {
+      return res.status(400).json({ message: 'Username/Email and password are required' });
+    }
+
+    const user = await User.findOne({
+      $or: [
+        { username: identifier.toLowerCase() },
+        { email: identifier.toLowerCase() }
+      ]
+    }).select('+passwordHash');
+
+    if (!user) {
+      return res.status(401).json({ message: 'Invalid credentials' });
+    }
+
+    if (!user.passwordHash) {
+      return res.status(401).json({
+        message: 'This account was created with Google. Admin access requires a password.',
+        errorCode: 'GOOGLE_ACCOUNT'
+      });
+    }
+
+    const isMatch = await user.comparePassword(password);
+    if (!isMatch) {
+      return res.status(401).json({ message: 'Invalid credentials' });
+    }
+
+    await User.findByIdAndUpdate(user._id, { lastLogin: new Date() });
+
+    const token = jwt.sign(
+      { userId: user._id, email: user.email },
+      process.env.JWT_SECRET,
+      { expiresIn: '7d' }
+    );
+
+    const maxAge = rememberMe
+      ? 30 * 24 * 60 * 60 * 1000
+      : 7 * 24 * 60 * 60 * 1000;
+
+    // ✅ CRITICAL FIX: Use ADMIN_COOKIE here
+    res.cookie(ADMIN_COOKIE, token, {
+      ...COOKIE_OPTS,
+      maxAge
+    });
+
+    res.json({
+      message: 'Admin login successful',
+      redirectUrl: '/dashboard.html'
+    });
+
+  } catch (err) {
+    console.error('Admin Login error:', err);
     res.status(500).json({ message: 'Something went wrong. Please try again.' });
   }
 });
