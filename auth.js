@@ -2,7 +2,8 @@
 //
 // resolveUserId(req): tries to identify the authenticated user from:
 //   1. req.user / req.userId (if any middleware set them)
-//   2. The JWT in the auth_token HttpOnly cookie (signed with JWT_SECRET)
+//   2. The JWT in skyline_user_token or skyline_admin_token HttpOnly cookie
+//   3. The Authorization: Bearer header
 //
 // The JWT payload from authRoutes.js is:
 //   { userId: <ObjectId string>, email: <string> }
@@ -13,6 +14,10 @@
 
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
+
+// ✅ Cookie names — separated per app to prevent session collision
+const USER_COOKIE  = 'skyline_user_token';
+const ADMIN_COOKIE = 'skyline_admin_token';
 
 function resolveUserId(req) {
     if (!req) return null;
@@ -31,8 +36,10 @@ function resolveUserId(req) {
     }
 
     // 2. Decode the JWT from cookie or Authorization header
+    //    Check user cookie first, then admin cookie, then Bearer header
     const token =
-        req.cookies?.auth_token ||
+        req.cookies?.[USER_COOKIE] ||
+        req.cookies?.[ADMIN_COOKIE] ||
         (typeof req.headers?.authorization === 'string' &&
             req.headers.authorization.startsWith('Bearer ')
             ? req.headers.authorization.slice(7)
@@ -67,4 +74,6 @@ function requireUserId(req, res) {
 module.exports = {
     resolveUserId,
     requireUserId,
+    USER_COOKIE,
+    ADMIN_COOKIE,
 };
