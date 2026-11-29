@@ -136,6 +136,7 @@ RULES:
 20. Do not claim a company is a good fit unless the supplied search results explicitly support it.
 21. For each ICP-match statement, identify the source URL that supports it when possible.
 22. If the candidate is not a real company, or is not a marketing/advertising agency, set is_valid_marketing_agency to false.
+23. FOR PHONE NUMBERS: Only extract actual telephone numbers explicitly labeled as phone/tel/mobile/call. NEVER extract dates (2024-08-28, 28/08/2024), years, timestamps, version numbers, or IDs as phone numbers. If unsure whether a digit sequence is a phone or a date, return null.
 
 Return only valid JSON using this exact schema:
 {
@@ -216,6 +217,55 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
     email
   );
+}
+
+// ─── NEW: Strict Phone Validation ─────────────────────────────────────
+function isValidPhone(value) {
+  if (!value || typeof value !== 'string') return false;
+
+  // STEP 1: Detect date patterns in the RAW string before stripping
+  // Catches: 2024-08-28, 2024/08/28, 28-08-2024, 08/28/2024, etc.
+  const datePatterns = [
+    /\b(19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/,
+    /\b\d{1,2}[-/.]\d{1,2}[-/.](19|20)\d{2}\b/
+  ];
+
+  for (const pattern of datePatterns) {
+    if (pattern.test(value)) return false;
+  }
+
+  // STEP 2: Strip to digits for structural checks
+  const digits = value.replace(/\D/g, '');
+
+  // E.164 international standard: minimum 7, maximum 15 digits
+  if (digits.length < 7 || digits.length > 15) return false;
+
+  // STEP 3: Block compact dates (no separators)
+  // YYYYMMDD: 20240828, 19991231
+  if (/^(19|20)\d{6}$/.test(digits)) return false;
+
+  // DDMMYYYY / MMDDYYYY: 28082024, 08282024
+  if (digits.length === 8 && /(19|20)\d{2}$/.test(digits)) return false;
+
+  // STEP 4: Block placeholder / fake numbers
+  // Repeating digits: 1111111, 0000000
+  if (/^(\d)\1{6,}$/.test(digits)) return false;
+
+  // All zeros
+  if (/^0+$/.test(digits)) return false;
+
+  // US fictional 555 numbers (with or without country code 1)
+  let usDigits = digits;
+  if (digits.length === 11 && digits.startsWith('1')) {
+    usDigits = digits.slice(1);
+  }
+  if (/^\d{3}555\d{4}$/.test(usDigits)) return false;
+  if (/^555\d{4,}$/.test(digits)) return false;
+
+  // Sequential test number: 1234567890
+  if (/^1234567/.test(digits)) return false;
+
+  return true;
 }
 
 function isValidUrl(url) {
@@ -439,6 +489,38 @@ function validateFindings(
     normalized.business_email.source_url =
       null;
     normalized.business_email.confidence = 0;
+  }
+
+  // ── NEW: Strict phone validation ────────────────────────────────
+  if (
+    normalized.phone.value &&
+    !isValidPhone(normalized.phone.value)
+  ) {
+    console.log(
+      '[DeepResearcher] Phone REJECTED by validation',
+      {
+        raw_phone: normalized.phone.value,
+        reason: 'date_or_placeholder_or_invalid_length'
+      }
+    );
+
+    normalized.phone = {
+      value: null,
+      confidence: 0,
+      source_url: null,
+      evidence:
+        'Phone failed validation: detected as date, placeholder, or invalid format.'
+    };
+  }
+
+  if (
+    normalized.phone.source_url &&
+    !allowedSourceUrls.has(
+      normalized.phone.source_url
+    )
+  ) {
+    normalized.phone.source_url = null;
+    normalized.phone.confidence = 0;
   }
 
   const icpMatchEvidence = Array.isArray(
