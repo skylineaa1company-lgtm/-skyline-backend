@@ -239,6 +239,74 @@ function isMaskedEmail(value) {
   return value.includes('******');
 }
 
+// ─── NEW: Junk Email Filter ───────────────────────────────────────────
+function isJunkEmail(email) {
+  if (!email || typeof email !== 'string') return true;
+
+  const lower = email.toLowerCase().trim();
+  const parts = lower.split('@');
+
+  if (parts.length !== 2) return true;
+
+  const localPart = parts[0];
+  const domain = parts[1];
+
+  // Block known junk infrastructure and free providers
+  const junkDomains = [
+    'wixpress.com',
+    'sentry.io',
+    'gmail.com',
+    'yahoo.com',
+    'mail.ru',
+    'hotmail.com',
+    'outlook.com',
+    'aol.com'
+  ];
+
+  if (junkDomains.some(d => domain.includes(d))) {
+    return true;
+  }
+
+  // Block random hex hashes (like 605a7baede844d...)
+  if (/^[0-9a-f]{12,}$/i.test(localPart)) {
+    return true;
+  }
+
+  return false;
+}
+
+// ─── NEW: Junk Phone Filter ───────────────────────────────────────────
+function isJunkPhone(phone) {
+  if (!phone || typeof phone !== 'string') return true;
+
+  // Remove all non-digit characters to check the raw number
+  const digits = phone.replace(/\D/g, '');
+
+  // Block dates YYYYMMDD (e.g., 20240828 from "2024-08-28")
+  if (/^(19|20)\d{6}$/.test(digits)) return true;
+
+  // Block numbers that are too short or too long
+  if (digits.length < 7 || digits.length > 15) {
+    return true;
+  }
+
+  // Block repeating digits (e.g., 1111111)
+  if (/^(\d)\1{6,}$/.test(digits)) return true;
+
+  // Block US fictional 555 numbers (with or without country code)
+  let usDigits = digits;
+  if (digits.length === 11 && digits.startsWith('1')) {
+    usDigits = digits.slice(1);
+  }
+  if (/^\d{3}555\d{4}$/.test(usDigits)) return true;
+  if (/^555\d{4,}$/.test(digits)) return true;
+
+  // Block common test sequence
+  if (/^1234567/.test(digits)) return true;
+
+  return false;
+}
+
 function normalizePhone(
   value,
   country
@@ -955,17 +1023,26 @@ function buildProfile(
     companyName = domainName;
   }
 
+  // ── EMAIL: Added isJunkEmail guard ──────────────────────────────
   let normalizedEmail =
     businessEmail &&
     isValidEmail(businessEmail.value) &&
-    !isMaskedEmail(businessEmail.value)
+    !isMaskedEmail(businessEmail.value) &&
+    !isJunkEmail(businessEmail.value)
       ? businessEmail.value.trim()
       : null;
 
-  let normalizedPhone = normalizePhone(
+  // ── PHONE: Added isJunkPhone guard ──────────────────────────────
+  const tempNormalizedPhone = normalizePhone(
     phone?.value,
     country?.value
   );
+
+  let normalizedPhone =
+    tempNormalizedPhone &&
+    !isJunkPhone(tempNormalizedPhone)
+      ? tempNormalizedPhone
+      : null;
 
   let emailSourceUrl =
     businessEmail?.source_url || null;
@@ -987,6 +1064,7 @@ function buildProfile(
       ?.enrichment_status ||
     'no_enrichment_needed';
 
+  // ── ENRICHMENT EMAIL: Added isJunkEmail guard ───────────────────
   if (
     !normalizedEmail &&
     enrichmentCompany?.email &&
@@ -995,7 +1073,8 @@ function buildProfile(
     ) &&
     !isMaskedEmail(
       enrichmentCompany.email
-    )
+    ) &&
+    !isJunkEmail(enrichmentCompany.email)
   ) {
     normalizedEmail =
       enrichmentCompany.email.trim();
@@ -1014,30 +1093,35 @@ function buildProfile(
       'email_added';
   }
 
+  // ── ENRICHMENT PHONE: Added isJunkPhone guard ───────────────────
   if (
     !normalizedPhone &&
     enrichmentCompany?.phone
   ) {
-    normalizedPhone = normalizePhone(
+    const tempEnrichedPhone = normalizePhone(
       enrichmentCompany.phone,
       country?.value
     );
 
-    phoneSourceUrl =
-      enrichmentCompany.phoneSourceUrl ||
-      null;
-
-    phoneStatus = normalizedPhone
-      ? 'found'
-      : 'not_found';
-
     if (
-      normalizedPhone &&
-      enrichmentStatus ===
-        'no_enrichment_needed'
+      tempEnrichedPhone &&
+      !isJunkPhone(tempEnrichedPhone)
     ) {
-      enrichmentStatus =
-        'phone_added';
+      normalizedPhone = tempEnrichedPhone;
+
+      phoneSourceUrl =
+        enrichmentCompany.phoneSourceUrl ||
+        null;
+
+      phoneStatus = 'found';
+
+      if (
+        enrichmentStatus ===
+        'no_enrichment_needed'
+      ) {
+        enrichmentStatus =
+          'phone_added';
+      }
     }
   }
 
@@ -1336,7 +1420,7 @@ function buildProfile(
         fieldConfidence,
 
       extraction_version:
-        'layer8_v7_ai_company_name'
+        'layer8_v8_junk_filters'
     }
   };
 }
