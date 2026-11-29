@@ -279,29 +279,61 @@ function isJunkEmail(email) {
 function isJunkPhone(phone) {
   if (!phone || typeof phone !== 'string') return true;
 
-  // Remove all non-digit characters to check the raw number
-  const digits = phone.replace(/\D/g, '');
+  // Detect date patterns with separators (- / .)
+  const datePatterns = [
+    /\b(19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/,
+    /\b\d{1,2}[-/.]\d{1,2}[-/.](19|20)\d{2}\b/
+  ];
 
-  // Block dates YYYYMMDD (e.g., 20240828 from "2024-08-28")
-  if (/^(19|20)\d{6}$/.test(digits)) return true;
-
-  // Block numbers that are too short or too long
-  if (digits.length < 7 || digits.length > 15) {
-    return true;
+  for (const pattern of datePatterns) {
+    if (pattern.test(phone)) return true;
   }
 
-  // Block repeating digits (e.g., 1111111)
-  if (/^(\d)\1{6,}$/.test(digits)) return true;
+  // NEW: Detect SPACE-separated dates like "02 2026 15"
+  const spaceDatePatterns = [
+    /\b\d{1,2}\s+(19|20)\d{2}\s+\d{1,2}\b/,
+    /\b(19|20)\d{2}\s+\d{1,2}\s+\d{1,2}\b/,
+    /\b\d{1,2}\s+\d{1,2}\s+(19|20)\d{2}\b/
+  ];
 
-  // Block US fictional 555 numbers (with or without country code)
+  for (const pattern of spaceDatePatterns) {
+    if (pattern.test(phone)) return true;
+  }
+
+  // NEW: Catch year-like groups surrounded by short numbers
+  const digitGroups = phone.trim().match(/\d+/g) || [];
+  const totalDigits = digitGroups.reduce((sum, g) => sum + g.length, 0);
+
+  if (totalDigits <= 10) {
+    for (const group of digitGroups) {
+      if (group.length === 4 && /^(19|20)\d{2}$/.test(group)) {
+        const otherGroups = digitGroups.filter(g => g !== group);
+        if (otherGroups.length > 0 && otherGroups.every(g => g.length <= 2)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  // Strip to digits
+  const digits = phone.replace(/\D/g, '');
+
+  if (digits.length < 7 || digits.length > 15) return true;
+
+  // Compact dates
+  if (/^(19|20)\d{6}$/.test(digits)) return true;
+  if (digits.length === 8 && /(19|20)\d{2}$/.test(digits)) return true;
+
+  // Placeholders
+  if (/^(\d)\1{6,}$/.test(digits)) return true;
+  if (/^0+$/.test(digits)) return true;
+
   let usDigits = digits;
   if (digits.length === 11 && digits.startsWith('1')) {
     usDigits = digits.slice(1);
   }
   if (/^\d{3}555\d{4}$/.test(usDigits)) return true;
   if (/^555\d{4,}$/.test(digits)) return true;
-
-  // Block common test sequence
   if (/^1234567/.test(digits)) return true;
 
   return false;
