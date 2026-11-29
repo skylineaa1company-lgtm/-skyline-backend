@@ -223,8 +223,7 @@ function isValidEmail(email) {
 function isValidPhone(value) {
   if (!value || typeof value !== 'string') return false;
 
-  // STEP 1: Detect date patterns in the RAW string before stripping
-  // Catches: 2024-08-28, 2024/08/28, 28-08-2024, 08/28/2024, etc.
+  // STEP 1: Detect date patterns with separators (- / .)
   const datePatterns = [
     /\b(19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/,
     /\b\d{1,2}[-/.]\d{1,2}[-/.](19|20)\d{2}\b/
@@ -234,35 +233,53 @@ function isValidPhone(value) {
     if (pattern.test(value)) return false;
   }
 
+  // STEP 1b: NEW - Detect SPACE-separated dates like "02 2026 15"
+  const spaceDatePatterns = [
+    /\b\d{1,2}\s+(19|20)\d{2}\s+\d{1,2}\b/,
+    /\b(19|20)\d{2}\s+\d{1,2}\s+\d{1,2}\b/,
+    /\b\d{1,2}\s+\d{1,2}\s+(19|20)\d{2}\b/
+  ];
+
+  for (const pattern of spaceDatePatterns) {
+    if (pattern.test(value)) return false;
+  }
+
+  // STEP 1c: NEW - Catch year-like groups surrounded by short numbers
+  // "02 2026 15" has a 4-digit year (2026) with tiny groups around it
+  const digitGroups = value.trim().match(/\d+/g) || [];
+  const totalDigits = digitGroups.reduce((sum, g) => sum + g.length, 0);
+
+  if (totalDigits <= 10) {
+    for (const group of digitGroups) {
+      if (group.length === 4 && /^(19|20)\d{2}$/.test(group)) {
+        const otherGroups = digitGroups.filter(g => g !== group);
+        if (otherGroups.length > 0 && otherGroups.every(g => g.length <= 2)) {
+          return false;
+        }
+      }
+    }
+  }
+
   // STEP 2: Strip to digits for structural checks
   const digits = value.replace(/\D/g, '');
 
-  // E.164 international standard: minimum 7, maximum 15 digits
+  // E.164 standard: 7-15 digits
   if (digits.length < 7 || digits.length > 15) return false;
 
-  // STEP 3: Block compact dates (no separators)
-  // YYYYMMDD: 20240828, 19991231
+  // STEP 3: Block compact dates
   if (/^(19|20)\d{6}$/.test(digits)) return false;
-
-  // DDMMYYYY / MMDDYYYY: 28082024, 08282024
   if (digits.length === 8 && /(19|20)\d{2}$/.test(digits)) return false;
 
-  // STEP 4: Block placeholder / fake numbers
-  // Repeating digits: 1111111, 0000000
+  // STEP 4: Block placeholders
   if (/^(\d)\1{6,}$/.test(digits)) return false;
-
-  // All zeros
   if (/^0+$/.test(digits)) return false;
 
-  // US fictional 555 numbers (with or without country code 1)
   let usDigits = digits;
   if (digits.length === 11 && digits.startsWith('1')) {
     usDigits = digits.slice(1);
   }
   if (/^\d{3}555\d{4}$/.test(usDigits)) return false;
   if (/^555\d{4,}$/.test(digits)) return false;
-
-  // Sequential test number: 1234567890
   if (/^1234567/.test(digits)) return false;
 
   return true;
