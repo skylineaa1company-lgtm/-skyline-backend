@@ -66,7 +66,7 @@ function pctChange(current, previous) {
   return ((current - previous) / previous) * 100;
 }
 
-// Helper for "Time Ago" (e.g., "2h ago")
+// Helper for "Time Ago"
 function getTimeAgo(date) {
   const seconds = Math.floor((new Date() - date) / 1000);
   let interval = seconds / 31536000;
@@ -189,7 +189,7 @@ router.get('/stats', async (req, res) => {
     const prevSuccessRate = prevTotalJobs > 0 ? (prevCompleted / prevTotalJobs) * 100 : 0;
     const prevFailureRate = prevTotalJobs > 0 ? (prevFailed / prevTotalJobs) * 100 : 0;
 
-    // ✅ REAL AVERAGE RATING (all-time — product quality metric, not range-filtered)
+    // ✅ REAL AVERAGE RATING
     const ratingAgg = await Lead.aggregate([
       { $match: { rating: { $exists: true, $ne: null } } },
       { $group: { _id: null, avgRating: { $avg: '$rating' }, count: { $sum: 1 } } }
@@ -197,6 +197,16 @@ router.get('/stats', async (req, res) => {
 
     const avgRatingValue = ratingAgg.length > 0 ? Number(ratingAgg[0].avgRating.toFixed(1)) : 0;
     const avgRatingCount = ratingAgg.length > 0 ? ratingAgg[0].count : 0;
+
+    // ✅ REAL PAYING USERS (All-time)
+    const payingUsers = await User.countDocuments({
+      subscriptionTier: { $in: ['starter', 'growth', 'agency'] }
+    });
+
+    // ✅ REAL UPGRADES (Users with at least one successful payment)
+    const upgradedUsers = await User.countDocuments({
+      'paymentHistory.status': 'successful'
+    });
 
     res.json({
       ok: true,
@@ -234,6 +244,9 @@ router.get('/stats', async (req, res) => {
         value: avgRatingValue,
         count: avgRatingCount,
       },
+      // ✅ NEW METRICS
+      payingUsers: payingUsers,
+      upgradedUsers: upgradedUsers
     });
   } catch (err) {
     console.error('[admin /stats] error:', err?.message || err);
@@ -241,28 +254,58 @@ router.get('/stats', async (req, res) => {
   }
 });
 
-// GET /api/admin/feedback — Fetch all feedback for the dashboard table
+// ✅ NEW: GET /api/admin/plan-distribution
+router.get('/plan-distribution', async (req, res) => {
+  try {
+    const distribution = await User.aggregate([
+      {
+        $group: {
+          _id: '$subscriptionTier',
+          count: { $sum: 1 }
+        }
+      }
+    ]);
+
+    const map = {};
+    let total = 0;
+    distribution.forEach(d => {
+      map[d._id || 'free'] = d.count;
+      total += d.count;
+    });
+
+    res.json({
+      ok: true,
+      total,
+      distribution: {
+        free: map['free'] || 0,
+        starter: map['starter'] || 0,
+        growth: map['growth'] || 0,
+        agency: map['agency'] || 0
+      }
+    });
+  } catch (err) {
+    console.error('[admin /plan-distribution] error:', err?.message || err);
+    res.status(500).json({ ok: false, error: 'Failed to load plan distribution' });
+  }
+});
+
+// GET /api/admin/feedback
 router.get('/feedback', async (req, res) => {
   try {
-    // Fetch leads that have a rating, sorted by newest feedback first
     const feedbacks = await Lead.find({
       rating: { $exists: true, $ne: null }
     })
     .sort({ feedbackCreatedAt: -1 })
-    .limit(50) // Limit to last 50 for performance
+    .limit(50)
     .select('userId query rating feedbackComment feedbackStatus feedbackCreatedAt jobId requestType resultQuality')
     .lean();
 
-    // ✅ Lead.userId has no `ref`, so .populate() silently returns nothing.
-    // Look up the users explicitly instead — no schema change required.
-    // ✅ Include email for Google signups that may lack username/fullName.
     const userIds = [...new Set(feedbacks.map(f => String(f.userId)).filter(Boolean))];
     const users = await User.find({ _id: { $in: userIds } })
       .select('username fullName email')
       .lean();
     const userMap = new Map(users.map(u => [String(u._id), u]));
 
-    // Format the data for the frontend table
     const formattedFeedback = feedbacks.map(lead => {
       const u = userMap.get(String(lead.userId));
       return {
@@ -286,7 +329,7 @@ router.get('/feedback', async (req, res) => {
   }
 });
 
-// GET /api/admin/feedback/:jobId/companies — Return stored company snapshot for a feedback entry
+// GET /api/admin/feedback/:jobId/companies
 router.get('/feedback/:jobId/companies', async (req, res) => {
   try {
     const { jobId } = req.params;
@@ -315,13 +358,12 @@ router.get('/feedback/:jobId/companies', async (req, res) => {
   }
 });
 
-// GET /api/admin/growth-chart?range=7d — Daily/hourly signups + logins time series
+// GET /api/admin/growth-chart?range=7d
 router.get('/growth-chart', async (req, res) => {
   try {
     const rangeKey = String(req.query.range || '7d').toLowerCase();
     const now = new Date();
-
-    let from, to, bucketFormat; // bucketFormat: 'hour' or 'day'
+    let from, to, bucketFormat;
 
     switch (rangeKey) {
       case 'today':
@@ -390,7 +432,6 @@ router.get('/growth-chart', async (req, res) => {
       }
     }
 
-    // Build aggregation pipelines
     const dateTrunc = bucketFormat === 'hour'
       ? { $dateToString: { format: '%Y-%m-%dT%H:00', date: '$createdAt' } }
       : { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } };
@@ -412,7 +453,6 @@ router.get('/growth-chart', async (req, res) => {
       ])
     ]);
 
-    // Merge into unified bucket list
     const signupMap = new Map(signupBuckets.map(b => [b._id, b.count]));
     const loginMap = new Map(loginBuckets.map(b => [b._id, b.count]));
     const allKeys = [...new Set([...signupMap.keys(), ...loginMap.keys()])].sort();
@@ -430,12 +470,11 @@ router.get('/growth-chart', async (req, res) => {
   }
 });
 
-// ✅ NEW: GET /api/admin/requests-chart?range=7d — Daily/hourly completed + failed jobs
+// ✅ NEW: GET /api/admin/requests-chart?range=7d
 router.get('/requests-chart', async (req, res) => {
   try {
     const rangeKey = String(req.query.range || '7d').toLowerCase();
     const now = new Date();
-
     let from, to, bucketFormat;
 
     switch (rangeKey) {
@@ -508,7 +547,6 @@ router.get('/requests-chart', async (req, res) => {
       ? { $dateToString: { format: '%Y-%m-%dT%H:00', date: '$createdAt' } }
       : { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } };
 
-    // Single aggregation: group by bucket + status
     const buckets = await SearchJob.aggregate([
       { $match: { createdAt: { $gte: from, $lt: to }, status: { $in: ['completed', 'failed'] } } },
       { $group: { _id: { bucket: dateTrunc, status: '$status' }, count: { $sum: 1 } } },
@@ -543,7 +581,6 @@ router.get('/requests-chart', async (req, res) => {
    ════════════════════════════════════════════════════════════ */
 
 // GET /api/admin/correction-reports/stats
-// ⚠️ Declared BEFORE '/correction-reports/:id' so it isn't shadowed.
 router.get('/correction-reports/stats', async (req, res) => {
   try {
     const counts = await CorrectionReport.aggregate([
@@ -603,7 +640,6 @@ router.get('/correction-reports', async (req, res) => {
       .limit(pageSize)
       .lean();
 
-    // Resolve reporter identities (userId has no ref — same pattern as /feedback)
     const userIds = [...new Set(docs.map(d => String(d.userId)).filter(Boolean))];
     const users = await User.find({ _id: { $in: userIds } })
       .select('username fullName email')
@@ -644,7 +680,6 @@ router.get('/correction-reports', async (req, res) => {
 });
 
 // PATCH /api/admin/correction-reports/:id  { status: 'applied' | 'rejected' }
-// 'applied' also writes the corrected value into every SavedCompany copy.
 router.patch('/correction-reports/:id', async (req, res) => {
   try {
     const { id } = req.params;
@@ -670,7 +705,6 @@ router.patch('/correction-reports/:id', async (req, res) => {
 
     let updatedSavedCount = 0;
 
-    // Apply the correction to stored company snapshots
     if (status === 'applied' && report.field !== 'other') {
       const savedDocs = await SavedCompany.find({ companyId: report.companyId });
 
