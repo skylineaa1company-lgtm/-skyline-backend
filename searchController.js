@@ -2,6 +2,7 @@
 const { generateFreeResponse } = require('./Free');
 const { resolveUserId } = require('./auth');
 const Lead = require('./Lead');
+const User = require('./User');
 
 function buildSearchMessage(query, locations, industries, sizes) {
     let message = query || 'Find companies';
@@ -11,16 +12,63 @@ function buildSearchMessage(query, locations, industries, sizes) {
     return message;
 }
 
+/**
+ * ✅ NEW: Charge one search against the user's allowance.
+ * Called ONLY after a search is confirmed completed.
+ * Reuses req.searchUser attached by enforceSearchLimit to avoid a second read.
+ * Never throws — a billing hiccup must not break a successful search response.
+ */
+async function chargeSearch(req) {
+    try {
+        let user = req.searchUser || null;
+
+        if (!user) {
+            const uid = resolveUserId(req);
+            if (!uid) return null;
+            user = await User.findById(uid);
+            if (!user) return null;
+        }
+
+        const consumed = user.consumeSearch();
+        if (!consumed) {
+            console.warn('[chargeSearch] no allowance left at completion — not charging');
+            return null;
+        }
+
+        await user.save();
+        const state = user.getSearchState();
+        console.log(`[chargeSearch] user=${user._id} tier=${state.tier} used=${state.used}/${state.limit} pack=${state.packRemaining}`);
+        return state;
+    } catch (err) {
+        console.error('[chargeSearch] error:', err?.message || err);
+        return null;
+    }
+}
+
 // Standard JSON endpoint
 const handleSearch = async (req, res) => {
     try {
         const { q } = req.body;
         const userId = resolveUserId(req);
         const result = await generateFreeResponse(q, [], {}, () => {}, {}, () => {}, userId, q);
-        
+
         if (result.meta?.status === 'completed' && result.meta?.jobId) {
+            // ✅ Charge only on confirmed success
+            const usage = await chargeSearch(req);
+
             const lead = await Lead.findOne({ jobId: result.meta.jobId }).lean();
-            return res.json({ success: true, companies: lead?.companies || [] });
+            return res.json({
+                success: true,
+                companies: lead?.companies || [],
+                usage: usage ? {
+                    tier: usage.tier,
+                    searchesUsed: usage.used,
+                    searchLimit: usage.limit,
+                    remaining: usage.totalRemaining,
+                    bonusSearches: usage.packRemaining,
+                    resetsAt: usage.resetsAt
+                } : undefined
+            });
         }
         res.json({ success: false, message: result.reply });
     } catch (error) {
@@ -31,7 +79,7 @@ const handleSearch = async (req, res) => {
 // Streaming endpoint
 const handleSearchStream = async (req, res) => {
     const { q } = req.body;
-    
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -39,7 +87,7 @@ const handleSearchStream = async (req, res) => {
 
     const userId = resolveUserId(req);
     const message = q || "Find companies";
-    
+
     const send = (event, data) => {
         res.write(`event: ${event}\n`);
         res.write(`data: ${JSON.stringify(data)}\n\n`);
@@ -48,25 +96,40 @@ const handleSearchStream = async (req, res) => {
 
     try {
         console.log(`[Stream] Starting pipeline for: ${message}`);
-        
+
         const result = await generateFreeResponse(message, [], {}, () => {}, {}, () => {}, userId, message);
-        
+
         if (result.meta?.status === 'completed') {
+            // ✅ Charge only on confirmed success, before signalling the frontend
+            const usage = await chargeSearch(req);
+
             console.log(`[Stream] Pipeline completed. Signaling frontend.`);
-            send('research_completed', { success: true });
+            send('research_completed', {
+                success: true,
+                usage: usage ? {
+                    tier: usage.tier,
+                    searchesUsed: usage.used,
+                    searchLimit: usage.limit,
+                    remaining: usage.totalRemaining,
+                    bonusSearches: usage.packRemaining,
+                    resetsAt: usage.resetsAt
+                } : undefined
+            });
         } else {
+            // ❌ Failed search — no charge
             send('error', { message: result.reply || 'Failed' });
         }
-        
+
         res.end();
     } catch (error) {
+        // ❌ Exception — no charge
         console.error('[Stream] Error:', error);
         send('error', { message: error.message });
         res.end();
     }
 };
 
-// Paginated leads endpoint
+// Paginated leads endpoint — READ ONLY, never charges
 // GET /api/search/leads/paginated?q=QUERY&page=1&pageSize=10
 const handleLeadsPaginated = async (req, res) => {
     try {
@@ -106,7 +169,7 @@ const handleLeadsPaginated = async (req, res) => {
 
         return res.json({
             success: true,
-            jobId: lead.jobId,          // ✅ ADDED — frontend needs this to submit feedback
+            jobId: lead.jobId,
             query: lead.query,
             companies: pageCompanies,
             total,
