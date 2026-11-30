@@ -15,9 +15,12 @@
 
     const BACKEND_URL = 'https://skyline-backend-8s0b.onrender.com';
 
+    // ✅ UPDATED: 5 Plans with their Paddle Price IDs
     const PRICE_IDS = {
-        go:  'pri_01m787rnfdamhadtnbya53ce9k',
-        pro: 'pri_01m787mkwps783s3n7xcnec2nd'
+        starter:      'pri_01m8np1cmcs2djtmx1xk80aygw',       // $39/mo
+        growth:       'pri_01m8np6mnmx4qxvn29ftxmr0w2',        // $99/mo
+        agency:       'pri_01m8npbp16cevq7p0c945qqybr',        // $249/mo
+        agencyCredit: 'pri_01m8npgmtn9591c6bbw81rbq3y'         // $59 one-time
     };
 
     // ══════════════════════════════════════════════════════
@@ -38,9 +41,7 @@
             if (PADDLE_ENVIRONMENT === 'sandbox') {
                 window.Paddle.Environment.set('sandbox');
             }
-            window.Paddle.Initialize({
-                token: PADDLE_CLIENT_TOKEN
-            });
+            window.Paddle.Initialize({ token: PADDLE_CLIENT_TOKEN });
             paddleReady = true;
             console.log('✅ [PADDLE] Checkout initialized');
         } catch (err) {
@@ -48,14 +49,9 @@
         }
     });
 
-    // ══════════════════════════════════════════════════════
-    //  FETCH CURRENT USER ID
-    // ══════════════════════════════════════════════════════
     async function getCurrentUserId() {
         try {
-            const res = await fetch(`${BACKEND_URL}/api/auth/me`, {
-                credentials: 'include'
-            });
+            const res = await fetch(`${BACKEND_URL}/api/auth/me`, { credentials: 'include' });
             if (!res.ok) throw new Error(`Auth failed (${res.status})`);
             const data = await res.json();
             return data?.user?._id || null;
@@ -65,9 +61,6 @@
         }
     }
 
-    // ══════════════════════════════════════════════════════
-    //  SHOW TOAST
-    // ══════════════════════════════════════════════════════
     function showToast(message, type) {
         type = type || 'info';
         const colors = {
@@ -76,7 +69,6 @@
             info:    { bg: 'rgba(0,229,255,0.15)', border: '#00E5FF', text: '#00E5FF' }
         };
         const c = colors[type] || colors.info;
-
         const toast = document.createElement('div');
         toast.textContent = message;
         Object.assign(toast.style, {
@@ -95,6 +87,14 @@
     // ══════════════════════════════════════════════════════
     async function openCheckout(tier) {
         const tierLower = String(tier || '').toLowerCase();
+        
+        // Handle Free Trial directly without Paddle
+        if (tierLower === 'free' || tierLower === 'trial') {
+            showToast('🚀 Starting your free trial...', 'success');
+            // You might want to call a backend endpoint here to activate the trial
+            return;
+        }
+
         if (!PRICE_IDS[tierLower]) {
             showToast('❌ Invalid plan selected', 'error');
             return;
@@ -141,9 +141,6 @@
         }
     }
 
-    // ══════════════════════════════════════════════════════
-    //  EXPOSE GLOBALLY
-    // ══════════════════════════════════════════════════════
     window.SkylinePaddle = { openCheckout, showToast };
     console.log('✅ [PADDLE] paddleCheckout.js loaded');
 })();
