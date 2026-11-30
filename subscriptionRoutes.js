@@ -6,14 +6,15 @@
 
 const express = require('express');
 const jwt = require('jsonwebtoken');
+const { USER_COOKIE, ADMIN_COOKIE } = require('./auth'); // ✅ Import shared cookie names
 const router = express.Router();
 const User = require('./User');
 
 // ─── Extract user ID from cookie or Authorization header ───
-// Same logic as authRoutes.js — do NOT duplicate differently
 function extractUserId(req) {
     const token =
-        req.cookies?.auth_token ||
+        req.cookies?.[USER_COOKIE] ||
+        req.cookies?.[ADMIN_COOKIE] ||
         (typeof req.headers.authorization === 'string' &&
          req.headers.authorization.startsWith('Bearer ')
             ? req.headers.authorization.slice(7)
@@ -30,7 +31,6 @@ function extractUserId(req) {
 }
 
 // ─── GET /api/subscription/me ───
-// Returns current plan + Paddle IDs for the logged-in user
 router.get('/me', async (req, res) => {
     try {
         const userId = extractUserId(req);
