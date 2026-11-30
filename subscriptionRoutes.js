@@ -1,16 +1,14 @@
 // ============================================================
 // subscriptionRoutes.js
-// Exposes current user's subscription info
-// Uses cookie-based auth — matches authRoutes.js pattern
+// Exposes current user's subscription info + search usage
 // ============================================================
 
 const express = require('express');
 const jwt = require('jsonwebtoken');
-const { USER_COOKIE, ADMIN_COOKIE } = require('./auth'); // ✅ Import shared cookie names
+const { USER_COOKIE, ADMIN_COOKIE } = require('./auth');
 const router = express.Router();
 const User = require('./User');
 
-// ─── Extract user ID from cookie or Authorization header ───
 function extractUserId(req) {
     const token =
         req.cookies?.[USER_COOKIE] ||
@@ -38,34 +36,50 @@ router.get('/me', async (req, res) => {
             return res.status(401).json({ ok: false, error: 'Not authenticated' });
         }
 
-        const user = await User.findById(userId)
-            .select('subscriptionTier subscriptionEndDate paddleCustomerId paddleSubscriptionId paymentHistory')
-            .lean();
-
+        // ✅ Full doc (not .lean()) so instance methods are available
+        const user = await User.findById(userId);
         if (!user) {
             return res.status(404).json({ ok: false, error: 'User not found' });
         }
 
-        // ─── Normalize response for frontend ───
         const isActive = !!(
             user.subscriptionTier &&
             user.subscriptionTier !== 'free' &&
             (!user.subscriptionEndDate || new Date(user.subscriptionEndDate) > new Date())
         );
 
-        const response = {
+        // ✅ Search usage — same shape the SSE stream sends
+        const state = user.getSearchState();
+
+        // Persist a lazy month rollover so the counter stays accurate
+        if (state.used !== user.searchesUsed ||
+            String(state.periodStart) !== String(user.searchPeriodStart)) {
+            user.searchesUsed = state.used;
+            user.searchPeriodStart = state.periodStart;
+            await user.save();
+        }
+
+        res.json({
             ok: true,
             tier: user.subscriptionTier || 'free',
             endDate: user.subscriptionEndDate || null,
-            isActive: isActive,
+            isActive,
             paddleCustomerId: user.paddleCustomerId || null,
             paddleSubscriptionId: user.paddleSubscriptionId || null,
             paymentHistory: Array.isArray(user.paymentHistory)
-                ? user.paymentHistory.slice(-10).reverse()   // last 10, newest first
-                : []
-        };
-
-        res.json(response);
+                ? user.paymentHistory.slice(-10).reverse()
+                : [],
+            usage: {
+                tier: state.tier,
+                searchesUsed: state.used,
+                searchLimit: state.limit,
+                remaining: state.totalRemaining,
+                bonusSearches: state.packRemaining,
+                resetsAt: state.resetsAt,
+                packExpired: state.packExpired,
+                bonusExpiresAt: state.bonusExpiresAt
+            }
+        });
 
     } catch (err) {
         console.error('❌ [SUBSCRIPTION] GET /me error:', err.message);
