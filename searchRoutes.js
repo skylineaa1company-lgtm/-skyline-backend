@@ -2,14 +2,15 @@
 const express = require('express');
 const router = express.Router();
 const { handleSearch, handleSearchStream, handleLeadsPaginated } = require('./searchController');
+const { enforceSearchLimit } = require('./searchLimits');
 
-// POST /api/search (Standard JSON response)
-router.post('/', handleSearch);
+// POST /api/search — quota enforced
+router.post('/', enforceSearchLimit, handleSearch);
 
-// POST /api/search/stream (Server-Sent Events)
-router.post('/stream', handleSearchStream);
+// POST /api/search/stream — quota enforced
+router.post('/stream', enforceSearchLimit, handleSearchStream);
 
-// GET /api/search/leads/paginated?q=QUERY&page=1&pageSize=10
+// GET /api/search/leads/paginated — READ ONLY, no quota consumed
 router.get('/leads/paginated', handleLeadsPaginated);
 
 module.exports = router;
