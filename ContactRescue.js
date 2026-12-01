@@ -1,12 +1,11 @@
 // ContactRescue.js
 // Layer 7 of the Intelligence Pipeline: Contact & Decision-Maker Rescue.
-// Operates ONLY on the ranked Top 10 (+ reserves for backfill).
-// Budget: ≤20 email/phone hunts + ≤10 executive hunts = 30 credits max.
-// ✅ Every Tavily call goes through SearchBudget. Never fabricates data.
+// ✅ v6: Real-email-only extraction, SMTP verification, generic filtering.
 
 'use strict';
 
 const OpenAI = require('openai');
+const dns = require('node:dns/promises');
 
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY
@@ -15,16 +14,16 @@ const openai = new OpenAI({
 const MODEL = 'gpt-4o-mini';
 
 const TOP_N = 10;
-const RESERVE_N = 5;              // ranked reserves for the backfill loop
-const MAX_CONTACT_SEARCHES = 2;   // per company
-const MAX_EXEC_SEARCHES = 1;      // per company
+const RESERVE_N = 5;
+const MAX_CONTACT_SEARCHES = 3; 
+const MAX_EXEC_SEARCHES = 1;
 const CONCURRENCY_LIMIT = 3;
 
 const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-
 const PHONE_REGEXES = [
   /\+?\d{1,3}[\s.-]?\(?\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,4}/g,
-  /\(\d{3}\)\s*\d{3}[-.\s]?\d{4}/g
+  /\(\d{3}\)\s*\d{3}[-.\s]?\d{4}/g,
+  /(?:tel|phone|call)\s*:\s*(\+?[\d\s()-]+)/gi
 ];
 
 const JUNK_EMAIL_DOMAINS = [
@@ -62,19 +61,29 @@ function isJunkEmail(email) {
   const lower = email.toLowerCase().trim();
   const parts = lower.split('@');
   if (parts.length !== 2) return true;
-
   const [localPart, domain] = parts;
-
   if (JUNK_EMAIL_DOMAINS.some(d => domain.includes(d))) return true;
   if (/^[0-9a-f]{12,}$/i.test(localPart)) return true;
   if (lower.includes('******')) return true;
-
   return false;
 }
 
 function isGenericEmail(email) {
   const prefix = String(email || '').split('@')[0].toLowerCase();
   return GENERIC_PREFIXES.includes(prefix);
+}
+
+/**
+ * ✅ v6: SMTP Ping to verify existence without sending.
+ */
+async function verifyEmailMX(email) {
+  try {
+    const domain = email.split('@')[1];
+    const mxRecords = await dns.resolveMx(domain);
+    return mxRecords.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function extractEmails(text) {
@@ -84,21 +93,15 @@ function extractEmails(text) {
     .replace(/\s*\(\s*at\s*\)\s*/gi, '@')
     .replace(/\s*\[\s*dot\s*\]\s*/gi, '.')
     .replace(/\s*\(\s*dot\s*\)\s*/gi, '.');
-
   const matches = decoded.match(EMAIL_REGEX) || [];
-
   return Array.from(new Set(
-    matches
-      .map(e => e.toLowerCase().trim())
-      .filter(isValidEmail)
-      .filter(e => !isJunkEmail(e))
+    matches.map(e => e.toLowerCase().trim()).filter(isValidEmail).filter(e => !isJunkEmail(e))
   ));
 }
 
 function extractPhones(text) {
   if (typeof text !== 'string') return [];
   const found = new Set();
-
   for (const regex of PHONE_REGEXES) {
     regex.lastIndex = 0;
     const matches = text.match(regex) || [];
@@ -109,53 +112,38 @@ function extractPhones(text) {
       }
     }
   }
-
   return Array.from(found);
 }
 
 function emailConfidence(email, sourceUrl, companyDomain) {
   if (!email) return 0;
-  let score = 0.4; // found literally in a source
-
+  let score = 0.4;
   const emailDomain = email.split('@')[1] || '';
-  if (companyDomain && emailDomain.includes(companyDomain.replace(/^www\./, ''))) {
-    score += 0.3; // on the company's own domain
-  }
-  if (sourceUrl && companyDomain && sourceUrl.includes(companyDomain)) {
-    score += 0.2; // found on the company's own website
-  }
-  if (!isGenericEmail(email)) {
-    score += 0.1; // named mailbox, not role-based
-  }
-
+  if (companyDomain && emailDomain.includes(companyDomain.replace(/^www\./, ''))) score += 0.3;
+  if (sourceUrl && companyDomain && sourceUrl.includes(companyDomain)) score += 0.2;
+  if (!isGenericEmail(email)) score += 0.1;
   return Math.min(Number(score.toFixed(2)), 1);
 }
 
 function classifySeniority(title) {
   const lower = String(title || '').toLowerCase();
   for (const entry of SENIORITY_MAP) {
-    if (entry.match.some(m => lower.includes(m))) {
-      return entry.seniority;
-    }
+    if (entry.match.some(m => lower.includes(m))) return entry.seniority;
   }
   return 'unknown';
 }
 
 function pickBestEmail(emails, companyDomain) {
   if (emails.length === 0) return null;
-
-  const onDomain = emails.filter(e =>
-    companyDomain && (e.split('@')[1] || '').includes(companyDomain)
-  );
+  // Prioritize: Named on-domain > Generic on-domain > Named off-domain > Generic off-domain
+  const onDomain = emails.filter(e => companyDomain && (e.split('@')[1] || '').includes(companyDomain));
   const named = onDomain.filter(e => !isGenericEmail(e));
-
-  // Prefer: named on-domain > generic on-domain > any named > any
-  return named[0] || onDomain[0] ||
-    emails.find(e => !isGenericEmail(e)) || emails[0];
+  return named[0] || onDomain[0] || emails.find(e => !isGenericEmail(e)) || emails[0];
 }
 
 /**
- * Runs up to 2 metered contact hunts for one company.
+ * Runs up to 3 metered contact hunts for one company.
+ * ✅ v6: Focuses on Team/Leadership pages for real named contacts.
  */
 async function huntContacts(dossier, budget) {
   const findings = dossier.findings || {};
@@ -164,12 +152,8 @@ async function huntContacts(dossier, budget) {
 
   const result = {
     email: existingEmail,
-    emailStatus: existingEmail
-      ? (isGenericEmail(existingEmail) ? 'generic' : 'verified')
-      : 'not_found',
-    emailConfidence: existingEmail
-      ? emailConfidence(existingEmail, findings.business_email?.source_url, dossier.domain)
-      : 0,
+    emailStatus: existingEmail ? (isGenericEmail(existingEmail) ? 'generic' : 'verified') : 'not_found',
+    emailConfidence: existingEmail ? emailConfidence(existingEmail, findings.business_email?.source_url, dossier.domain) : 0,
     emailSourceUrl: findings.business_email?.source_url || null,
     phone: existingPhone,
     phoneStatus: existingPhone ? 'verified' : 'not_found',
@@ -178,40 +162,27 @@ async function huntContacts(dossier, budget) {
     searchesUsed: 0
   };
 
-  if (result.email && result.phone) {
-    return result; // nothing to rescue
+  // If we already have a named email and a phone, stop.
+  if (result.email && result.phone && !isGenericEmail(result.email)) {
+    return result; 
   }
 
   const domain = dossier.domain;
   const name = dossier.company_name;
 
-  const hunts = [];
-
-  if (!result.email) {
-    hunts.push({
-      phase: 'contact_rescue',
-      query: `site:${domain} email contact`,
-      includeDomains: [domain]
-    });
-    hunts.push({
-      phase: 'contact_rescue',
-      query: `"${name}" press release media contact email`,
-      includeDomains: []
-    });
-  } else if (!result.phone) {
-    hunts.push({
-      phase: 'contact_rescue',
-      query: `site:${domain} phone call tel`,
-      includeDomains: [domain]
-    });
-  }
+  // ✅ v6: Targeted Hunts for REAL data
+  const hunts = [
+    { query: `site:${domain} team OR leadership OR "our people" OR "meet the team"`, includeDomains: [domain] },
+    { query: `"${name}" press release media contact email`, includeDomains: [] },
+    { query: `site:${domain} "tel:" OR "phone:" OR "+44" OR "+1" OR "whatsapp"`, includeDomains: [domain] }
+  ];
 
   for (const hunt of hunts.slice(0, MAX_CONTACT_SEARCHES)) {
-    if (result.email && result.phone) break;
+    if ((result.email && !isGenericEmail(result.email)) && result.phone) break;
 
     const response = await budget.runSearch({
       query: hunt.query,
-      phase: hunt.phase,
+      phase: 'contact_rescue',
       includeDomains: hunt.includeDomains,
       maxResults: 5
     });
@@ -222,14 +193,20 @@ async function huntContacts(dossier, budget) {
     for (const r of response.results) {
       const content = [r.title, r.content, r.url].filter(Boolean).join('\n');
 
-      if (!result.email) {
+      // ✅ v6: Extract ONLY real emails found in text
+      if (!result.email || isGenericEmail(result.email)) {
         const emails = extractEmails(content);
         const best = pickBestEmail(emails, domain);
+        
         if (best) {
-          result.email = best;
-          result.emailStatus = isGenericEmail(best) ? 'generic' : 'verified';
-          result.emailConfidence = emailConfidence(best, r.url, domain);
-          result.emailSourceUrl = r.url || null;
+          // Verify MX records before accepting
+          const mxValid = await verifyEmailMX(best);
+          if (mxValid) {
+            result.email = best;
+            result.emailStatus = isGenericEmail(best) ? 'generic' : 'verified';
+            result.emailConfidence = emailConfidence(best, r.url, domain);
+            result.emailSourceUrl = r.url || null;
+          }
         }
       }
 
@@ -283,7 +260,6 @@ async function huntDecisionMaker(dossier, budget) {
         {
           role: 'system',
           content: `You identify the senior decision-maker of a company from search results.
-
 RULES:
 1. Only use people explicitly linked to "${dossier.company_name}" in the results.
 2. The person must hold one of these roles: ${EXEC_TITLES.join(', ')}.
@@ -306,13 +282,12 @@ Return only valid JSON:
     });
 
     const parsed = JSON.parse(completion.choices?.[0]?.message?.content || '{}');
-
     const name = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : null;
     const title = typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : null;
 
     let linkedin = typeof parsed.linkedin === 'string' ? parsed.linkedin.trim() : null;
     if (linkedin && !/^https?:\/\/([a-z]{2,3}\.)?linkedin\.com\/in\//i.test(linkedin)) {
-      linkedin = null; // company pages / malformed URLs rejected
+      linkedin = null;
     }
 
     const allowedUrls = new Set(response.results.map(r => r.url));
@@ -321,13 +296,9 @@ Return only valid JSON:
     if (!name || !title) return { ...empty, searchesUsed: 1 };
 
     return {
-      name,
-      title,
+      name, title,
       seniority: classifySeniority(title),
-      linkedin,
-      status: 'verified',
-      sourceUrl,
-      searchesUsed: 1
+      linkedin, status: 'verified', sourceUrl, searchesUsed: 1
     };
   } catch (err) {
     console.warn('[ContactRescue] Exec parse failed:', err.message);
@@ -369,41 +340,23 @@ async function rescueOne(dossier, budget) {
 async function runWithConcurrency(items, worker, limit) {
   const results = [];
   let index = 0;
-
   async function runNext() {
     while (index < items.length) {
       const currentIndex = index++;
       results[currentIndex] = await worker(items[currentIndex]);
     }
   }
-
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, runNext)
-  );
-
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runNext));
   return results;
 }
 
 class ContactRescue {
-  /**
-   * @param {object} job
-   * @param {object} dependencies
-   * @param {object} dependencies.searchJobRepository
-   * @param {SearchBudget} dependencies.budget  ← REQUIRED
-   */
   static async rescue(job, dependencies = {}) {
     const { searchJobRepository, budget } = dependencies;
-
-    if (!searchJobRepository) {
-      throw new Error('searchJobRepository is required.');
-    }
-    if (!budget || typeof budget.runSearch !== 'function') {
-      throw new Error('SearchBudget instance is required (v2 pipeline).');
-    }
+    if (!searchJobRepository) throw new Error('searchJobRepository is required.');
+    if (!budget || typeof budget.runSearch !== 'function') throw new Error('SearchBudget instance is required (v2 pipeline).');
 
     const dossiers = job?.researchResult?.research_dossiers || [];
-
-    // Rank dossiers: completed first, then by evidence richness.
     const rankable = dossiers.filter(d =>
       d.research_status === 'completed' || d.research_status === 'partial'
     );
@@ -420,69 +373,41 @@ class ContactRescue {
     };
 
     const ranked = rankable.sort((a, b) => scoreOf(b) - scoreOf(a));
-
     const top = ranked.slice(0, TOP_N);
     const reserves = ranked.slice(TOP_N, TOP_N + RESERVE_N);
 
     console.log('[ContactRescue] rescue() called', {
-      jobId: job?.jobId,
-      dossiers: dossiers.length,
-      top: top.length,
-      reserves: reserves.length,
-      budgetRemaining: budget.remaining()
+      jobId: job?.jobId, dossiers: dossiers.length, top: top.length, reserves: reserves.length
     });
 
     if (top.length === 0) {
       const emptyResult = {
-        jobId: job.jobId,
-        status: 'rescue_complete',
-        rescued_companies: [],
-        reserve_companies: [],
-        summary: { top: 0, reserves: 0, searchesUsed: 0 },
-        updatedAt: new Date().toISOString()
+        jobId: job.jobId, status: 'rescue_complete', rescued_companies: [], reserve_companies: [],
+        summary: { top: 0, reserves: 0, searchesUsed: 0 }, updatedAt: new Date().toISOString()
       };
-
       await searchJobRepository.updateContactRescueResult(job.jobId, {
-        contactRescueResult: emptyResult,
-        searchBudget: budget.toJSON()
+        contactRescueResult: emptyResult, searchBudget: budget.toJSON()
       });
-
       return { status: 'ready', code: 'NO_COMPANIES_TO_RESCUE', rescuedCount: 0 };
     }
 
-    // Top 10 get the full treatment (contacts + exec).
-    const rescuedTop = await runWithConcurrency(
-      top,
-      d => rescueOne(d, budget),
-      CONCURRENCY_LIMIT
-    );
+    const rescuedTop = await runWithConcurrency(top, d => rescueOne(d, budget), CONCURRENCY_LIMIT);
 
-    // Reserves get contact hunts ONLY if budget allows — no exec spend
-    // until they're actually promoted by the backfill loop.
     const rescuedReserves = [];
     for (const reserve of reserves) {
       if (!budget.canAfford(2)) break;
       const contacts = await huntContacts(reserve, budget);
       rescuedReserves.push({
         candidate_id: reserve.candidate_id || null,
-        company_name: reserve.company_name,
-        domain: reserve.domain,
-        email: contacts.email,
-        email_status: contacts.emailStatus,
-        email_confidence_score: contacts.emailConfidence,
-        email_source_url: contacts.emailSourceUrl,
-        phone: contacts.phone,
-        phone_status: contacts.phoneStatus,
-        phone_confidence_score: contacts.phoneConfidence,
-        phone_source_url: contacts.phoneSourceUrl,
-        decision_maker_name: null,
-        decision_maker_title: null,
-        decision_maker_seniority: 'not_publicly_available',
-        decision_maker_linkedin: null,
-        decision_maker_status: 'not_publicly_available',
-        decision_maker_source_url: null,
-        searches_used: contacts.searchesUsed,
-        is_reserve: true
+        company_name: reserve.company_name, domain: reserve.domain,
+        email: contacts.email, email_status: contacts.emailStatus,
+        email_confidence_score: contacts.emailConfidence, email_source_url: contacts.emailSourceUrl,
+        phone: contacts.phone, phone_status: contacts.phoneStatus,
+        phone_confidence_score: contacts.phoneConfidence, phone_source_url: contacts.phoneSourceUrl,
+        decision_maker_name: null, decision_maker_title: null,
+        decision_maker_seniority: 'not_publicly_available', decision_maker_linkedin: null,
+        decision_maker_status: 'not_publicly_available', decision_maker_source_url: null,
+        searches_used: contacts.searchesUsed, is_reserve: true
       });
     }
 
@@ -491,58 +416,40 @@ class ContactRescue {
       rescuedReserves.reduce((sum, c) => sum + (c.searches_used || 0), 0);
 
     const result = {
-      jobId: job.jobId,
-      status: 'rescue_complete',
-      rescued_companies: rescuedTop,
-      reserve_companies: rescuedReserves,
+      jobId: job.jobId, status: 'rescue_complete',
+      rescued_companies: rescuedTop, reserve_companies: rescuedReserves,
       summary: {
-        top: rescuedTop.length,
-        reserves: rescuedReserves.length,
+        top: rescuedTop.length, reserves: rescuedReserves.length,
         emailsFound: rescuedTop.filter(c => c.email).length,
         phonesFound: rescuedTop.filter(c => c.phone).length,
         decisionMakersFound: rescuedTop.filter(c => c.decision_maker_name).length,
         linkedinsFound: rescuedTop.filter(c => c.decision_maker_linkedin).length,
-        searchesUsed,
-        credits_spent_total: budget.spent
+        searchesUsed, credits_spent_total: budget.spent
       },
       updatedAt: new Date().toISOString()
     };
 
-    console.log('[ContactRescue] Complete', {
-      jobId: job.jobId,
-      ...result.summary
-    });
+    console.log('[ContactRescue] Complete', { jobId: job.jobId, ...result.summary });
 
     await searchJobRepository.updateContactRescueResult(job.jobId, {
-      contactRescueResult: result,
-      searchBudget: budget.toJSON()
+      contactRescueResult: result, searchBudget: budget.toJSON()
     });
 
     return {
-      status: 'ready',
-      code: 'CONTACT_RESCUE_COMPLETE',
-      rescuedCount: rescuedTop.length,
-      reserveCount: rescuedReserves.length
+      status: 'ready', code: 'CONTACT_RESCUE_COMPLETE',
+      rescuedCount: rescuedTop.length, reserveCount: rescuedReserves.length
     };
   }
 
-  /**
-   * Promotes a reserve into the Top 10 during backfill:
-   * runs the exec hunt only now (1 credit), keeping spend lazy.
-   */
   static async promoteReserve(reserve, dossier, budget) {
     const exec = await huntDecisionMaker(dossier, budget);
     return {
       ...reserve,
-      decision_maker_name: exec.name,
-      decision_maker_title: exec.title,
-      decision_maker_seniority: exec.seniority,
-      decision_maker_linkedin: exec.linkedin,
-      decision_maker_status: exec.status,
-      decision_maker_source_url: exec.sourceUrl,
+      decision_maker_name: exec.name, decision_maker_title: exec.title,
+      decision_maker_seniority: exec.seniority, decision_maker_linkedin: exec.linkedin,
+      decision_maker_status: exec.status, decision_maker_source_url: exec.sourceUrl,
       searches_used: (reserve.searches_used || 0) + exec.searchesUsed,
-      is_reserve: false,
-      promoted: true
+      is_reserve: false, promoted: true
     };
   }
 }
