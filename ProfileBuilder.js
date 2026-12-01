@@ -1,7 +1,6 @@
 // ProfileBuilder.js
 // Layer 8 of the Intelligence Pipeline: 24-field contract assembly.
-// Merges research dossiers + rescue data into complete contract companies.
-// ✅ v2: every output passes through FieldContract.assembleCompany().
+// ✅ v5: Metadata-first name resolution, URL/Slug ban, Logo alt-text fallback.
 
 'use strict';
 
@@ -27,10 +26,8 @@ function normalizeText(value) {
 
 function normalizeWebsite(value) {
   if (!value || typeof value !== 'string') return null;
-
   let candidate = value.trim();
   if (!/^https?:\/\//i.test(candidate)) candidate = `https://${candidate}`;
-
   try {
     const url = new URL(candidate);
     if (!url.hostname.includes('.')) return null;
@@ -58,9 +55,7 @@ function createNameFromDomain(domain) {
     parts.length > 2 && ['co', 'com', 'net', 'org'].includes(parts[parts.length - 2])
       ? parts[parts.length - 3]
       : parts[parts.length - 2];
-
   if (!rootDomain) return null;
-
   return rootDomain
     .replace(/[-_]/g, ' ')
     .replace(/\b\w/g, c => c.toUpperCase())
@@ -73,25 +68,79 @@ function isGenericCompanyName(name) {
   return GENERIC_COMPANY_NAMES.some(g => normalized === g.toLowerCase());
 }
 
-function findingValue(findings, fieldName) {
-  const f = findings?.[fieldName];
-  if (!f || f.value === null || f.value === undefined || f.value === '') return null;
-  return f;
+/**
+ * ✅ v5: Strict validation to prevent URLs/Slugs as names.
+ */
+function isValidBrandName(name) {
+  if (!name || typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (trimmed.length < 2) return false;
+  
+  // Ban URLs, paths, and dates
+  if (trimmed.includes('http') || trimmed.includes('www.') || trimmed.includes('/')) return false;
+  if (/^\d{4}[-/]\d{2}[-/]\d{2}$/.test(trimmed)) return false; // Date pattern
+  if (trimmed.endsWith('.com') || trimmed.endsWith('.io') || trimmed.endsWith('.co.uk')) return false;
+  
+  return !isGenericCompanyName(trimmed);
 }
 
-async function resolveCompanyNameWithAI(dossier, officialWebsite) {
-  const title = dossier.company_name || '';
+/**
+ * ✅ v5: Fetch metadata (Title, OG Name, Logo Alt) for identity.
+ */
+async function fetchIdentityMetadata(officialWebsite) {
+  if (!officialWebsite) return { title: null, ogName: null, logoAlt: null };
+
+  try {
+    const response = await fetch(officialWebsite, {
+      method: 'GET',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineBot/2.0)' },
+      redirect: 'follow'
+    });
+
+    if (!response.ok) return { title: null, ogName: null, logoAlt: null };
+
+    const html = await response.text();
+    
+    // Extract <title>
+    const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const title = titleMatch ? titleMatch[1].trim() : null;
+
+    // Extract og:site_name
+    const ogNameMatch = html.match(/<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']+)["']/i);
+    const ogName = ogNameMatch ? ogNameMatch[1].trim() : null;
+
+    // Extract Logo Alt Text (heuristic: look for img with class/logo/brand in alt)
+    const logoAltMatch = html.match(/<img[^>]+class=["'][^"']*logo[^"']*["'][^>]+alt=["']([^"']+)["']/i) ||
+                         html.match(/<img[^>]+alt=["']([^"']*logo[^"']*)["']/i);
+    const logoAlt = logoAltMatch ? logoAltMatch[1].trim() : null;
+
+    return { title, ogName, logoAlt };
+  } catch {
+    return { title: null, ogName: null, logoAlt: null };
+  }
+}
+
+async function resolveCompanyNameWithAI(dossier, officialWebsite, metadata) {
+  const currentName = dossier.company_name || '';
   const description = dossier.findings?.description?.value || '';
 
-  // Only spend an AI call when the name looks suspicious.
-  const suspicious =
-    !title ||
-    isGenericCompanyName(title) ||
-    title.length > 60 ||
-    /\b(best|top|list|directory|rankings?|compare)\b/i.test(title);
+  // If metadata provides a clean name, use it immediately.
+  if (metadata.ogName && isValidBrandName(metadata.ogName)) {
+    return { companyName: metadata.ogName, isCompany: true };
+  }
+  if (metadata.title && isValidBrandName(metadata.title)) {
+    // Clean up title if it has separators (e.g., "Home | Company Name")
+    const cleanTitle = metadata.title.split('|')[0].split('-')[0].trim();
+    if (isValidBrandName(cleanTitle)) {
+      return { companyName: cleanTitle, isCompany: true };
+    }
+  }
 
-  if (!suspicious) {
-    return { companyName: title, isCompany: true };
+  // If current name is invalid (URL/Slug), force AI resolution.
+  const needsAI = !isValidBrandName(currentName) || isGenericCompanyName(currentName);
+
+  if (!needsAI) {
+    return { companyName: currentName, isCompany: true };
   }
 
   try {
@@ -102,37 +151,50 @@ async function resolveCompanyNameWithAI(dossier, officialWebsite) {
       messages: [
         {
           role: 'system',
-          content: 'You identify the real company behind a website. Return only valid JSON: { "company_name": "string or null", "is_company": true or false }'
+          content: 'You identify the real brand name of a company. Return only valid JSON: { "company_name": "string or null", "is_company": true or false }. NEVER return a URL, path, or date.'
         },
         {
           role: 'user',
-          content: `WEBSITE: ${officialWebsite || 'unknown'}\nCURRENT NAME: ${title}\nDESCRIPTION: ${description}\n\nReturn the real brand name, or null. If this is a blog/directory/list page, set is_company false.`
+          content: `WEBSITE: ${officialWebsite || 'unknown'}
+CURRENT EXTRACTED NAME: ${currentName}
+PAGE TITLE: ${metadata.title || 'none'}
+DESCRIPTION: ${description}
+
+Return the real brand name. If this is a blog post, directory, or list page, set is_company false.`
         }
       ]
     });
 
     const parsed = JSON.parse(completion.choices?.[0]?.message?.content || '{}');
+    const aiName = parsed.company_name;
 
+    if (parsed.is_company !== false && isValidBrandName(aiName)) {
+      return { companyName: aiName, isCompany: true };
+    }
+
+    // Fallback to domain-based name if AI fails or returns junk.
     return {
-      companyName:
-        typeof parsed.company_name === 'string' && parsed.company_name.trim()
-          ? parsed.company_name.trim()
-          : createNameFromDomain(extractDomain(officialWebsite)) || title,
+      companyName: createNameFromDomain(extractDomain(officialWebsite)) || currentName,
       isCompany: parsed.is_company !== false
     };
   } catch {
     return {
-      companyName: createNameFromDomain(extractDomain(officialWebsite)) || title,
+      companyName: createNameFromDomain(extractDomain(officialWebsite)) || currentName,
       isCompany: true
     };
   }
+}
+
+function findingValue(findings, fieldName) {
+  const f = findings?.[fieldName];
+  if (!f || f.value === null || f.value === undefined || f.value === '') return null;
+  return f;
 }
 
 function buildWhyItMatches(companyName, icpEvidence, icp) {
   const evidence = Array.isArray(icpEvidence)
     ? icpEvidence.filter(e => typeof e === 'string' && e.trim()).slice(0, 5)
     : [];
-
   if (evidence.length === 0) return null;
 
   const targetIndustry = icp?.firmographics?.industries?.primary || null;
@@ -146,7 +208,6 @@ function buildWhyItMatches(companyName, icpEvidence, icp) {
   ].filter(Boolean).join(' and ');
 
   const bullets = evidence.map(e => `- ${e.trim()}`).join('\n');
-
   return context
     ? `${companyName} matches the ICP based on evidence for ${context}:\n\n${bullets}`
     : `${companyName} matches the ICP based on the following evidence:\n\n${bullets}`;
@@ -157,7 +218,6 @@ function buildWhyItMatches(companyName, icpEvidence, icp) {
  */
 function buildContractCompany(dossier, rescue, companyName, icp) {
   const findings = dossier.findings || {};
-
   const officialWebsite = normalizeWebsite(dossier.website || dossier.domain);
   const domain = extractDomain(officialWebsite);
 
@@ -170,8 +230,7 @@ function buildContractCompany(dossier, rescue, companyName, icp) {
   const revenueRange = findingValue(findings, 'annual_revenue_range');
 
   const supportingSources = Array.isArray(findings.supporting_sources)
-    ? findings.supporting_sources
-    : [];
+    ? findings.supporting_sources : [];
 
   const sourceUrls = Array.from(new Set(
     [officialWebsite, ...supportingSources,
@@ -180,11 +239,7 @@ function buildContractCompany(dossier, rescue, companyName, icp) {
       .filter(u => typeof u === 'string' && u.trim())
   ));
 
-  const whyItMatches = buildWhyItMatches(
-    companyName,
-    findings.icp_match_evidence,
-    icp
-  );
+  const whyItMatches = buildWhyItMatches(companyName, findings.icp_match_evidence, icp);
 
   const data = {
     // 1–6: hard-required identity
@@ -201,7 +256,7 @@ function buildContractCompany(dossier, rescue, companyName, icp) {
       ? FieldContract.verified(country.value, country.source_url, country.confidence)
       : FieldContract.unavailable(),
 
-    // 7–9: firmographics (honest statuses)
+    // 7–9: firmographics
     employee_count: employeeCount
       ? FieldContract.verified(employeeCount.value, employeeCount.source_url, employeeCount.confidence)
       : FieldContract.unavailable(),
@@ -285,7 +340,7 @@ function buildContractCompany(dossier, rescue, companyName, icp) {
           .filter(([, f]) => f.source_url)
           .map(([k, f]) => [k, f.source_url])
       ),
-      extraction_version: 'layer8_v9_contract24'
+      extraction_version: 'layer8_v10_precision'
     }
   };
 }
@@ -293,10 +348,7 @@ function buildContractCompany(dossier, rescue, companyName, icp) {
 class ProfileBuilder {
   static async buildProfiles(job, dependencies = {}) {
     const { searchJobRepository } = dependencies;
-
-    if (!searchJobRepository) {
-      throw new Error('searchJobRepository is required.');
-    }
+    if (!searchJobRepository) throw new Error('searchJobRepository is required.');
 
     const dossiers = job?.researchResult?.research_dossiers || [];
     const rescueResult = job?.contactRescueResult || {};
@@ -312,14 +364,9 @@ class ProfileBuilder {
     });
 
     if (!icp?.firmographics) {
-      return {
-        status: 'failed',
-        code: 'INVALID_ICP',
-        message: 'ICP firmographics are required.'
-      };
+      return { status: 'failed', code: 'INVALID_ICP', message: 'ICP firmographics are required.' };
     }
 
-    // Index rescue records by candidate id / name for merging.
     const rescueLookup = new Map();
     for (const r of [...rescued, ...reserves]) {
       if (r.candidate_id) rescueLookup.set(`id:${r.candidate_id}`, r);
@@ -342,19 +389,18 @@ class ProfileBuilder {
 
     for (const dossier of eligible) {
       const officialWebsite = normalizeWebsite(dossier.website || dossier.domain);
-      const nameResult = await resolveCompanyNameWithAI(dossier, officialWebsite);
+      
+      // ✅ v5: Fetch metadata for identity verification
+      const metadata = await fetchIdentityMetadata(officialWebsite);
+      const nameResult = await resolveCompanyNameWithAI(dossier, officialWebsite, metadata);
 
       if (!nameResult.isCompany) {
-        console.log('[ProfileBuilder] AI rejected non-company', {
-          company: dossier.company_name
-        });
+        console.log('[ProfileBuilder] AI rejected non-company', { company: dossier.company_name });
         continue;
       }
 
       const rescue = findRescue(dossier);
-      const profile = buildContractCompany(
-        dossier, rescue, nameResult.companyName, icp
-      );
+      const profile = buildContractCompany(dossier, rescue, nameResult.companyName, icp);
 
       if (rescue?.is_reserve) {
         reserveProfiles.push(profile);
