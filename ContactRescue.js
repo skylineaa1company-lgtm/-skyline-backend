@@ -1,6 +1,6 @@
 // ContactRescue.js
 // Layer 7 of the Intelligence Pipeline: Contact & Decision-Maker Rescue.
-// ✅ v6: Real-email-only extraction, SMTP verification, generic filtering.
+// ✅ v7: Form-breaker, Social/GBP hunt, Legal name verification.
 
 'use strict';
 
@@ -15,7 +15,7 @@ const MODEL = 'gpt-4o-mini';
 
 const TOP_N = 10;
 const RESERVE_N = 5;
-const MAX_CONTACT_SEARCHES = 3; 
+const MAX_CONTACT_SEARCHES = 4; // Increased for deep hunt
 const MAX_EXEC_SEARCHES = 1;
 const CONCURRENCY_LIMIT = 3;
 
@@ -73,9 +73,6 @@ function isGenericEmail(email) {
   return GENERIC_PREFIXES.includes(prefix);
 }
 
-/**
- * ✅ v6: SMTP Ping to verify existence without sending.
- */
 async function verifyEmailMX(email) {
   try {
     const domain = email.split('@')[1];
@@ -135,15 +132,13 @@ function classifySeniority(title) {
 
 function pickBestEmail(emails, companyDomain) {
   if (emails.length === 0) return null;
-  // Prioritize: Named on-domain > Generic on-domain > Named off-domain > Generic off-domain
   const onDomain = emails.filter(e => companyDomain && (e.split('@')[1] || '').includes(companyDomain));
   const named = onDomain.filter(e => !isGenericEmail(e));
   return named[0] || onDomain[0] || emails.find(e => !isGenericEmail(e)) || emails[0];
 }
 
 /**
- * Runs up to 3 metered contact hunts for one company.
- * ✅ v6: Focuses on Team/Leadership pages for real named contacts.
+ * ✅ v7: Deep Hunt including Social, GBP, and Press.
  */
 async function huntContacts(dossier, budget) {
   const findings = dossier.findings || {};
@@ -162,19 +157,20 @@ async function huntContacts(dossier, budget) {
     searchesUsed: 0
   };
 
-  // If we already have a named email and a phone, stop.
   if (result.email && result.phone && !isGenericEmail(result.email)) {
     return result; 
   }
 
   const domain = dossier.domain;
   const name = dossier.company_name;
+  const city = dossier.city || '';
 
-  // ✅ v6: Targeted Hunts for REAL data
+  // ✅ v7: Deep Hunt Queries
   const hunts = [
-    { query: `site:${domain} team OR leadership OR "our people" OR "meet the team"`, includeDomains: [domain] },
+    { query: `site:${domain} team OR leadership OR "our people"`, includeDomains: [domain] },
     { query: `"${name}" press release media contact email`, includeDomains: [] },
-    { query: `site:${domain} "tel:" OR "phone:" OR "+44" OR "+1" OR "whatsapp"`, includeDomains: [domain] }
+    { query: `"${name}" "${city}" phone number site:google.com/maps OR site:clutch.co`, includeDomains: [] },
+    { query: `site:twitter.com OR site:instagram.com "${name}" email OR contact`, includeDomains: [] }
   ];
 
   for (const hunt of hunts.slice(0, MAX_CONTACT_SEARCHES)) {
@@ -193,13 +189,11 @@ async function huntContacts(dossier, budget) {
     for (const r of response.results) {
       const content = [r.title, r.content, r.url].filter(Boolean).join('\n');
 
-      // ✅ v6: Extract ONLY real emails found in text
       if (!result.email || isGenericEmail(result.email)) {
         const emails = extractEmails(content);
         const best = pickBestEmail(emails, domain);
         
         if (best) {
-          // Verify MX records before accepting
           const mxValid = await verifyEmailMX(best);
           if (mxValid) {
             result.email = best;
@@ -225,9 +219,6 @@ async function huntContacts(dossier, budget) {
   return result;
 }
 
-/**
- * One metered executive hunt + AI parse for decision-maker fields.
- */
 async function huntDecisionMaker(dossier, budget) {
   const empty = {
     name: null, title: null, seniority: 'not_publicly_available',
