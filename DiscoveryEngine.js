@@ -1,7 +1,7 @@
 // DiscoveryEngine.js
 // Layer 3 of the Intelligence Pipeline: executes the 10-query plan
 // through the SearchBudget ledger and builds a 40-candidate wide net.
-// ✅ v2: budget-routed, zero direct Tavily calls.
+// ✅ v11: Hardened title/content filtering to reject articles, lists, guides.
 
 'use strict';
 
@@ -16,13 +16,14 @@ const NON_COMPANY_DOMAINS = new Set([
   'crunchbase.com', 'zoominfo.com', 'glassdoor.com', 'indeed.com',
   'yelp.com', 'yellowpages.com', 'clutch.co', 'goodfirms.co',
   'designrush.com', 'upcity.com', 'sortlist.com', 'themanifest.com',
-  'medium.com', 'blogspot.com', 'tavily.com'
+  'medium.com', 'blogspot.com', 'tavily.com', 'builtin.com',
+  'forbes.com', 'entrepreneur.com', 'inc.com', 'hubspot.com',
+  'shopify.com', 'wordpress.com', 'wix.com', 'squarespace.com'
 ]);
 
 const NON_COMPANY_DOMAIN_PATTERNS = [
-  /\.gov$/,
-  /\.gov\.[a-z]{2,}$/,
-  /\.edu$/
+  /\.gov$/, /\.gov\.[a-z]{2,}$/, /\.edu$/,
+  /news\./, /blog\./, /forum\./, /wiki\./
 ];
 
 const NON_COMPANY_PATH_PATTERNS = [
@@ -32,9 +33,12 @@ const NON_COMPANY_PATH_PATTERNS = [
   /\/contact(\/|$)/i, /\/about(\/|$)/i,
   /\/careers?(\/|$)/i, /\/jobs?(\/|$)/i,
   /\/directory(\/|$)/i, /\/listings?(\/|$)/i,
-  /\/search(\/|$)/i, /\/tag\//i, /\/category\//i
+  /\/search(\/|$)/i, /\/tag\//i, /\/category\//i,
+  /\/guide(\/|$)/i, /\/how-to(\/|$)/i, /\/tips(\/|$)/i,
+  /\/resources?(\/|$)/i, /\/learn(\/|$)/i
 ];
 
+// ✅ v11: Title patterns that indicate NON-company content
 const NON_COMPANY_TITLE_PATTERNS = [
   /\bevents?\b/i, /\bwebinars?\b/i, /\bnews\b/i,
   /\barticles?\b/i, /\bblog\b/i, /\bpress releases?\b/i,
@@ -42,7 +46,27 @@ const NON_COMPANY_TITLE_PATTERNS = [
   /\bjobs?\b/i, /\bdirectory\b/i, /\blistings?\b/i,
   /\boverview\b/i, /\bsearch results?\b/i,
   /^(19|20)\d{2}$/,
-  /\bbest\s+\d+\b/i, /\btop\s+\d+\b/i
+  /\bbest\s+\d+\b/i, /\btop\s+\d+\b/i,
+  /\b\d+\s+best\b/i, /\b\d+\s+top\b/i,
+  // ✅ v11: Article/guide/list patterns
+  /\bhow to\b/i, /\bguide\b/i, /\btips?\b/i,
+  /\bvs\.?\b/i, /\bversus\b/i,
+  /\bwhat is\b/i, /\bwhy you should\b/i,
+  /\b\d+ ways\b/i, /\b\d+ reasons\b/i,
+  /\bjoin (a |the )?group\b/i,
+  /\bthinking of joining\b/i,
+  /\btax obligations?\b/i,
+  /\bfreelanc(er|ing)\s+(in|for|at)\b/i,
+  /\bagency vs\b/i, /\bconsultant vs\b/i,
+  /\blist of\b/i, /\blists?\s+of\b/i,
+  /\binformation about\b/i,
+  /\bassociation\s+(members?|info)/i,
+  /\bcontractors?\s+(operating|in|association)/i,
+  /\brecruitment agency for\b/i,
+  /\bmarketing strategy consulting services\b/i,
+  /\bdigital marketing agency.*can grow\b/i,
+  /\bseo agencies?\s+in\b/i,
+  /\bbecome a freelance\b/i
 ];
 
 function createCandidateId() {
@@ -81,7 +105,6 @@ function isNonCompanyUrl(url) {
   const domain = normalizeDomain(url);
   if (!domain) return true;
   if (isNonCompanyDomain(domain)) return true;
-
   try {
     const parsed = new URL(url);
     const pathname = parsed.pathname || '/';
@@ -91,9 +114,13 @@ function isNonCompanyUrl(url) {
   }
 }
 
+/**
+ * ✅ v11: Hardened title check — rejects articles, guides, lists, associations.
+ */
 function isGenericOrNonCompanyTitle(title) {
   const t = String(title || '').toLowerCase().trim();
   if (!t || t.length < 3) return true;
+  if (t.length > 80) return true; // Article titles are typically long
   return NON_COMPANY_TITLE_PATTERNS.some(p => p.test(t));
 }
 
@@ -140,6 +167,9 @@ function extractCandidate(result, query, queryId) {
     return null;
   }
 
+  // ✅ v11: Final sanity check — reject if name looks like a sentence
+  if (companyName.split(/\s+/).length > 6) return null;
+
   return {
     candidate_id: createCandidateId(),
     company_name: companyName,
@@ -167,18 +197,10 @@ function validateSearchPlan(plan) {
 }
 
 class DiscoveryEngine {
-  /**
-   * @param {object} job
-   * @param {object} dependencies
-   * @param {object} dependencies.searchJobRepository
-   * @param {SearchBudget} dependencies.budget  ← REQUIRED in v2
-   */
   static async discover(job, dependencies = {}) {
     const { searchJobRepository, budget } = dependencies;
 
-    if (!searchJobRepository) {
-      throw new Error('searchJobRepository is required.');
-    }
+    if (!searchJobRepository) throw new Error('searchJobRepository is required.');
     if (!budget || typeof budget.runSearch !== 'function') {
       throw new Error('SearchBudget instance is required (v2 pipeline).');
     }
@@ -187,15 +209,10 @@ class DiscoveryEngine {
     const planValidation = validateSearchPlan(plan);
 
     if (!planValidation.isValid) {
-      return {
-        status: 'failed',
-        code: 'INVALID_SEARCH_PLAN',
-        message: planValidation.error
-      };
+      return { status: 'failed', code: 'INVALID_SEARCH_PLAN', message: planValidation.error };
     }
 
     const maxCandidates = Math.min(plan.max_candidates || 40, 40);
-
     const candidatesByDomain = new Map();
     const candidatesByUrl = new Map();
     const queryEvents = [];
@@ -213,7 +230,6 @@ class DiscoveryEngine {
 
       const batch = queries.slice(index, index + CONCURRENT_LIMIT);
 
-      // ✅ ALL calls go through the budget ledger.
       const responses = await Promise.all(
         batch.map(query =>
           budget.runSearch({
@@ -233,11 +249,9 @@ class DiscoveryEngine {
         if (!response.ok) {
           failedSearches++;
           queryEvents.push({
-            query_id: query.query_id,
-            query: query.query,
+            query_id: query.query_id, query: query.query,
             status: response.refused ? 'refused_budget' : 'failed',
-            result_count: 0,
-            created_at: new Date().toISOString()
+            result_count: 0, created_at: new Date().toISOString()
           });
           continue;
         }
@@ -245,10 +259,8 @@ class DiscoveryEngine {
         totalRawResults += response.results.length;
 
         queryEvents.push({
-          query_id: query.query_id,
-          query: query.query,
-          status: 'completed',
-          result_count: response.results.length,
+          query_id: query.query_id, query: query.query,
+          status: 'completed', result_count: response.results.length,
           created_at: new Date().toISOString()
         });
 
@@ -303,23 +315,17 @@ class DiscoveryEngine {
     console.log('[DiscoveryEngine] Saving discovery result', {
       jobId: job.jobId,
       candidateCount: candidatePool.length,
+      invalidRejected: invalidResultsRejected,
       creditsSpent: budget.spent
     });
 
     const updateResult = await searchJobRepository.updateDiscoveryResult(
       job.jobId,
-      {
-        discoveryResult,
-        searchBudget: budget.toJSON()
-      }
+      { discoveryResult, searchBudget: budget.toJSON() }
     );
 
     if (!updateResult) {
-      return {
-        status: 'failed',
-        code: 'DISCOVERY_SAVE_FAILED',
-        message: 'Discovery completed but the result could not be saved.'
-      };
+      return { status: 'failed', code: 'DISCOVERY_SAVE_FAILED', message: 'Discovery completed but the result could not be saved.' };
     }
 
     return {
