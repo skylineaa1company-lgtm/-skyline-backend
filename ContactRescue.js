@@ -1,6 +1,6 @@
 // ContactRescue.js
 // Layer 7 of the Intelligence Pipeline: Contact & Decision-Maker Rescue.
-// ✅ v7: Form-breaker, Social/GBP hunt, Legal name verification.
+// ✅ v8: Directory Deep-Dive, Scale Signals, Decision-Maker Fallback.
 
 'use strict';
 
@@ -15,7 +15,7 @@ const MODEL = 'gpt-4o-mini';
 
 const TOP_N = 10;
 const RESERVE_N = 5;
-const MAX_CONTACT_SEARCHES = 4; // Increased for deep hunt
+const MAX_CONTACT_SEARCHES = 5; // Increased for aggressive completion
 const MAX_EXEC_SEARCHES = 1;
 const CONCURRENCY_LIMIT = 3;
 
@@ -40,7 +40,7 @@ const GENERIC_PREFIXES = [
 const EXEC_TITLES = [
   'ceo', 'chief executive', 'founder', 'co-founder', 'cofounder',
   'managing director', 'managing partner', 'owner', 'president',
-  'principal', 'creative director', 'marketing director'
+  'principal', 'creative director', 'marketing director', 'head of marketing'
 ];
 
 const SENIORITY_MAP = [
@@ -138,7 +138,7 @@ function pickBestEmail(emails, companyDomain) {
 }
 
 /**
- * ✅ v7: Deep Hunt including Social, GBP, and Press.
+ * ✅ v8: Aggressive Hunt including Directories and Scale Signals.
  */
 async function huntContacts(dossier, budget) {
   const findings = dossier.findings || {};
@@ -157,20 +157,17 @@ async function huntContacts(dossier, budget) {
     searchesUsed: 0
   };
 
-  if (result.email && result.phone && !isGenericEmail(result.email)) {
-    return result; 
-  }
-
   const domain = dossier.domain;
   const name = dossier.company_name;
   const city = dossier.city || '';
 
-  // ✅ v7: Deep Hunt Queries
+  // ✅ v8: Aggressive Queries
   const hunts = [
     { query: `site:${domain} team OR leadership OR "our people"`, includeDomains: [domain] },
     { query: `"${name}" press release media contact email`, includeDomains: [] },
-    { query: `"${name}" "${city}" phone number site:google.com/maps OR site:clutch.co`, includeDomains: [] },
-    { query: `site:twitter.com OR site:instagram.com "${name}" email OR contact`, includeDomains: [] }
+    { query: `"${name}" "${city}" phone number site:google.com/maps OR site:clutch.co OR site:designrush.com`, includeDomains: [] },
+    { query: `site:twitter.com OR site:instagram.com "${name}" email OR contact`, includeDomains: [] },
+    { query: `"${name}" employees OR team size site:linkedin.com/company`, includeDomains: [] } // Scale signal
   ];
 
   for (const hunt of hunts.slice(0, MAX_CONTACT_SEARCHES)) {
@@ -226,8 +223,9 @@ async function huntDecisionMaker(dossier, budget) {
     sourceUrl: null, searchesUsed: 0
   };
 
+  // ✅ v8: Fallback to Head of Marketing if CEO is hidden
   const response = await budget.runSearch({
-    query: `"${dossier.company_name}" CEO OR founder OR "managing director" site:linkedin.com`,
+    query: `"${dossier.company_name}" CEO OR founder OR "head of marketing" site:linkedin.com`,
     phase: 'decision_maker',
     maxResults: 5
   });
@@ -253,8 +251,8 @@ async function huntDecisionMaker(dossier, budget) {
           content: `You identify the senior decision-maker of a company from search results.
 RULES:
 1. Only use people explicitly linked to "${dossier.company_name}" in the results.
-2. The person must hold one of these roles: ${EXEC_TITLES.join(', ')}.
-3. The LinkedIn URL must appear literally in the results AND be a personal profile (linkedin.com/in/...), not a company page.
+2. The person must hold a senior role.
+3. The LinkedIn URL must appear literally in the results AND be a personal profile (linkedin.com/in/...).
 4. If no qualifying person is found, return nulls. Never guess.
 
 Return only valid JSON:
