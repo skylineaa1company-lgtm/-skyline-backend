@@ -1,7 +1,7 @@
 // Free.js
-// ✅ v2 Orchestrator — Intelligence Pipeline (24-field contract).
-// Layers: Validate → ICP → Plan(10q) → Discover(10cr) → SmokeTest(0cr)
-//         → CoreProfile(60cr) → ContactRescue(≤30cr) → ContractProfiles
+// ✅ v12 Orchestrator — Intelligence Pipeline with Adaptive Discovery + 21/24 Repair Loop.
+// Layers: Validate → ICP → Plan(10q) → Discover(10cr) → AdaptiveDiscover → SmokeTest(0cr)
+//         → CoreProfile(≤60cr) → ContactRescue(≤30cr) → ContractProfiles(+Repair)
 //         → Validation+Backfill → Delivery. Hard ceiling: 100 credits.
 
 'use strict';
@@ -10,6 +10,7 @@ const RequestValidator = require('./RequestValidator');
 const IcpBuilder = require('./IcpBuilder');
 const SearchPlanner = require('./SearchPlanner');
 const DiscoveryEngine = require('./DiscoveryEngine');
+const AdaptiveDiscovery = require('./AdaptiveDiscovery');
 const SmokeTest = require('./SmokeTest');
 const DeepResearcher = require('./DeepResearcher');
 const ContactRescue = require('./ContactRescue');
@@ -206,7 +207,7 @@ async function generateFreeResponse(
 
     try {
       await SearchHistory.findOneAndUpdate(
-        { userId: jobData.userId, query: searchBrief.trim().slice(0, 500) },
+        { userId: jobData.userId, raw_brief: searchBrief.trim().slice(0, 500) },
         { $set: { createdAt: new Date() } },
         { upsert: true, setDefaultsOnInsert: true }
       );
@@ -227,12 +228,12 @@ async function generateFreeResponse(
     // ── LAYER 3: SEARCH PLANNER (10 queries) ──
     const planResult = await SearchPlanner.plan({ ...jobData, icp });
     if (!isLayerSuccess(planResult)) {
-      const isCityRequired = planResult.code === 'CITY_REQUIRED' || planResult.code === 'LOCATION_REQUIRED';
+      const isLocationRequired = planResult.code === 'CITY_REQUIRED' || planResult.code === 'LOCATION_REQUIRED';
       await jobRepository.updateJobStatus(jobId, 'failed');
       progressEmitter.failed(planResult.message);
       return {
         reply: planResult.message || 'We could not prepare the search plan.',
-        meta: { status: isCityRequired ? 'needs_location' : planResult.status, code: planResult.code, jobId }
+        meta: { status: isLocationRequired ? 'needs_location' : planResult.status, code: planResult.code, jobId }
       };
     }
     progressEmitter.planReady(planResult.plan?.queries?.length || 10);
@@ -254,9 +255,25 @@ async function generateFreeResponse(
     }
     progressEmitter.discoveryComplete(discoveryResult.candidateCount || 0);
 
-    // ── LAYER 5: SMOKE TEST (0 credits) ──
+    // ── ✅ LAYER 3.5: ADAPTIVE DISCOVERY (NEW) ──
+    // If fewer than 15 candidates, automatically broaden the search.
     const jobAfterDiscovery = await getJob(jobId);
-    const smokeResult = await SmokeTest.run(jobAfterDiscovery, {
+    try {
+      const adaptiveResult = await AdaptiveDiscovery.run(jobAfterDiscovery, {
+        searchJobRepository: jobRepository,
+        budget
+      });
+      if (adaptiveResult.adapted) {
+        console.log('[Pipeline] Adaptive discovery added candidates:', adaptiveResult.newCandidatesAdded);
+      }
+    } catch (adaptiveErr) {
+      // Adaptive discovery is additive — never fatal
+      console.warn('[Pipeline] Adaptive discovery failed, continuing:', adaptiveErr.message);
+    }
+
+    // ── LAYER 5: SMOKE TEST (0 credits) ──
+    const jobAfterAdaptive = await getJob(jobId);
+    const smokeResult = await SmokeTest.run(jobAfterAdaptive, {
       searchJobRepository: jobRepository
     });
 
@@ -296,15 +313,15 @@ async function generateFreeResponse(
         { searchJobRepository: jobRepository, budget }
       );
     } catch (rescueError) {
-      // Rescue is additive — never fatal.
+      // Rescue is additive — never fatal
       console.error('[Layer7] Contact rescue failed, continuing:', rescueError.message);
     }
 
-    // ── LAYER 8: CONTRACT PROFILE ASSEMBLY (0 credits) ──
+    // ── LAYER 8: CONTRACT PROFILE ASSEMBLY + REPAIR LOOP (0 credits + repair budget) ──
     const jobAfterRescue = await getJob(jobId);
     const profileResult = await ProfileBuilder.buildProfiles(
       { ...jobAfterRescue, icp },
-      { searchJobRepository: jobRepository }
+      { searchJobRepository: jobRepository, budget }  // ✅ budget passed for repair loop
     );
 
     if (!isLayerSuccess(profileResult)) {
