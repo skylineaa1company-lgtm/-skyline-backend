@@ -1,8 +1,11 @@
 // leadRoutes.js — HTTP endpoints for saved search results
+// ✅ v2: contract-aware companyId, save payload guard,
+//        extended correction fields for the 24-field contract.
 'use strict';
 
 const express = require('express');
 const mongoose = require('mongoose');
+const crypto = require('crypto');
 const Lead = require('./Lead');
 const SavedCompany = require('./SavedCompany');
 const CorrectionReport = require('./CorrectionReport');
@@ -10,16 +13,93 @@ const { requireUserId } = require('./auth');
 
 const router = express.Router();
 
-// ✅ Helper: Generate a stable unique ID for a company
+// Max serialized size of one saved company object (bytes).
+// A full 24-field contract company is ~15–25kb; 40kb is generous headroom.
+const MAX_COMPANY_BYTES = 40 * 1024;
+
+// ────────────────────────────────────────────────────────────────
+// ✅ v2 Helper: stable unique company ID with contract fallbacks.
+// Priority: explicit companyId → name+website → name+domain →
+//           contract values → hash (never returns a bare "-").
+// ────────────────────────────────────────────────────────────────
 function generateCompanyId(company) {
-    const name = (company.companyName || company.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const domain = (company.officialWebsite || company.domain || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    return `${name}-${domain}`;
+    // Respect an existing stable ID (saved companies already carry one).
+    if (company.companyId != null && String(company.companyId).trim()) {
+        return String(company.companyId).trim();
+    }
+
+    const contract = company.contract || {};
+    const contractVal = key => {
+        const v = contract[key]?.value;
+        return typeof v === 'string' && v !== 'Not publicly available' ? v : '';
+    };
+
+    const rawName =
+        company.companyName || company.name || contractVal('company_name') || '';
+    const rawDomain =
+        company.officialWebsite || company.domain ||
+        company.companyDomain || contractVal('company_domain') ||
+        contractVal('official_website') || '';
+
+    const name = String(rawName).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const domain = String(rawDomain).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    if (name || domain) {
+        return `${name}-${domain}`;
+    }
+
+    // Last resort: deterministic hash of the object — never collide on "-".
+    const hash = crypto
+        .createHash('sha1')
+        .update(JSON.stringify(company))
+        .digest('hex')
+        .slice(0, 16);
+    return `unknown-${hash}`;
 }
 
 // ────────────────────────────────────────────────────────────────
-// POST /api/leads/feedback
-// Targeted $set update — does NOT load or re-validate the companies array.
+// ✅ v2 Helper: strip dangerous keys + enforce size on save payloads.
+// Returns { ok, company, error }.
+// ────────────────────────────────────────────────────────────────
+function sanitizeCompanyPayload(company) {
+    if (!company || typeof company !== 'object' || Array.isArray(company)) {
+        return { ok: false, error: 'company object required' };
+    }
+
+    // Block prototype-pollution / Mongo-operator keys at any depth.
+    const hasDangerousKeys = obj => {
+        if (!obj || typeof obj !== 'object') return false;
+        for (const key of Object.keys(obj)) {
+            if (key.startsWith('$') || key === '__proto__' || key === 'constructor') {
+                return true;
+            }
+            if (typeof obj[key] === 'object' && hasDangerousKeys(obj[key])) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (hasDangerousKeys(company)) {
+        return { ok: false, error: 'Invalid company payload' };
+    }
+
+    let serialized;
+    try {
+        serialized = JSON.stringify(company);
+    } catch {
+        return { ok: false, error: 'Company payload is not serializable' };
+    }
+
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_COMPANY_BYTES) {
+        return { ok: false, error: 'Company payload too large' };
+    }
+
+    return { ok: true, company };
+}
+
+// ────────────────────────────────────────────────────────────────
+// POST /api/leads/feedback  (unchanged)
 // ────────────────────────────────────────────────────────────────
 router.post('/feedback', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -63,7 +143,7 @@ router.post('/feedback', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// GET /api/leads
+// GET /api/leads  (unchanged — contract flows inside companies[])
 // ────────────────────────────────────────────────────────────────
 router.get('/', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -97,7 +177,7 @@ router.get('/', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// GET /api/leads/history-paginated?page=1&pageSize=10
+// GET /api/leads/history-paginated  (unchanged)
 // ────────────────────────────────────────────────────────────────
 router.get('/history-paginated', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -145,7 +225,8 @@ router.get('/history-paginated', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// GET /api/leads/saved-companies
+// GET /api/leads/saved-companies  (unchanged — companyData is Mixed,
+// so the full contract passes through automatically)
 // ────────────────────────────────────────────────────────────────
 router.get('/saved-companies', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -172,7 +253,7 @@ router.get('/saved-companies', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// POST /api/leads
+// POST /api/leads  (unchanged)
 // ────────────────────────────────────────────────────────────────
 router.post('/', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -205,39 +286,21 @@ router.post('/', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// DELETE /api/leads/save-company/:companyId
-// ⚠️  DECLARED BEFORE '/:id' so Express doesn't swallow this route
-//     with the generic ObjectId handler below.
+// DELETE /api/leads/save-company/:companyId  (unchanged)
+// ⚠️  DECLARED BEFORE '/:id'
 // ────────────────────────────────────────────────────────────────
 router.delete('/save-company/:companyId', async (req, res) => {
     const uid = requireUserId(req, res);
-    if (!uid) {
-        console.error('[Unsave] requireUserId returned falsy — auth failed');
-        return;
-    }
+    if (!uid) return;
 
     const { companyId } = req.params;
 
-    console.log('════════════════════════════════════════');
-    console.log('[Unsave] HIT — request received');
-    console.log('[Unsave] user:', String(uid));
-    console.log('[Unsave] companyId:', JSON.stringify(companyId));
-    console.log('[Unsave] params:', req.params);
-    console.log('[Unsave] headers.origin:', req.headers.origin);
-    console.log('════════════════════════════════════════');
+    console.log('[Unsave] user:', String(uid), 'companyId:', JSON.stringify(companyId));
 
     try {
         const result = await SavedCompany.deleteOne({ userId: uid, companyId });
 
-        console.log('[Unsave] deleteOne result:', JSON.stringify(result));
-
         if (result.deletedCount === 0) {
-            console.warn('[Unsave] NOT FOUND — no document matched');
-            console.warn('[Unsave] query was:', { userId: String(uid), companyId });
-
-            const existing = await SavedCompany.find({ userId: uid }).select('companyId').lean();
-            console.warn('[Unsave] existing companyIds for user:', existing.map(d => d.companyId));
-
             return res.status(404).json({
                 ok: false,
                 error: 'Saved company not found',
@@ -245,45 +308,41 @@ router.delete('/save-company/:companyId', async (req, res) => {
             });
         }
 
-        console.log('[Unsave] SUCCESS — deleted', result.deletedCount, 'document(s)');
         res.json({ ok: true, companyId, deleted: result.deletedCount });
 
     } catch (err) {
-        console.error('[Unsave] ❌ EXCEPTION');
-        console.error('[Unsave] name:', err?.name);
-        console.error('[Unsave] message:', err?.message);
-        console.error('[Unsave] stack:', err?.stack);
-        console.error('[Unsave] full error:', err);
-
+        console.error('[Unsave] error:', err?.message || err);
         res.status(500).json({
             ok: false,
             error: 'Failed to unsave company',
             details: err?.message || String(err),
-            errorName: err?.name,
         });
     }
 });
 
 // ────────────────────────────────────────────────────────────────
 // POST /api/leads/save-company
+// ✅ v2: payload sanitization + size guard + robust companyId.
 // ────────────────────────────────────────────────────────────────
 router.post('/save-company', async (req, res) => {
     const uid = requireUserId(req, res);
     if (!uid) return;
 
-    const { company } = req.body;
-    if (!company || typeof company !== 'object') {
-        return res.status(400).json({ ok: false, error: 'company object required' });
+    const { company } = req.body || {};
+
+    const sanitized = sanitizeCompanyPayload(company);
+    if (!sanitized.ok) {
+        return res.status(400).json({ ok: false, error: sanitized.error });
     }
 
-    const companyId = generateCompanyId(company);
+    const companyId = generateCompanyId(sanitized.company);
 
     console.log('[Save] user:', String(uid), 'companyId:', JSON.stringify(companyId));
 
     try {
         await SavedCompany.findOneAndUpdate(
             { userId: uid, companyId },
-            { $set: { companyData: company, savedAt: new Date() } },
+            { $set: { companyData: sanitized.company, savedAt: new Date() } },
             { upsert: true, new: true }
         );
         res.json({ ok: true, companyId });
@@ -294,9 +353,8 @@ router.post('/save-company', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// ✅ NEW: POST /api/leads/report-correction
-// User submits a data correction from inside the View Details modal.
-// Body: { companyId, companyName, field, currentValue, correction }
+// POST /api/leads/report-correction
+// ✅ v2: whitelist now comes from the model (extended for contract fields).
 // ────────────────────────────────────────────────────────────────
 router.post('/report-correction', async (req, res) => {
     const uid = requireUserId(req, res);
@@ -304,17 +362,14 @@ router.post('/report-correction', async (req, res) => {
 
     const { companyId, companyName, field, currentValue, correction } = req.body || {};
 
-    // ── Validate companyId ──
     if (typeof companyId !== 'string' || !companyId.trim()) {
         return res.status(400).json({ ok: false, error: 'Company ID is required' });
     }
 
-    // ── Validate field against whitelist ──
     if (typeof field !== 'string' || !CorrectionReport.REPORTABLE_FIELDS.includes(field)) {
         return res.status(400).json({ ok: false, error: 'Please select a valid field' });
     }
 
-    // ── Validate correction text ──
     if (typeof correction !== 'string' || !correction.trim()) {
         return res.status(400).json({ ok: false, error: 'Please describe the correct information' });
     }
@@ -325,7 +380,6 @@ router.post('/report-correction', async (req, res) => {
     const cleanCurrentValue = typeof currentValue === 'string' ? currentValue.trim().slice(0, 2000) : '';
 
     try {
-        // ── Rate limit: 10 reports per user per hour ──
         const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
         const recentCount = await CorrectionReport.countDocuments({
             userId: uid,
@@ -339,7 +393,6 @@ router.post('/report-correction', async (req, res) => {
             });
         }
 
-        // ── Duplicate guard: same user + company + field still pending ──
         const duplicate = await CorrectionReport.findOne({
             userId: uid,
             companyId: cleanCompanyId,
@@ -380,7 +433,7 @@ router.post('/report-correction', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────
-// DELETE /api/leads/:id
+// DELETE /api/leads/:id  (unchanged)
 // ⚠️  MUST stay AFTER '/save-company/:companyId'
 // ────────────────────────────────────────────────────────────────
 router.delete('/:id', async (req, res) => {
@@ -388,8 +441,6 @@ router.delete('/:id', async (req, res) => {
     if (!uid) return;
 
     const id = req.params.id;
-
-    console.log('[Leads DELETE] user:', String(uid), 'id:', JSON.stringify(id));
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
         return res.status(400).json({ ok: false, error: 'Invalid lead id' });
