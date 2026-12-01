@@ -1,38 +1,39 @@
 // SearchBudget.js
-// Hard per-request search ledger. Every Tavily call in the pipeline
-// MUST go through runSearch(). Enforces the 100-credit ceiling.
+// ✅ v3: 220-credit ceiling with mandatory phase tracking.
+// Every Tavily call MUST go through runSearch(). Enforces hard ceiling.
 'use strict';
 
 const TAVILY_SEARCH_ENDPOINT = 'https://api.tavily.com/search';
 const REQUEST_TIMEOUT_MS = 20000;
 const MAX_RETRIES = 1;
-
-// Tavily billing: basic search = 1 credit, advanced = 2 credits.
-// We ONLY allow basic. Advanced is rejected at the gate.
 const CREDIT_COST = { basic: 1, advanced: 2 };
 
+// All valid phases in the v3 pipeline
+const VALID_PHASES = [
+  'discovery', 'adaptive_discovery', 'core_profiling',
+  'contact_rescue', 'decision_maker', 'profile_repair',
+  'field_verification'
+];
+
 class SearchBudget {
-  constructor(jobId, maxCredits = 100) {
+  constructor(jobId, maxCredits = 220) {
     this.jobId = jobId;
     this.maxCredits = maxCredits;
     this.spent = 0;
-    this.events = []; // full audit trail, saved into SearchJob
+    this.events = [];
+    this.phaseSpend = {};
+    VALID_PHASES.forEach(p => { this.phaseSpend[p] = 0; });
   }
 
-  remaining() {
-    return Math.max(0, this.maxCredits - this.spent);
-  }
+  remaining() { return Math.max(0, this.maxCredits - this.spent); }
+  canAfford(cost = 1) { return this.spent + cost <= this.maxCredits; }
 
-  canAfford(cost = 1) {
-    return this.spent + cost <= this.maxCredits;
-  }
-
-  /**
-   * The ONLY sanctioned way to call Tavily Search in the new pipeline.
-   * Returns { ok, results, creditsUsed, refused } — never throws.
-   */
   async runSearch({ query, phase, includeDomains = [], maxResults = 10 }) {
-    const cost = CREDIT_COST.basic; // hard rule: basic only
+    if (!VALID_PHASES.includes(phase)) {
+      throw new Error(`Invalid search phase: ${phase}. Must be one of: ${VALID_PHASES.join(', ')}`);
+    }
+
+    const cost = CREDIT_COST.basic;
 
     if (!this.canAfford(cost)) {
       console.warn(`[SearchBudget] REFUSED (${phase}) — budget exhausted`, {
@@ -63,7 +64,7 @@ class SearchBudget {
           },
           body: JSON.stringify({
             query,
-            search_depth: 'basic',        // ← 1 credit. Never advanced.
+            search_depth: 'basic',
             max_results: Math.min(maxResults, 20),
             include_answer: false,
             include_raw_content: false,
@@ -80,8 +81,6 @@ class SearchBudget {
         }
 
         if (!response.ok) {
-          // Failed HTTP call: Tavily does not bill failed requests,
-          // so we do NOT charge the ledger.
           this.events.push({
             phase, query, status: `http_${response.status}`,
             credits: 0, at: new Date().toISOString()
@@ -92,8 +91,8 @@ class SearchBudget {
         const data = await response.json();
         const results = Array.isArray(data.results) ? data.results : [];
 
-        // Charge ONLY on a successful, billed call.
         this.spent += cost;
+        this.phaseSpend[phase] = (this.phaseSpend[phase] || 0) + cost;
         this.events.push({
           phase, query, status: 'completed',
           resultCount: results.length,
@@ -118,13 +117,13 @@ class SearchBudget {
     return { ok: false, refused: false, results: [], creditsUsed: 0 };
   }
 
-  /** Persisted into SearchJob so your admin dashboard shows exact spend. */
   toJSON() {
     return {
       jobId: this.jobId,
       maxCredits: this.maxCredits,
       creditsSpent: this.spent,
       creditsRemaining: this.remaining(),
+      phaseSpend: this.phaseSpend,
       searchesExecuted: this.events.filter(e => e.status === 'completed').length,
       searchesRefused: this.events.filter(e => e.status === 'refused_budget').length,
       events: this.events
