@@ -1,6 +1,7 @@
 // SearchJob.js
 // Mongoose model for active search jobs.
 // Collection: searchjobs
+// ✅ v2: adds searchBudget ledger + intelligence pipeline result slots.
 
 'use strict';
 
@@ -95,6 +96,29 @@ const SearchJobSchema = new mongoose.Schema(
     },
 
     validationResult: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {}
+    },
+
+    // ═══════════════════════════════════════════
+    // ✅ NEW v2: Hard search-budget ledger.
+    // Written by SearchBudget.toJSON() after every phase
+    // and at pipeline end. Lets you verify Tavily spend
+    // from your own DB, independent of Tavily's dashboard.
+    // ═══════════════════════════════════════════
+    searchBudget: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {}
+    },
+
+    // ✅ NEW v2: Smoke test results (zero-cost live-site filter)
+    smokeTestResult: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {}
+    },
+
+    // ✅ NEW v2: Contact & decision-maker rescue results
+    contactRescueResult: {
       type: mongoose.Schema.Types.Mixed,
       default: {}
     },
