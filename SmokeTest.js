@@ -1,8 +1,6 @@
 // SmokeTest.js
 // Layer 4 of the Intelligence Pipeline: zero-Tavily-cost filter.
-// Verifies each candidate website is a live business site, then
-// ranks and shortlists the top 20 for Core Profiling.
-// ✅ Cost: 0 Tavily credits. Internal HTTP fetches only.
+// ✅ v11: Content-level rejection for blog posts, list pages, guides.
 
 'use strict';
 
@@ -11,24 +9,33 @@ const CONCURRENCY_LIMIT = 6;
 const SHORTLIST_SIZE = 20;
 
 const PARKING_SIGNALS = [
-  'domain is for sale',
-  'buy this domain',
-  'this domain may be for sale',
-  'parked domain',
-  'domain parking',
-  'sedoparking',
-  'godaddy',
-  'hugedomains',
-  'afternic',
-  'this webpage is parked',
-  'website coming soon',
-  'under construction'
+  'domain is for sale', 'buy this domain', 'this domain may be for sale',
+  'parked domain', 'domain parking', 'sedoparking', 'godaddy',
+  'hugedomains', 'afternic', 'this webpage is parked',
+  'website coming soon', 'under construction'
 ];
 
 const DIRECTORY_SIGNALS = [
   'clutch', 'goodfirms', 'designrush', 'upcity', 'sortlist',
   'themanifest', 'crunchbase', 'zoominfo', 'yelp', 'yellowpages',
   'glassdoor', 'indeed', 'wellfound', 'angel.co'
+];
+
+// ✅ v11: Content signals that indicate non-company pages
+const ARTICLE_SIGNALS = [
+  'read more', 'share this article', 'published on',
+  'written by', 'author:', 'posted on',
+  'table of contents', 'in this article',
+  'comments', 'leave a reply', 'post a comment',
+  'related articles', 'you might also like',
+  'newsletter signup', 'subscribe to our blog'
+];
+
+const LIST_PAGE_SIGNALS = [
+  'showing results for', 'filtered by', 'sort by',
+  'page 1 of', 'next page', 'previous page',
+  'compare agencies', 'compare companies',
+  'top rated', 'highest rated', 'user reviews'
 ];
 
 function looksLikeDirectory(domain) {
@@ -42,9 +49,7 @@ async function fetchWithTimeout(url) {
   try {
     const response = await fetch(url, {
       method: 'GET',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; SkylineCompanyResearch/2.0)'
-      },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineCompanyResearch/2.0)' },
       redirect: 'follow',
       signal: controller.signal
     });
@@ -53,15 +58,13 @@ async function fetchWithTimeout(url) {
       return { reachable: false, httpStatus: response.status, head: '' };
     }
 
-    // Read only the first chunk — enough for <title> and parking checks.
     const reader = response.body?.getReader();
     let head = '';
 
     if (reader) {
       const decoder = new TextDecoder();
       let bytes = 0;
-
-      while (bytes < 8000) {
+      while (bytes < 12000) {
         const { done, value } = await reader.read();
         if (done) break;
         head += decoder.decode(value, { stream: true });
@@ -70,7 +73,7 @@ async function fetchWithTimeout(url) {
       reader.cancel().catch(() => {});
     } else {
       const text = await response.text();
-      head = text.slice(0, 8000);
+      head = text.slice(0, 12000);
     }
 
     return { reachable: true, httpStatus: response.status, head };
@@ -90,7 +93,14 @@ function analyzeHead(head) {
   const isParked = PARKING_SIGNALS.some(signal => lower.includes(signal));
   const hasTitle = title.length > 0;
 
-  return { title, hasTitle, isParked };
+  // ✅ v11: Detect article/blog/list content
+  const articleScore = ARTICLE_SIGNALS.filter(s => lower.includes(s)).length;
+  const listScore = LIST_PAGE_SIGNALS.filter(s => lower.includes(s)).length;
+
+  const isArticle = articleScore >= 2;
+  const isListPage = listScore >= 2;
+
+  return { title, hasTitle, isParked, isArticle, isListPage };
 }
 
 async function testCandidate(candidate) {
@@ -99,12 +109,7 @@ async function testCandidate(candidate) {
   if (!domain || looksLikeDirectory(domain)) {
     return {
       ...candidate,
-      smoke_test: {
-        passed: false,
-        reason: 'directory_or_invalid_domain',
-        http_status: null,
-        page_title: null
-      }
+      smoke_test: { passed: false, reason: 'directory_or_invalid_domain', http_status: null, page_title: null }
     };
   }
 
@@ -114,110 +119,80 @@ async function testCandidate(candidate) {
   if (!reachable) {
     return {
       ...candidate,
-      smoke_test: {
-        passed: false,
-        reason: 'unreachable',
-        http_status: httpStatus,
-        page_title: null
-      }
+      smoke_test: { passed: false, reason: 'unreachable', http_status: httpStatus, page_title: null }
     };
   }
 
-  const { title, hasTitle, isParked } = analyzeHead(head);
+  const { title, hasTitle, isParked, isArticle, isListPage } = analyzeHead(head);
 
   if (isParked) {
     return {
       ...candidate,
-      smoke_test: {
-        passed: false,
-        reason: 'parked_domain',
-        http_status: httpStatus,
-        page_title: title || null
-      }
+      smoke_test: { passed: false, reason: 'parked_domain', http_status: httpStatus, page_title: title || null }
     };
   }
 
   if (!hasTitle) {
     return {
       ...candidate,
-      smoke_test: {
-        passed: false,
-        reason: 'no_title_not_a_business_site',
-        http_status: httpStatus,
-        page_title: null
-      }
+      smoke_test: { passed: false, reason: 'no_title_not_a_business_site', http_status: httpStatus, page_title: null }
+    };
+  }
+
+  // ✅ v11: Reject blog posts and list/directory pages
+  if (isArticle) {
+    return {
+      ...candidate,
+      smoke_test: { passed: false, reason: 'blog_or_article_page', http_status: httpStatus, page_title: title }
+    };
+  }
+
+  if (isListPage) {
+    return {
+      ...candidate,
+      smoke_test: { passed: false, reason: 'list_or_comparison_page', http_status: httpStatus, page_title: title }
     };
   }
 
   return {
     ...candidate,
-    smoke_test: {
-      passed: true,
-      reason: 'live_business_site',
-      http_status: httpStatus,
-      page_title: title
-    }
+    smoke_test: { passed: true, reason: 'live_business_site', http_status: httpStatus, page_title: title }
   };
 }
 
 async function runWithConcurrency(items, worker, limit) {
   const results = [];
   let index = 0;
-
   async function runNext() {
     while (index < items.length) {
       const currentIndex = index++;
       results[currentIndex] = await worker(items[currentIndex]);
     }
   }
-
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, runNext)
-  );
-
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runNext));
   return results;
 }
 
 class SmokeTest {
-  /**
-   * @param {object} job
-   * @param {object} dependencies
-   * @param {object} dependencies.searchJobRepository
-   */
   static async run(job, dependencies = {}) {
     const { searchJobRepository } = dependencies;
+    if (!searchJobRepository) throw new Error('searchJobRepository is required.');
 
-    if (!searchJobRepository) {
-      throw new Error('searchJobRepository is required.');
-    }
-
-    const candidates =
-      job?.discoveryResult?.candidate_pool?.candidates || [];
+    const candidates = job?.discoveryResult?.candidate_pool?.candidates || [];
 
     console.log('[SmokeTest] run() called', {
-      jobId: job?.jobId,
-      inputCandidates: candidates.length
+      jobId: job?.jobId, inputCandidates: candidates.length
     });
 
     if (!Array.isArray(candidates) || candidates.length === 0) {
-      return {
-        status: 'ready',
-        code: 'NO_CANDIDATES',
-        passedCount: 0,
-        shortlistedCount: 0
-      };
+      return { status: 'ready', code: 'NO_CANDIDATES', passedCount: 0, shortlistedCount: 0 };
     }
 
-    const tested = await runWithConcurrency(
-      candidates,
-      testCandidate,
-      CONCURRENCY_LIMIT
-    );
+    const tested = await runWithConcurrency(candidates, testCandidate, CONCURRENCY_LIMIT);
 
     const passed = tested.filter(c => c.smoke_test?.passed);
     const failed = tested.filter(c => !c.smoke_test?.passed);
 
-    // Rank: discovery score first, page-title presence as tiebreak.
     const shortlisted = passed
       .sort((a, b) => (b.discovery_score || 0) - (a.discovery_score || 0))
       .slice(0, SHORTLIST_SIZE);
@@ -230,7 +205,12 @@ class SmokeTest {
         passed: passed.length,
         failed: failed.length,
         shortlisted: shortlisted.length,
-        tavily_credits_used: 0
+        tavily_credits_used: 0,
+        rejection_reasons: failed.reduce((acc, c) => {
+          const reason = c.smoke_test?.reason || 'unknown';
+          acc[reason] = (acc[reason] || 0) + 1;
+          return acc;
+        }, {})
       },
       shortlisted_candidates: shortlisted,
       failed_candidates: failed.map(c => ({
@@ -246,12 +226,11 @@ class SmokeTest {
       jobId: job.jobId,
       passed: passed.length,
       shortlisted: shortlisted.length,
-      creditsUsed: 0
+      creditsUsed: 0,
+      rejectionReasons: result.smoke_summary.rejection_reasons
     });
 
-    await searchJobRepository.updateSmokeTestResult(job.jobId, {
-      smokeTestResult: result
-    });
+    await searchJobRepository.updateSmokeTestResult(job.jobId, { smokeTestResult: result });
 
     return {
       status: 'ready',
