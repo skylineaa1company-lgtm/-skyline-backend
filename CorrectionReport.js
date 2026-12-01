@@ -1,11 +1,16 @@
 // CorrectionReport.js — user-submitted data corrections for company records
+// ✅ v2: whitelist extended for the 24-field contract intelligence fields.
 'use strict';
 
 const mongoose = require('mongoose');
 
 // Fields a user is allowed to report as incorrect.
 // Matches exactly what the View Details modal renders.
+// ✅ v2: legacy modal fields + new contract intelligence fields.
+// Legacy names are KEPT so old pending reports remain valid and
+// existing admin-dashboard filters keep working.
 const REPORTABLE_FIELDS = [
+    // ── Legacy fields (unchanged) ──
     'companyName',
     'industry',
     'location',
@@ -14,7 +19,18 @@ const REPORTABLE_FIELDS = [
     'phoneNumber',
     'companySize',
     'companyInformation',
-    'other'
+    'other',
+
+    // ── ✅ New v2 contract fields ──
+    'city',
+    'country',
+    'employeeCount',
+    'employeeCountRange',
+    'annualRevenueRange',
+    'decisionMakerName',
+    'decisionMakerTitle',
+    'decisionMakerSeniority',
+    'decisionMakerLinkedin'
 ];
 
 const REPORT_STATUSES = ['pending', 'applied', 'rejected'];
