@@ -1,22 +1,17 @@
 // FieldContract.js
-// v4.1 — Market-density-aware gate.
+// v4.2 — Market-density-aware gate with relaxed DM fields at thin tier.
 //
-// Dense markets (≥30 candidates entering profiling): all 11 sourced fields required.
-// Medium markets (15-29): 9/11 — decision_maker_linkedin and employee_count_range
-//   become preferred-but-not-blocking. Derived employee_count_estimate still required
-//   if range exists; if neither exists, both are excused.
-// Thin markets (<15): 7/11 — also relax growth_signal and decision_maker_title.
-//   decision_maker_name alone satisfies the DM requirement.
+// Dense markets (≥30 candidates): all 11 sourced fields required.
+// Medium markets (15-29): 9/11 — decision_maker_linkedin and employee_count_range relaxed.
+// Thin markets (<15): 6/11 — also relax growth_signal, decision_maker_name,
+//   decision_maker_title, decision_maker_linkedin. Only identity + email + phone required.
 //
-// Nothing is ever fabricated. Relaxed fields carry an explicit 'not_available_in_market'
-// status so the frontend can distinguish "we looked and couldn't find it" from
-// "this field wasn't required for this market tier."
-//
-// 24 fields total: 11 sourced, 13 derived. Contract version bumped to v4.1.
+// Nothing is ever fabricated. Relaxed fields carry 'not_available_in_market' status.
+// 24 fields total: 11 sourced, 13 derived.
 
 'use strict';
 
-const CONTRACT_VERSION = 'v4.1';
+const CONTRACT_VERSION = 'v4.2';
 
 const SOURCED_FIELDS = [
   'company_name',
@@ -71,14 +66,21 @@ const ROLE_PREFIXES = new Set([
 // Fields that are ALWAYS required regardless of tier.
 const CORE_SOURCED_FIELDS = [
   'company_name', 'industry', 'city', 'country',
-  'business_email', 'phone_number', 'decision_maker_name'
+  'business_email', 'phone_number'
 ];
 
 // Fields relaxed at medium tier (15-29 candidates).
 const MEDIUM_RELAXED_FIELDS = ['decision_maker_linkedin', 'employee_count_range'];
 
 // Fields additionally relaxed at thin tier (<15 candidates).
-const THIN_RELAXED_FIELDS = ['growth_signal', 'decision_maker_title'];
+// DM fields grouped: if no DM data exists on the public web for this market,
+// all three are excused together. Growth signal also relaxed.
+const THIN_RELAXED_FIELDS = [
+  'growth_signal',
+  'decision_maker_name',
+  'decision_maker_title',
+  'decision_maker_linkedin'
+];
 
 function getDensityTier(candidateCount) {
   if (candidateCount >= 30) return 'dense';
@@ -140,10 +142,6 @@ function notFound() {
   return makeField(null, 'not_found', null, 0);
 }
 
-/**
- * Mark a field as explicitly not available due to market density.
- * Distinct from not_found ("we looked") and verified ("we found it").
- */
 function notAvailableInMarket(fieldName, tier) {
   return makeField(null, 'not_available_in_market', null, 0, {
     method: 'relaxed_by_density_tier',
@@ -222,12 +220,6 @@ function classifyEmail(email) {
   return ROLE_PREFIXES.has(local) ? 'role_based' : 'named_verified';
 }
 
-/**
- * ── THE GATE ──
- * Density-aware. Pass candidateCount to calibrate.
- * When a field is relaxed by tier, it is marked not_available_in_market
- * rather than left as not_found, so downstream consumers can distinguish.
- */
 function checkDeliverable(contract, candidateCount = 30) {
   const tier = getDensityTier(candidateCount);
   const requiredSourced = getRequiredSourcedFields(tier);
@@ -262,22 +254,21 @@ function checkDeliverable(contract, candidateCount = 30) {
     const f = contract[name];
     if (!f || !hasValue(f.value)) {
       relaxedFields.push(name);
-      // Mutate in place so the contract carries the explicit label
       contract[name] = notAvailableInMarket(name, tier);
     }
   }
 
   // Derived fields: always required regardless of tier
   for (const name of DERIVED_FIELDS) {
-    // employee_count_estimate is only required if employee_count_range exists
+    // employee_count_estimate only required if employee_count_range exists
     if (name === 'employee_count_estimate') {
       const rangeField = contract.employee_count_range;
-      if (!rangeField || !hasValue(rangeField.value)) continue; // excused when range is absent
+      if (!rangeField || !hasValue(rangeField.value)) continue;
     }
-    // decision_maker_seniority is only required if decision_maker_title exists
+    // decision_maker_seniority only required if decision_maker_title exists
     if (name === 'decision_maker_seniority') {
       const titleField = contract.decision_maker_title;
-      if (!titleField || !hasValue(titleField.value)) continue; // excused when title is relaxed
+      if (!titleField || !hasValue(titleField.value)) continue;
     }
 
     const f = contract[name];
@@ -367,7 +358,8 @@ function summarizeCompany(contract) {
 function isLegacyContract(contract) {
   if (!contract || typeof contract !== 'object') return true;
   if (contract.contract_version === CONTRACT_VERSION) return false;
-  if (contract.contract_version === 'v4') return false; // v4 without density is still renderable
+  if (contract.contract_version === 'v4.1') return false;
+  if (contract.contract_version === 'v4') return false;
   return 'annual_revenue_range' in contract || 'employee_count' in contract;
 }
 
