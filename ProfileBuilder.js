@@ -1,7 +1,8 @@
 // ProfileBuilder.js
-// v4 — Zero-fallback assembly. Every field either real or explicitly derived.
+// v4.1 — Density-aware gating. Passes eligible.length to checkDeliverable()
+// so thin markets (< 15 candidates) get relaxed field requirements automatically.
 // Calls GrowthSignalHunter for field 9. Calls FieldRepairLoop for near-misses.
-// Emits blocking_fields per candidate so the rejection ledger works.
+// Emits blocking_fields + density_tier per candidate for the rejection ledger.
 'use strict';
 
 const FieldContract = require('./FieldContract');
@@ -44,6 +45,17 @@ class ProfileBuilder {
       ['completed', 'partial'].includes(d.research_status)
     );
 
+    // Density tier is computed once from the eligible pool size.
+    // All gate calls in this run use the same tier.
+    const candidateCount = eligible.length;
+    const densityTier = FieldContract.getDensityTier(candidateCount);
+
+    console.log('[ProfileBuilder] Density tier:', {
+      candidateCount,
+      tier: densityTier,
+      requiredSourced: FieldContract.getRequiredSourcedFields(densityTier).length
+    });
+
     // ── Phase 1: Assemble contracts for all eligible dossiers ──
     const allProfiles = [];
 
@@ -55,7 +67,7 @@ class ProfileBuilder {
 
       const fieldData = ProfileBuilder.buildFieldData(dossier, rescue, companyName);
       const contract = FieldContract.assembleCompany(fieldData);
-      const gate = FieldContract.checkDeliverable(contract);
+      const gate = FieldContract.checkDeliverable(contract, candidateCount);
       const summary = FieldContract.summarizeCompany(contract);
 
       allProfiles.push({
@@ -69,18 +81,24 @@ class ProfileBuilder {
         deliverable: gate.deliverable,
         filled_fields: gate.filled_fields,
         blocking_fields: gate.blocking_fields,
+        relaxed_fields: gate.relaxed_fields || [],
+        density_tier: gate.density_tier,
         missing_hard_fields: gate.blockingFields,
         research_status: dossier.research_status,
         is_reserve: Boolean(rescue?.is_reserve)
       });
     }
 
-    // ── Phase 2: Growth signal hunt for non-deliverable profiles missing only growth_signal ──
-    const needsGrowthSignal = allProfiles.filter(p =>
-      !p.deliverable &&
-      p.blocking_fields.includes('growth_signal') &&
-      p.blocking_fields.length <= 3
-    );
+    // ── Phase 2: Growth signal hunt for non-deliverable profiles missing growth_signal ──
+    // Only hunt if growth_signal is actually required at this tier.
+    const growthSignalRequired = FieldContract.getRequiredSourcedFields(densityTier).includes('growth_signal');
+    const needsGrowthSignal = growthSignalRequired
+      ? allProfiles.filter(p =>
+          !p.deliverable &&
+          p.blocking_fields.includes('growth_signal') &&
+          p.blocking_fields.length <= 3
+        )
+      : [];
 
     if (needsGrowthSignal.length > 0 && budget?.canAfford(1)) {
       console.log('[ProfileBuilder] Hunting growth signals for', needsGrowthSignal.length, 'profiles');
@@ -106,10 +124,11 @@ class ProfileBuilder {
             0.7
           );
 
-          // Re-gate
-          const gate = FieldContract.checkDeliverable(profile.contract);
+          // Re-gate with same candidate count
+          const gate = FieldContract.checkDeliverable(profile.contract, candidateCount);
           profile.deliverable = gate.deliverable;
           profile.blocking_fields = gate.blocking_fields;
+          profile.relaxed_fields = gate.relaxed_fields || [];
           profile.filled_fields = gate.filled_fields;
           profile.contract_summary = FieldContract.summarizeCompany(profile.contract);
 
@@ -146,9 +165,10 @@ class ProfileBuilder {
     console.log('[ProfileBuilder] FINAL', {
       jobId: job?.jobId,
       eligible: eligible.length,
+      densityTier,
       delivered: deliveredProfiles.length,
       reserves: reserveProfiles.length,
-      ALL_MEET_24: deliveredProfiles.every(p => p.deliverable)
+      ALL_MEET_GATE: deliveredProfiles.every(p => p.deliverable)
     });
 
     const result = {
@@ -157,6 +177,7 @@ class ProfileBuilder {
       profile_summary: {
         input_dossiers: dossiers.length,
         eligible_dossiers: eligible.length,
+        density_tier: densityTier,
         profiles_created: deliveredProfiles.length,
         meets_threshold: deliveredProfiles.length,
         below_threshold: reserveProfiles.length,
