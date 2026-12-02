@@ -1,9 +1,6 @@
 // DeepResearcher.js
-// v6 — REPAIRS:
-//   1. includeDomains removed from research queries (was returning 0 results)
-//   2. Funnel ordering: cheap identity gate before expensive contact/scale hunts
-//   3. Free HTTP entity pre-check before spending any credits
-//   4. Domain used to VALIDATE source ownership, never to restrict the search
+// v6.1 — includeDomains removed, funnel gates, free entity pre-check.
+// Revenue extraction removed; GrowthSignalHunter owns that slot in v4.
 'use strict';
 
 const OpenAI = require('openai');
@@ -47,18 +44,18 @@ Return JSON only:
   "country": {...}
 }`;
 
-const CONTACT_SCALE_PROMPT = `You extract contact, scale and evidence facts from search results about ONE company.
+const CONTACT_SCALE_PROMPT = `You extract contact and scale facts from search results about ONE company.
 
 RULES:
-1. Only facts explicitly stated. NEVER estimate revenue from headcount.
-   NEVER convert a stated range into an exact count or vice versa.
-2. employee_count: only an exact published number.
-   employee_count_range: only a published range like "11-50".
-   These are independent — fill whichever is actually stated.
-3. annual_revenue_range: only if explicitly published (press, filings, funding).
-4. business_email: only an address literally shown in the results.
-5. phone: only a number labelled tel/phone/call. Never a date, ID or postcode.
-6. Every field needs value, confidence, source_url, evidence.
+1. Only facts explicitly stated. NEVER estimate. NEVER convert a stated range
+   into an exact count or vice versa.
+2. employee_count_range: only a published range like "11-50" or "50+".
+   employee_count: only an exact published number, if one is genuinely stated.
+   Fill whichever is actually stated. Do not invent the other.
+3. business_email: only an address literally shown in the results.
+4. phone: only a number labelled tel/phone/call. Never a date, ID or postcode.
+5. Every field needs value, confidence, source_url, evidence.
+6. Do NOT extract revenue. That field no longer exists in this contract.
 
 Return JSON only:
 {
@@ -66,7 +63,6 @@ Return JSON only:
   "phone": {...},
   "employee_count": {...},
   "employee_count_range": {...},
-  "annual_revenue_range": {...},
   "icp_match_evidence": ["short factual reasons this matches the ICP"],
   "supporting_sources": ["urls"]
 }`;
@@ -92,13 +88,11 @@ function domainOf(url) {
   }
 }
 
-// A source is trusted if it IS the company's site, or it names the company.
 function sourceIsAcceptable(sourceUrl, companyDomain, companyName, allowedUrls) {
   if (!sourceUrl || !allowedUrls.has(sourceUrl)) return false;
   const host = domainOf(sourceUrl);
   if (!host) return false;
-  if (companyDomain && (host === companyDomain || host.endsWith(`.${companyDomain}`))) return true;
-  return true; // third-party press/directory is legitimate evidence
+  return true;
 }
 
 function sanitizeFindings(raw, keys, allowedUrls, companyDomain, companyName) {
@@ -110,7 +104,6 @@ function sanitizeFindings(raw, keys, allowedUrls, companyDomain, companyName) {
       f.confidence = 0;
       f.value = null;
     }
-    // A sourced fact needs a source. No source, no fact.
     if (f.value !== null && !f.source_url) {
       f.value = null;
       f.confidence = 0;
@@ -127,7 +120,7 @@ async function fetchEntitySignal(url) {
     const res = await fetch(url, {
       method: 'GET',
       redirect: 'follow',
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineResearch/6.0)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineResearch/6.1)' },
       signal: controller.signal
     });
     if (!res.ok) return { ok: false, reason: `http_${res.status}` };
@@ -169,7 +162,6 @@ async function runQueries(queryConfigs, budget) {
   const results = [];
   const logs = [];
   for (const qc of queryConfigs) {
-    // NO includeDomains. Search the open web; validate ownership afterwards.
     const resp = await budget.runSearch({
       query: qc.query,
       phase: qc.phase || 'core_profiling',
@@ -223,7 +215,6 @@ async function researchCandidate(candidate, icp, budget) {
     return { ...base, research_status: 'failed', failure_reason: 'missing_domain', findings: null };
   }
 
-  // ── GATE 0: free entity check. No credits spent yet. ──
   const entity = await fetchEntitySignal(website);
   if (!entity.ok) {
     return {
@@ -240,7 +231,6 @@ async function researchCandidate(candidate, icp, budget) {
     locations: icp?.firmographics?.locations?.must_have || []
   });
 
-  // ── GATE 1: identity, 1 credit. Cheap gate first. ──
   const identityRun = await runQueries([
     { name: 'identity', query: `"${name}" ${domain} company about industry headquarters location` }
   ], budget);
@@ -277,7 +267,6 @@ async function researchCandidate(candidate, icp, budget) {
     (identityFields.city.value !== null || identityFields.country.value !== null);
 
   if (!identityStrong) {
-    // Stop here. Do not spend contact/scale credits on a weak identity.
     return {
       ...base,
       research_status: 'partial',
@@ -308,7 +297,6 @@ async function researchCandidate(candidate, icp, budget) {
     };
   }
 
-  // ── GATE 2: contact + scale, 2 credits. Only strong identities reach here. ──
   const isProduct = ['product_brand', 'retailer', 'manufacturer'].includes(identity.business_type);
 
   const detailRun = await runQueries([
@@ -320,7 +308,7 @@ async function researchCandidate(candidate, icp, budget) {
     },
     {
       name: 'scale',
-      query: `"${name}" employees OR "team size" OR revenue OR funding site:linkedin.com OR site:crunchbase.com OR "${name}" annual revenue employees`
+      query: `"${name}" employees OR "team size" site:linkedin.com OR "${name}" number of employees team size`
     }
   ], budget);
 
@@ -342,11 +330,10 @@ async function researchCandidate(candidate, icp, budget) {
 
   const detailFields = sanitizeFindings(
     detail,
-    ['business_email', 'phone', 'employee_count', 'employee_count_range', 'annual_revenue_range'],
+    ['business_email', 'phone', 'employee_count', 'employee_count_range'],
     allUrls, domain, name
   );
 
-  // Format validation
   if (detailFields.business_email.value &&
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(detailFields.business_email.value))) {
     detailFields.business_email = { value: null, confidence: 0, source_url: null, evidence: 'invalid_format' };
