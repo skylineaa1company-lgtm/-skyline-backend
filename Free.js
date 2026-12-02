@@ -1,9 +1,8 @@
 // Free.js
-// ✅ v3 Orchestrator — Zero-Tolerance Pipeline
-// 220 credits. Adaptive discovery. Zero-tolerance delivery.
+// v4.1 Orchestrator — Density-aware zero-tolerance pipeline.
 // Layers: Validate → ICP → Plan → Discover → AdaptiveDiscover → SmokeTest
-//         → CoreProfile → ContactRescue → ProfileBuild(+Repair)
-//         → ZeroToleranceGate → Backfill → Deliver
+//         → DeepResearch(funnel) → ContactRescue → GrowthSignalHunter
+//         → ProfileBuild(+Repair) → Validation+Backfill → Deliver
 'use strict';
 
 const RequestValidator = require('./RequestValidator');
@@ -14,7 +13,9 @@ const AdaptiveDiscovery = require('./AdaptiveDiscovery');
 const SmokeTest = require('./SmokeTest');
 const DeepResearcher = require('./DeepResearcher');
 const ContactRescue = require('./ContactRescue');
+const GrowthSignalHunter = require('./GrowthSignalHunter');
 const ProfileBuilder = require('./ProfileBuilder');
+const FieldRepairLoop = require('./FieldRepairLoop');
 const ValidationScoringEngine = require('./ValidationScoringEngine');
 const DeliveryEngine = require('./DeliveryEngine');
 const ProgressEmitter = require('./ProgressEmitter');
@@ -25,7 +26,7 @@ const Lead = require('./Lead');
 const BudgetGuard = require('./BudgetGuard');
 const SearchHistory = require('./SearchHistory');
 
-const MAX_SEARCH_CREDITS = 220;
+const MAX_SEARCH_CREDITS = 280;
 
 const budgetGuard = new BudgetGuard(50);
 
@@ -39,7 +40,7 @@ const jobRepository = {
   createJob: async (job) =>
     await SearchJob.findOneAndUpdate(
       { jobId: job.jobId },
-      { $set: { jobId: job.jobId, userId: job.userId, query: job.query, planId: job.planId, status: job.status, pipelineVersion: 'v3', schemaVersion: 'v3', createdAt: job.createdAt, updatedAt: new Date() } },
+      { $set: { jobId: job.jobId, userId: job.userId, query: job.query, planId: job.planId, status: job.status, pipelineVersion: 'v4.1', schemaVersion: 'v4', createdAt: job.createdAt, updatedAt: new Date() } },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     ),
   updateJobStatus: async (jobId, status) => {
@@ -141,7 +142,7 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     try { await ContactRescue.rescue({ ...jobAfterResearch, icp }, { searchJobRepository: jobRepository, budget }); }
     catch (err) { console.error('[Layer7] Contact rescue failed, continuing:', err.message); }
 
-    // ── LAYER 8: PROFILE BUILD + REPAIR ──
+    // ── LAYER 8: PROFILE BUILD + GROWTH SIGNAL + REPAIR ──
     const jobAfterRescue = await getJob(jobId);
     const profileResult = await ProfileBuilder.buildProfiles({ ...jobAfterRescue, icp }, { searchJobRepository: jobRepository, budget });
     if (!isLayerSuccess(profileResult)) { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('Profile building failed.'); return { reply: 'Profile building failed.', meta: { status: profileResult.status, jobId } }; }
