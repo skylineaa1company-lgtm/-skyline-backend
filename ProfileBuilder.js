@@ -1,7 +1,8 @@
 // ProfileBuilder.js
-// v5 — Assembles the v5 contract (25 fields).
+// v5.1 — Assembles the v5.1 contract (26 fields: 12 sourced, 14 derived).
 //   service_lines + key_clients replace employee gates
 //   decision_maker_profile_url with proof tier replaces LinkedIn-only
+//   decision_maker_title restored as a gated sourced field
 //   Team size / founded_year / LinkedIn ride as optional_metadata, never gate
 //   Calls OutreachAngleBuilder AFTER the gate passes (bonus, never blocks)
 'use strict';
@@ -135,6 +136,7 @@ class ProfileBuilder {
           profile.blocking_fields = gate.blocking_fields;
           profile.relaxed_fields = gate.relaxed_fields || [];
           profile.filled_fields = gate.filled_fields;
+          profile.density_tier = gate.density_tier;
           profile.contract_summary = FieldContract.summarizeCompany(profile.contract);
 
           if (gate.deliverable) {
@@ -145,9 +147,10 @@ class ProfileBuilder {
     }
 
     // ── Phase 3: Field repair for near-misses ──
+    // candidateCount MUST be passed so the re-gate uses the same density tier.
     const stillBlocked = allProfiles.filter(p => !p.deliverable);
     if (stillBlocked.length > 0 && budget?.canAfford(1)) {
-      const repaired = await FieldRepairLoop.repair(stillBlocked, budget, eligible);
+      const repaired = await FieldRepairLoop.repair(stillBlocked, budget, eligible, candidateCount);
       console.log('[ProfileBuilder] Field repair resolved', repaired.length, 'profiles');
     }
 
@@ -196,6 +199,8 @@ class ProfileBuilder {
     const withServices = allProfiles.filter(p => FieldContract.hasValue(p.contract.service_lines?.value)).length;
     const withClients = allProfiles.filter(p => FieldContract.hasValue(p.contract.key_clients?.value)).length;
     const withProfileUrl = allProfiles.filter(p => FieldContract.hasValue(p.contract.decision_maker_profile_url?.value)).length;
+    const withDmTitle = allProfiles.filter(p => FieldContract.hasValue(p.contract.decision_maker_title?.value)).length;
+    const withAngles = allProfiles.filter(p => FieldContract.hasValue(p.contract.outreach_angle?.value)).length;
     const withMetadata = allProfiles.filter(p => Object.keys(p.contract.optional_metadata || {}).length > 0).length;
 
     console.log('[ProfileBuilder] FINAL', {
@@ -207,6 +212,8 @@ class ProfileBuilder {
       service_lines_filled: withServices,
       key_clients_filled: withClients,
       profile_urls_filled: withProfileUrl,
+      dm_titles_filled: withDmTitle,
+      outreach_angles: withAngles,
       optional_metadata_present: withMetadata,
       ALL_MEET_GATE: deliveredProfiles.every(p => p.deliverable)
     });
@@ -224,6 +231,8 @@ class ProfileBuilder {
         service_lines_filled: withServices,
         key_clients_filled: withClients,
         profile_urls_filled: withProfileUrl,
+        dm_titles_filled: withDmTitle,
+        outreach_angles: withAngles,
         contract_version: FieldContract.CONTRACT_VERSION
       },
       company_profiles: deliveredProfiles,
@@ -291,7 +300,7 @@ class ProfileBuilder {
 
     const proofTierField = FieldContract.deriveProofTier(profileUrlField);
 
-    // ── DM title / seniority ──
+    // ── DM title (gated sourced field in v5.1) / seniority (derived) ──
     const dmTitleField = rescue?.decision_maker_title
       ? FieldContract.verified(rescue.decision_maker_title, rescue.decision_maker_source_url, 0.85)
       : FieldContract.notFound();
@@ -306,7 +315,7 @@ class ProfileBuilder {
     const linkedinRaw = rescue?.decision_maker_linkedin || null;
 
     return {
-      // SOURCED (11)
+      // SOURCED (12)
       company_name: FieldContract.verified(companyName, website, 0.95),
       industry: fv(f, 'industry')
         ? FieldContract.verified(fv(f, 'industry').value, fv(f, 'industry').source_url, fv(f, 'industry').confidence)
@@ -329,6 +338,7 @@ class ProfileBuilder {
       decision_maker_name: rescue?.decision_maker_name
         ? FieldContract.verified(rescue.decision_maker_name, rescue.decision_maker_source_url, 0.85)
         : FieldContract.notFound(),
+      decision_maker_title: dmTitleField,
       decision_maker_profile_url: profileUrlField,
 
       // DERIVED (14)
@@ -356,11 +366,7 @@ class ProfileBuilder {
         : null,
       decision_maker_linkedin: linkedinRaw
         ? FieldContract.verified(linkedinRaw, rescue.decision_maker_source_url || linkedinRaw, 0.9)
-        : null,
-
-      // decision_maker_title is sourced-adjacent: kept in contract for seniority derivation
-      // and rendered by the frontend, but not in SOURCED_FIELDS for v5 gating.
-      decision_maker_title: dmTitleField
+        : null
     };
   }
 }
