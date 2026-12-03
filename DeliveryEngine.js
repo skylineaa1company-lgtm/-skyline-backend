@@ -1,6 +1,7 @@
 // DeliveryEngine.js
-// v5 — Maps the v5 contract to output. Passes the full contract object,
-// optional metadata, proof tier, and outreach angle for frontend rendering.
+// v5.2 — Maps 26 contract fields + 20 enrichment fields + optional metadata to output.
+//   Derived enrichment (email_domain_type, has_phone, etc.) computed here from the
+//   assembled contract so it always reflects the final gated state.
 'use strict';
 
 const crypto = require('crypto');
@@ -26,6 +27,10 @@ function mapCompany(profile, userId) {
   const gsrc = (field) => field?.source_url ?? null;
 
   const meta = c.optional_metadata || {};
+  const enr = c.enrichment || {};
+
+  // Compute derived enrichment from the final contract state
+  const derivedEnr = FieldContract.deriveEnrichment(c);
 
   const mapped = {
     // Identity
@@ -36,7 +41,7 @@ function mapCompany(profile, userId) {
     city: gv(c.city),
     country: gv(c.country),
 
-    // New firmographic fields
+    // Firmographic
     serviceLines: gv(c.service_lines),
     keyClients: gv(c.key_clients),
     growthSignal: gv(c.growth_signal),
@@ -68,16 +73,41 @@ function mapCompany(profile, userId) {
     sourceUrls: gv(c.source_urls),
     lastVerified: gv(c.last_verified),
 
-    // Optional metadata — present only when found, never promised
+    // Optional metadata
     employeeCountRange: gv(meta.employee_count_range),
     foundedYear: gv(meta.founded_year),
     decisionMakerLinkedin: gv(meta.decision_maker_linkedin),
     optionalMetadata: meta,
 
+    // Enrichment (20 fields)
+    // Head-tag enrichment (from homepage HTML)
+    metaDescription: gv(enr.meta_description),
+    ogTitle: gv(enr.og_title),
+    ogDescription: gv(enr.og_description),
+    twitterHandle: gv(enr.twitter_handle),
+    faviconUrl: gv(enr.favicon_url),
+    canonicalUrl: gv(enr.canonical_url),
+    language: gv(enr.language),
+    themeColor: gv(enr.theme_color),
+    // Findings-based enrichment
+    companyDescription: gv(enr.company_description),
+    businessType: gv(enr.business_type) || profile.business_type || null,
+    icpMatchEvidence: gv(enr.icp_match_evidence),
+    supportingSources: gv(enr.supporting_sources),
+    researchStatus: gv(enr.research_status),
+    searchQueryMatched: gv(enr.search_query_matched),
+    // Derived enrichment (computed from final contract)
+    emailDomainType: derivedEnr.email_domain_type || null,
+    hasPhone: derivedEnr.has_phone ?? false,
+    hasDecisionMaker: derivedEnr.has_decision_maker ?? false,
+    serviceLineCount: derivedEnr.service_line_count ?? 0,
+    keyClientCount: derivedEnr.key_client_count ?? 0,
+    dataCompletenessPct: derivedEnr.data_completeness_pct ?? 0,
+
+    // Envelope
     contractVersion: c.contract_version || FieldContract.CONTRACT_VERSION
   };
 
-  // Full contract for the 25-field detail view
   mapped.contract = c;
   mapped.contractSummary = profile.contract_summary || null;
   mapped.densityTier = profile.density_tier || null;
@@ -126,13 +156,9 @@ class DeliveryEngine {
       };
 
       await leadRepository.upsertLead({
-        jobId: job.jobId,
-        userId,
-        query: job.query,
-        companies: [],
-        deliveryStatus: 'no_results',
-        companiesDelivered: 0,
-        companiesRequested: requestedCount,
+        jobId: job.jobId, userId, query: job.query,
+        companies: [], deliveryStatus: 'no_results',
+        companiesDelivered: 0, companiesRequested: requestedCount,
         contractVersion: FieldContract.CONTRACT_VERSION,
         densityTier: validationSummary.density_tier || null,
         rejectionLedger,
@@ -141,25 +167,21 @@ class DeliveryEngine {
       });
 
       console.log('[DeliveryEngine] Delivered', {
-        jobId: job.jobId,
-        companiesDelivered: 0,
-        deliveryStatus: 'no_results',
+        jobId: job.jobId, companiesDelivered: 0, deliveryStatus: 'no_results',
         creditsUsed: job.searchCreditsUsed || 0
       });
 
       return {
-        status: 'ready',
-        code: 'NO_COMPANIES_TO_DELIVER',
-        companiesDelivered: 0,
-        companiesRequested: requestedCount,
-        deliveryStatus: 'no_results',
-        result: emptyResult
+        status: 'ready', code: 'NO_COMPANIES_TO_DELIVER',
+        companiesDelivered: 0, companiesRequested: requestedCount,
+        deliveryStatus: 'no_results', result: emptyResult
       };
     }
 
     const mappedCompanies = finalCompanies.map(p => mapCompany(p, userId));
     const deliveryStatus = mappedCompanies.length >= requestedCount ? 'completed' : 'partial';
     const anglesPresent = mappedCompanies.filter(c => c.outreachAngle).length;
+    const enrichmentPresent = mappedCompanies.filter(c => c.dataCompletenessPct > 0).length;
 
     const result = {
       jobId: job.jobId,
@@ -170,6 +192,7 @@ class DeliveryEngine {
         delivery_status: deliveryStatus,
         density_tier: validationSummary.density_tier || null,
         outreach_angles_present: anglesPresent,
+        enrichment_present: enrichmentPresent,
         credits_used: job.searchCreditsUsed || 0,
         contract_version: FieldContract.CONTRACT_VERSION,
         rejection_ledger_size: rejectionLedger.length
@@ -179,13 +202,9 @@ class DeliveryEngine {
     };
 
     await leadRepository.upsertLead({
-      jobId: job.jobId,
-      userId,
-      query: job.query,
-      companies: mappedCompanies,
-      deliveryStatus,
-      companiesDelivered: mappedCompanies.length,
-      companiesRequested: requestedCount,
+      jobId: job.jobId, userId, query: job.query,
+      companies: mappedCompanies, deliveryStatus,
+      companiesDelivered: mappedCompanies.length, companiesRequested: requestedCount,
       contractVersion: FieldContract.CONTRACT_VERSION,
       densityTier: validationSummary.density_tier || null,
       rejectionLedger,
@@ -194,21 +213,15 @@ class DeliveryEngine {
     });
 
     console.log('[DeliveryEngine] Delivered', {
-      jobId: job.jobId,
-      companiesDelivered: mappedCompanies.length,
-      deliveryStatus,
-      anglesPresent,
+      jobId: job.jobId, companiesDelivered: mappedCompanies.length,
+      deliveryStatus, anglesPresent, enrichmentPresent,
       creditsUsed: job.searchCreditsUsed || 0
     });
 
     return {
-      status: 'ready',
-      code: 'DELIVERY_COMPLETE',
-      companiesDelivered: mappedCompanies.length,
-      companiesRequested: requestedCount,
-      deliveryStatus,
-      leadId: job.jobId,
-      result
+      status: 'ready', code: 'DELIVERY_COMPLETE',
+      companiesDelivered: mappedCompanies.length, companiesRequested: requestedCount,
+      deliveryStatus, leadId: job.jobId, result
     };
   }
 }
