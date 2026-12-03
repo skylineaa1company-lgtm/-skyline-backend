@@ -1,5 +1,7 @@
 // SearchBudget.js
-// v4 — ceiling 280. Phase caps prevent early phases starving the funnel.
+// v5 — ceiling 280. Adds client_hunt phase for key_clients.
+// Field swap is credit-neutral: service_lines comes from existing payloads,
+// key_clients reuses pages already fetched, profile_url reuses the DM hunt.
 'use strict';
 
 const TAVILY_SEARCH_ENDPOINT = 'https://api.tavily.com/search';
@@ -14,6 +16,7 @@ const VALID_PHASES = [
   'contact_rescue',
   'decision_maker',
   'growth_signal',
+  'client_hunt',
   'field_repair',
   'profile_repair',
   'field_verification'
@@ -26,6 +29,7 @@ const PHASE_SOFT_CAPS = {
   contact_rescue: 70,
   decision_maker: 45,
   growth_signal: 35,
+  client_hunt: 20,
   field_repair: 30,
   profile_repair: 30,
   field_verification: 15
