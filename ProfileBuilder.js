@@ -1,17 +1,23 @@
 // ProfileBuilder.js
-// v4.1 — Density-aware gating. Passes eligible.length to checkDeliverable()
-// so thin markets (< 15 candidates) get relaxed field requirements automatically.
-// Calls GrowthSignalHunter for field 9. Calls FieldRepairLoop for near-misses.
-// Emits blocking_fields + density_tier per candidate for the rejection ledger.
+// v5 — Assembles the v5 contract (25 fields).
+//   service_lines + key_clients replace employee gates
+//   decision_maker_profile_url with proof tier replaces LinkedIn-only
+//   Team size / founded_year / LinkedIn ride as optional_metadata, never gate
+//   Calls OutreachAngleBuilder AFTER the gate passes (bonus, never blocks)
 'use strict';
 
 const FieldContract = require('./FieldContract');
 const GrowthSignalHunter = require('./GrowthSignalHunter');
 const FieldRepairLoop = require('./FieldRepairLoop');
+const OutreachAngleBuilder = require('./OutreachAngleBuilder');
 
 function fv(findings, field) {
   const f = findings?.[field];
-  return (f && f.value !== null && f.value !== undefined && f.value !== '') ? f : null;
+  if (!f) return null;
+  const v = f.value;
+  if (v === null || v === undefined || v === '') return null;
+  if (Array.isArray(v) && v.length === 0) return null;
+  return f;
 }
 
 class ProfileBuilder {
@@ -24,39 +30,40 @@ class ProfileBuilder {
     const rescued = rescueResult.rescued_companies || [];
     const reserves = rescueResult.reserve_companies || [];
 
+    // Optional: what the user sells, if the ICP carries it. Absent is fine.
+    const userOffer = job?.icp?.user_offer || job?.icp?.seller_offer || null;
+
     console.log('[ProfileBuilder] buildProfiles()', {
       jobId: job?.jobId,
       dossiers: dossiers.length,
       rescued: rescued.length,
-      reserves: reserves.length
+      reserves: reserves.length,
+      hasUserOffer: Boolean(userOffer)
     });
 
-    // Index rescue records
     const rescueLookup = new Map();
     [...rescued, ...reserves].forEach(r => {
       if (r.candidate_id) rescueLookup.set(`id:${r.candidate_id}`, r);
       if (r.company_name) rescueLookup.set(`name:${(r.company_name || '').toLowerCase()}`, r);
     });
 
-    // Only process validated operating companies
     const eligible = dossiers.filter(d =>
       d.findings &&
       d.findings.is_valid_marketing_agency !== false &&
       ['completed', 'partial'].includes(d.research_status)
     );
 
-    // Density tier is computed once from the eligible pool size.
-    // All gate calls in this run use the same tier.
     const candidateCount = eligible.length;
     const densityTier = FieldContract.getDensityTier(candidateCount);
+    const requiredSourced = FieldContract.getRequiredSourcedFields(densityTier);
 
     console.log('[ProfileBuilder] Density tier:', {
       candidateCount,
       tier: densityTier,
-      requiredSourced: FieldContract.getRequiredSourcedFields(densityTier).length
+      requiredSourced: requiredSourced.length
     });
 
-    // ── Phase 1: Assemble contracts for all eligible dossiers ──
+    // ── Phase 1: Assemble contracts ──
     const allProfiles = [];
 
     for (const dossier of eligible) {
@@ -89,10 +96,9 @@ class ProfileBuilder {
       });
     }
 
-    // ── Phase 2: Growth signal hunt for non-deliverable profiles missing growth_signal ──
-    // Only hunt if growth_signal is actually required at this tier.
-    const growthSignalRequired = FieldContract.getRequiredSourcedFields(densityTier).includes('growth_signal');
-    const needsGrowthSignal = growthSignalRequired
+    // ── Phase 2: Growth signal hunt (only when required at this tier) ──
+    const growthRequired = requiredSourced.includes('growth_signal');
+    const needsGrowth = growthRequired
       ? allProfiles.filter(p =>
           !p.deliverable &&
           p.blocking_fields.includes('growth_signal') &&
@@ -100,16 +106,16 @@ class ProfileBuilder {
         )
       : [];
 
-    if (needsGrowthSignal.length > 0 && budget?.canAfford(1)) {
-      console.log('[ProfileBuilder] Hunting growth signals for', needsGrowthSignal.length, 'profiles');
+    if (needsGrowth.length > 0 && budget?.canAfford(1)) {
+      console.log('[ProfileBuilder] Hunting growth signals for', needsGrowth.length, 'profiles');
 
-      const growthDossiers = needsGrowthSignal
+      const growthDossiers = needsGrowth
         .map(p => eligible.find(d => d.candidate_id === p.candidate_id))
         .filter(Boolean);
 
       const signals = await GrowthSignalHunter.huntBatch(growthDossiers, budget);
 
-      for (const profile of needsGrowthSignal) {
+      for (const profile of needsGrowth) {
         const signal = signals.get(profile.candidate_id);
         if (signal && signal.signal_type && signal.source_url) {
           profile.contract.growth_signal = FieldContract.makeField(
@@ -124,7 +130,6 @@ class ProfileBuilder {
             0.7
           );
 
-          // Re-gate with same candidate count
           const gate = FieldContract.checkDeliverable(profile.contract, candidateCount);
           profile.deliverable = gate.deliverable;
           profile.blocking_fields = gate.blocking_fields;
@@ -139,28 +144,59 @@ class ProfileBuilder {
       }
     }
 
-    // ── Phase 3: Field repair loop for remaining near-misses ──
+    // ── Phase 3: Field repair for near-misses ──
     const stillBlocked = allProfiles.filter(p => !p.deliverable);
     if (stillBlocked.length > 0 && budget?.canAfford(1)) {
       const repaired = await FieldRepairLoop.repair(stillBlocked, budget, eligible);
       console.log('[ProfileBuilder] Field repair resolved', repaired.length, 'profiles');
     }
 
-    // ── Phase 4: Separate deliverable vs reserve ──
+    // ── Phase 4: Split deliverable vs reserve ──
     const deliveredProfiles = [];
     const reserveProfiles = [];
 
     for (const profile of allProfiles) {
       if (profile.deliverable) {
-        if (profile.is_reserve) {
-          reserveProfiles.push(profile);
-        } else {
-          deliveredProfiles.push(profile);
-        }
+        if (profile.is_reserve) reserveProfiles.push(profile);
+        else deliveredProfiles.push(profile);
       } else {
         reserveProfiles.push({ ...profile, is_reserve: true });
       }
     }
+
+    // ── Phase 5: Outreach angles — ONLY for gate-passed profiles ──
+    // Zero search credits. Suppressed rather than padded when evidence is thin.
+    // Never affects deliverability.
+    const angleTargets = [...deliveredProfiles, ...reserveProfiles.filter(p => p.deliverable)];
+    if (angleTargets.length > 0) {
+      try {
+        const angles = await OutreachAngleBuilder.buildBatch(angleTargets, userOffer);
+        let attached = 0;
+        for (const profile of angleTargets) {
+          const result = angles.get(profile.candidate_id);
+          if (result && result.angle) {
+            profile.contract.outreach_angle = FieldContract.validateOutreachAngle(
+              result.angle,
+              result.cited_fields,
+              profile.contract
+            );
+            if (FieldContract.hasValue(profile.contract.outreach_angle.value)) attached++;
+          }
+          profile.contract_summary = FieldContract.summarizeCompany(profile.contract);
+        }
+        console.log('[ProfileBuilder] Outreach angles attached', {
+          attempted: angleTargets.length,
+          attached
+        });
+      } catch (err) {
+        console.warn('[ProfileBuilder] Outreach angle batch failed, continuing:', err.message);
+      }
+    }
+
+    const withServices = allProfiles.filter(p => FieldContract.hasValue(p.contract.service_lines?.value)).length;
+    const withClients = allProfiles.filter(p => FieldContract.hasValue(p.contract.key_clients?.value)).length;
+    const withProfileUrl = allProfiles.filter(p => FieldContract.hasValue(p.contract.decision_maker_profile_url?.value)).length;
+    const withMetadata = allProfiles.filter(p => Object.keys(p.contract.optional_metadata || {}).length > 0).length;
 
     console.log('[ProfileBuilder] FINAL', {
       jobId: job?.jobId,
@@ -168,6 +204,10 @@ class ProfileBuilder {
       densityTier,
       delivered: deliveredProfiles.length,
       reserves: reserveProfiles.length,
+      service_lines_filled: withServices,
+      key_clients_filled: withClients,
+      profile_urls_filled: withProfileUrl,
+      optional_metadata_present: withMetadata,
       ALL_MEET_GATE: deliveredProfiles.every(p => p.deliverable)
     });
 
@@ -181,6 +221,9 @@ class ProfileBuilder {
         profiles_created: deliveredProfiles.length,
         meets_threshold: deliveredProfiles.length,
         below_threshold: reserveProfiles.length,
+        service_lines_filled: withServices,
+        key_clients_filled: withClients,
+        profile_urls_filled: withProfileUrl,
         contract_version: FieldContract.CONTRACT_VERSION
       },
       company_profiles: deliveredProfiles,
@@ -200,45 +243,70 @@ class ProfileBuilder {
   }
 
   /**
-   * Build the raw field data object. Zero fallback injection.
-   * Derived fields use FieldContract helpers with explicit derived_from labels.
+   * Build raw field data. Zero fallback injection.
+   * Every sourced field needs a real value + source_url or it stays notFound.
    */
   static buildFieldData(dossier, rescue, companyName) {
     const f = dossier.findings || {};
     const website = dossier.website || `https://${dossier.domain}`;
+    const domain = dossier.domain;
+
     const sources = Array.from(new Set([
       website,
       ...(f.supporting_sources || []),
       rescue?.email_source_url,
       rescue?.phone_source_url,
-      rescue?.decision_maker_source_url
+      rescue?.decision_maker_source_url,
+      rescue?.decision_maker_profile_url
     ].filter(u => typeof u === 'string' && u.trim())));
 
     const whyItMatches = f.icp_match_evidence?.length
       ? `${companyName} matches the ICP based on evidence:\n\n${f.icp_match_evidence.slice(0, 5).map(e => `- ${e}`).join('\n')}`
       : `${companyName} was identified as a matching company based on the search criteria.`;
 
-    // Employee count estimate derived from range
-    const empRangeField = fv(f, 'employee_count_range')
-      ? FieldContract.rangeOnly(fv(f, 'employee_count_range').value, fv(f, 'employee_count_range').source_url, fv(f, 'employee_count_range').confidence)
+    // ── service_lines ──
+    const slRaw = fv(f, 'service_lines');
+    const slNormalized = slRaw ? FieldContract.normalizeServiceLines(slRaw.value) : [];
+    const serviceLinesField = slNormalized.length > 0
+      ? FieldContract.verified(slNormalized, slRaw.source_url, slRaw.confidence || 0.85)
       : FieldContract.notFound();
 
-    const empEstimate = FieldContract.deriveEmployeeEstimate(empRangeField);
+    // ── key_clients ──
+    const kcRaw = fv(f, 'key_clients');
+    const kcNormalized = kcRaw ? FieldContract.normalizeKeyClients(kcRaw.value) : [];
+    const keyClientsField = kcNormalized.length > 0
+      ? FieldContract.verified(kcNormalized, kcRaw.source_url, kcRaw.confidence || 0.8)
+      : FieldContract.notFound();
 
-    // Seniority derived from title
+    // ── decision_maker_profile_url with proof tier ──
+    const profileUrlRaw = rescue?.decision_maker_profile_url || null;
+    const profileUrlField = profileUrlRaw
+      ? FieldContract.profileUrl(
+          profileUrlRaw,
+          rescue.decision_maker_source_url || profileUrlRaw,
+          domain,
+          0.85
+        )
+      : FieldContract.notFound();
+
+    const proofTierField = FieldContract.deriveProofTier(profileUrlField);
+
+    // ── DM title / seniority ──
     const dmTitleField = rescue?.decision_maker_title
       ? FieldContract.verified(rescue.decision_maker_title, rescue.decision_maker_source_url, 0.85)
       : FieldContract.notFound();
+    const seniorityField = FieldContract.deriveSeniority(dmTitleField);
 
-    const seniority = FieldContract.deriveSeniority(dmTitleField);
+    // ── Email classification ──
+    const emailStatus = rescue?.email ? FieldContract.classifyEmail(rescue.email) : 'not_found';
 
-    // Email classification
-    const emailStatus = rescue?.email
-      ? FieldContract.classifyEmail(rescue.email)
-      : 'not_found';
+    // ── Optional metadata (never gates) ──
+    const empRangeRaw = fv(f, 'employee_count_range');
+    const foundedRaw = fv(f, 'founded_year');
+    const linkedinRaw = rescue?.decision_maker_linkedin || null;
 
     return {
-      // SOURCED fields
+      // SOURCED (11)
       company_name: FieldContract.verified(companyName, website, 0.95),
       industry: fv(f, 'industry')
         ? FieldContract.verified(fv(f, 'industry').value, fv(f, 'industry').source_url, fv(f, 'industry').confidence)
@@ -249,8 +317,9 @@ class ProfileBuilder {
       country: fv(f, 'country')
         ? FieldContract.verified(fv(f, 'country').value, fv(f, 'country').source_url, fv(f, 'country').confidence)
         : FieldContract.notFound(),
-      employee_count_range: empRangeField,
-      growth_signal: FieldContract.notFound(), // filled by GrowthSignalHunter in Phase 2
+      service_lines: serviceLinesField,
+      key_clients: keyClientsField,
+      growth_signal: FieldContract.notFound(), // GrowthSignalHunter fills in Phase 2
       business_email: rescue?.email
         ? FieldContract.makeField(rescue.email, emailStatus, rescue.email_source_url, rescue.email_confidence_score || 0.7)
         : FieldContract.notFound(),
@@ -260,25 +329,38 @@ class ProfileBuilder {
       decision_maker_name: rescue?.decision_maker_name
         ? FieldContract.verified(rescue.decision_maker_name, rescue.decision_maker_source_url, 0.85)
         : FieldContract.notFound(),
-      decision_maker_title: dmTitleField,
-      decision_maker_linkedin: rescue?.decision_maker_linkedin
-        ? FieldContract.verified(rescue.decision_maker_linkedin, rescue.decision_maker_source_url, 0.9)
-        : FieldContract.notFound(),
+      decision_maker_profile_url: profileUrlField,
 
-      // DERIVED fields
-      company_domain: FieldContract.derived(dossier.domain, { method: 'parsed_from_url', input: website }),
+      // DERIVED (14)
+      company_domain: FieldContract.derived(domain, { method: 'parsed_from_url', input: website }),
       official_website: FieldContract.derived(website, { method: 'smoke_test_verified' }),
-      employee_count_estimate: empEstimate,
       email_status: FieldContract.derived(emailStatus, { method: 'classified_from_email', input_field: 'business_email' }),
       email_confidence_score: FieldContract.derived(rescue?.email_confidence_score ?? 0, { method: 'computed_from_source_quality' }),
       email_source_url: FieldContract.derived(rescue?.email_source_url || null, { method: 'extraction_page', input_field: 'business_email' }),
       phone_status: FieldContract.derived(rescue?.phone_status || 'not_found', { method: 'from_phone_presence' }),
       phone_confidence_score: FieldContract.derived(rescue?.phone_confidence_score ?? 0, { method: 'computed_from_source_quality' }),
       phone_source_url: FieldContract.derived(rescue?.phone_source_url || null, { method: 'extraction_page', input_field: 'phone_number' }),
-      decision_maker_seniority: seniority,
+      decision_maker_seniority: seniorityField,
+      decision_maker_proof_tier: proofTierField,
       why_it_matches: FieldContract.derived(whyItMatches, { method: 'ai_synthesis_of_evidence' }),
+      outreach_angle: FieldContract.notFound(), // OutreachAngleBuilder fills in Phase 5
       source_urls: FieldContract.derived(sources.length > 0 ? sources : [website], { method: 'aggregated_extraction_urls' }),
-      last_verified: FieldContract.derived(dossier.researched_at || new Date().toISOString(), { method: 'extraction_timestamp' })
+      last_verified: FieldContract.derived(dossier.researched_at || new Date().toISOString(), { method: 'extraction_timestamp' }),
+
+      // OPTIONAL METADATA — outside the gate
+      employee_count_range: empRangeRaw
+        ? FieldContract.rangeOnly(empRangeRaw.value, empRangeRaw.source_url, empRangeRaw.confidence || 0.7)
+        : null,
+      founded_year: foundedRaw
+        ? FieldContract.verified(foundedRaw.value, foundedRaw.source_url, foundedRaw.confidence || 0.7)
+        : null,
+      decision_maker_linkedin: linkedinRaw
+        ? FieldContract.verified(linkedinRaw, rescue.decision_maker_source_url || linkedinRaw, 0.9)
+        : null,
+
+      // decision_maker_title is sourced-adjacent: kept in contract for seniority derivation
+      // and rendered by the frontend, but not in SOURCED_FIELDS for v5 gating.
+      decision_maker_title: dmTitleField
     };
   }
 }
