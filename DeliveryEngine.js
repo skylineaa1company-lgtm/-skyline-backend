@@ -1,6 +1,6 @@
 // DeliveryEngine.js
-// v4.1 — Maps v4 contract fields to output. Stamps fingerprint. Carries contract_version.
-// Honest-count messaging when delivered < requested.
+// v4.2 — Maps v4 contract fields to output. Passes full contract object for frontend rendering.
+// Stamps fingerprint. Carries contract_version. Honest-count messaging when delivered < requested.
 'use strict';
 
 const crypto = require('crypto');
@@ -18,7 +18,6 @@ function mapCompany(profile, userId) {
   const gv = (field) => field?.value ?? null;
   const gs = (field) => field?.status ?? 'not_found';
   const gsrc = (field) => field?.source_url ?? null;
-  const gdf = (field) => field?.derived_from ?? null;
 
   const mapped = {
     companyName: gv(c.company_name),
@@ -42,15 +41,18 @@ function mapCompany(profile, userId) {
     decisionMakerTitle: gv(c.decision_maker_title),
     decisionMakerSeniority: gv(c.decision_maker_seniority),
     decisionMakerLinkedin: gv(c.decision_maker_linkedin),
-    whyItMatches: gv(c.why_it_matches),
+    whyMatched: gv(c.why_it_matches),
     sourceUrls: gv(c.source_urls),
     lastVerified: gv(c.last_verified),
-    contractVersion: c.contract_version || FieldContract.CONTRACT_VERSION,
-    densityTier: profile.density_tier || null,
-    relaxedFields: profile.relaxed_fields || [],
-    filledFields: profile.filled_fields || 0,
-    blockingFields: profile.blocking_fields || []
+    contractVersion: c.contract_version || FieldContract.CONTRACT_VERSION
   };
+
+  // Pass the full contract object so the frontend can render the 24-field detail view
+  mapped.contract = c;
+  mapped.contractSummary = profile.contract_summary || null;
+  mapped.densityTier = profile.density_tier || null;
+  mapped.relaxedFields = profile.relaxed_fields || [];
+  mapped.filledFields = profile.filled_fields || 0;
 
   mapped._fingerprint = stampFingerprint(mapped, userId);
   mapped._fpVersion = 'fp_v1';
@@ -78,22 +80,39 @@ class DeliveryEngine {
       const emptyResult = {
         jobId: job.jobId,
         status: 'delivery_complete',
-        delivery_summary: { companies_delivered: 0, companies_requested: requestedCount, delivery_status: 'no_results', credits_used: job.searchCreditsUsed || 0, contract_version: FieldContract.CONTRACT_VERSION },
+        delivery_summary: {
+          companies_delivered: 0,
+          companies_requested: requestedCount,
+          delivery_status: 'no_results',
+          credits_used: job.searchCreditsUsed || 0,
+          contract_version: FieldContract.CONTRACT_VERSION
+        },
         result: { companies: [], rejection_ledger: rejectionLedger },
         updatedAt: new Date().toISOString()
       };
 
       await leadRepository.upsertLead({
-        jobId: job.jobId, userId, query: job.query,
-        companies: [], deliveryStatus: 'no_results',
-        companiesDelivered: 0, companiesRequested: requestedCount,
+        jobId: job.jobId,
+        userId,
+        query: job.query,
+        companies: [],
+        deliveryStatus: 'no_results',
+        companiesDelivered: 0,
+        companiesRequested: requestedCount,
         contractVersion: FieldContract.CONTRACT_VERSION,
         rejectionLedger,
         searchCreditsUsed: job.searchCreditsUsed || 0,
         deliveredAt: new Date().toISOString()
       });
 
-      return { status: 'ready', code: 'NO_COMPANIES_TO_DELIVER', companiesDelivered: 0, companiesRequested: requestedCount, deliveryStatus: 'no_results', result: emptyResult };
+      return {
+        status: 'ready',
+        code: 'NO_COMPANIES_TO_DELIVER',
+        companiesDelivered: 0,
+        companiesRequested: requestedCount,
+        deliveryStatus: 'no_results',
+        result: emptyResult
+      };
     }
 
     const mappedCompanies = finalCompanies.map(p => mapCompany(p, userId));
@@ -115,9 +134,13 @@ class DeliveryEngine {
     };
 
     await leadRepository.upsertLead({
-      jobId: job.jobId, userId, query: job.query,
-      companies: mappedCompanies, deliveryStatus,
-      companiesDelivered: mappedCompanies.length, companiesRequested: requestedCount,
+      jobId: job.jobId,
+      userId,
+      query: job.query,
+      companies: mappedCompanies,
+      deliveryStatus,
+      companiesDelivered: mappedCompanies.length,
+      companiesRequested: requestedCount,
       contractVersion: FieldContract.CONTRACT_VERSION,
       rejectionLedger,
       searchCreditsUsed: job.searchCreditsUsed || 0,
