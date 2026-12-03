@@ -1,10 +1,8 @@
 // ContactRescue.js
-// v6 — REPAIRS:
-//   1. Canonical snake_case output. The camelCase spread was silently dropping
-//      email_status / confidence / phone_status at the ProfileBuilder boundary.
-//   2. Ranks ONLY validated operating companies. Rejects get zero budget.
-//   3. Cascade ladders for named email, phone, and decision-maker.
-//   4. Role-based email accepted and labelled, never fabricated.
+// v7 — decision_maker_profile_url with tiered proof.
+//   Accepts LinkedIn /in/, company team page, or third-party press/speaker URL.
+//   Emits decision_maker_proof_tier so the agency sees which proof they got.
+//   decision_maker_linkedin retained as optional metadata when tier 1 found.
 'use strict';
 
 const OpenAI = require('openai');
@@ -122,9 +120,8 @@ function extractPhones(text) {
   return Array.from(found);
 }
 
-// Named on-domain > named off-domain > role-based on-domain. Never personal.
 function rankEmails(emails, companyDomain) {
-  const scored = emails
+  return emails
     .filter(e => !isPersonalDomain(e))
     .map(e => {
       const domain = e.split('@')[1] || '';
@@ -136,7 +133,6 @@ function rankEmails(emails, companyDomain) {
       return { email: e, onDomain, named, score };
     })
     .sort((a, b) => b.score - a.score);
-  return scored;
 }
 
 function emailConfidence(entry, sourceUrl, companyDomain) {
@@ -156,6 +152,30 @@ function classifySeniority(title) {
   return 'unknown';
 }
 
+/**
+ * Tiered proof classification for a decision-maker profile URL.
+ * Returns 'linkedin' | 'company_team_page' | 'third_party' | null
+ */
+function classifyProofTier(url, companyDomain) {
+  if (!url || typeof url !== 'string') return null;
+  const s = url.trim();
+  if (!/^https?:\/\//i.test(s)) return null;
+  if (/^https?:\/\/([a-z]{2,3}\.)?linkedin\.com\/in\//i.test(s)) return 'linkedin';
+
+  let host = null;
+  try { host = new URL(s).hostname.toLowerCase().replace(/^www\./, ''); } catch { return null; }
+  if (!host) return null;
+
+  const cd = String(companyDomain || '').toLowerCase().replace(/^www\./, '');
+  if (cd && (host === cd || host.endsWith(`.${cd}`))) return 'company_team_page';
+
+  // Reject obvious non-profile aggregators as third-party proof.
+  const badHosts = ['facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'pinterest.com', 'youtube.com'];
+  if (badHosts.some(h => host === h || host.endsWith(`.${h}`))) return null;
+
+  return 'third_party';
+}
+
 function emptyContacts() {
   return {
     email: null, email_status: 'not_found', email_confidence_score: 0, email_source_url: null,
@@ -173,7 +193,6 @@ async function huntContacts(dossier, budget) {
 
   const out = emptyContacts();
 
-  // Seed from whatever DeepResearcher already sourced.
   if (findings.business_email?.value && findings.business_email?.source_url) {
     const e = String(findings.business_email.value).toLowerCase();
     if (isValidEmail(e) && !isJunkEmail(e) && !isPersonalDomain(e)) {
@@ -193,18 +212,17 @@ async function huntContacts(dossier, budget) {
   const wantNamed = !out.email || out.email_status === 'role_based';
   if (!wantNamed && out.phone) return out;
 
-  // Cascade ladder. Ordered cheapest-highest-yield first.
   const ladder = isProduct
     ? [
-        { q: `site:${domain} contact OR "press inquiries" OR "get in touch" OR stockists`, dom: [domain] },
-        { q: `"${name}" founder OR designer interview email contact`, dom: [] },
+        { q: `site:${domain} contact "press inquiries" "get in touch"`, dom: [domain] },
+        { q: `"${name}" founder designer interview email contact`, dom: [] },
         { q: `"${name}" press release media contact "@${domain}"`, dom: [] },
         { q: `"${name}" ${city} phone number headquarters contact`, dom: [] }
       ]
     : [
-        { q: `site:${domain} team OR leadership OR "our people" OR "meet the team"`, dom: [domain] },
-        { q: `site:${domain} contact OR "tel:" OR "phone:" OR "get in touch"`, dom: [domain] },
-        { q: `"${name}" founder OR CEO OR director email contact interview`, dom: [] },
+        { q: `site:${domain} team leadership "our people" "meet the team"`, dom: [domain] },
+        { q: `site:${domain} contact "tel:" "phone:" "get in touch"`, dom: [domain] },
+        { q: `"${name}" founder CEO director email contact interview`, dom: [] },
         { q: `"${name}" ${city} phone number office contact`, dom: [] }
       ];
 
@@ -261,7 +279,9 @@ function emptyDecisionMaker() {
     decision_maker_name: null,
     decision_maker_title: null,
     decision_maker_seniority: null,
-    decision_maker_linkedin: null,
+    decision_maker_profile_url: null,
+    decision_maker_proof_tier: null,
+    decision_maker_linkedin: null,       // optional metadata, tier 1 only
     decision_maker_status: 'not_found',
     decision_maker_source_url: null,
     searches_used: 0
@@ -275,14 +295,16 @@ async function huntDecisionMaker(dossier, budget) {
   const name = dossier.company_name;
   const domain = dossier.domain;
 
-  // Two-rung ladder: LinkedIn first, then own-site leadership page.
+  // Three-rung ladder. Rung 1 LinkedIn, rung 2 own team page, rung 3 press/speaker.
   const ladder = [
-    { q: `"${name}" CEO OR founder OR "managing director" OR "head of" site:linkedin.com/in`, dom: [] },
-    { q: `site:${domain} team OR leadership OR founder OR "about us" director`, dom: [domain] }
+    { q: `"${name}" CEO founder "managing director" site:linkedin.com/in`, dom: [], rung: 1 },
+    { q: `site:${domain} team leadership founder "about us" director`, dom: [domain], rung: 2 },
+    { q: `"${name}" founder CEO interview speaker profile`, dom: [], rung: 3 }
   ];
 
   for (const step of ladder) {
-    if (out.decision_maker_name && out.decision_maker_linkedin) break;
+    // Stop once we have a name AND any acceptable proof URL.
+    if (out.decision_maker_name && out.decision_maker_profile_url) break;
     if (!budget.canAfford(1)) break;
 
     const resp = await budget.runSearch({
@@ -302,19 +324,25 @@ async function huntDecisionMaker(dossier, budget) {
         messages: [
           {
             role: 'system',
-            content: `Identify ONE senior decision-maker at "${name}".
+            content: `Identify ONE senior decision-maker at "${name}" (domain ${domain}).
 
 Rules:
 1. The person must be explicitly tied to this company in the results.
 2. Senior role only: CEO, founder, owner, president, managing director,
    partner, principal, or a department head/director.
-3. linkedin must be a personal profile URL (linkedin.com/in/...) that appears
-   literally in the results. Company pages are not acceptable.
-4. source_url must be one of the result URLs that supports the person.
+3. profile_url must be a URL that appears literally in the results and that
+   identifies this person. Acceptable, in order of preference:
+   a) a personal LinkedIn profile (linkedin.com/in/...)
+   b) a page on ${domain} that shows this person (team, about, leadership)
+   c) a third-party page naming this person and their role at this company
+      (press article, conference speaker bio, author byline, interview)
+   Company LinkedIn pages (/company/) are NOT acceptable.
+   Social media profiles are NOT acceptable.
+4. source_url must be one of the result URLs supporting the person.
 5. If nothing qualifies, return nulls. Never guess a name or URL.
 
 Return JSON only:
-{"name":null,"title":null,"linkedin":null,"source_url":null}`
+{"name":null,"title":null,"profile_url":null,"source_url":null}`
           },
           {
             role: 'user',
@@ -329,22 +357,30 @@ Return JSON only:
       const personName = typeof p.name === 'string' && p.name.trim() ? p.name.trim() : null;
       const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : null;
 
-      let linkedin = typeof p.linkedin === 'string' ? p.linkedin.trim() : null;
-      if (linkedin && !/^https?:\/\/([a-z]{2,3}\.)?linkedin\.com\/in\//i.test(linkedin)) linkedin = null;
-      if (linkedin && !allowed.has(linkedin)) {
-        const found = resp.results.find(r => r.url && linkedin && r.url.split('?')[0] === linkedin.split('?')[0]);
-        if (!found) linkedin = null;
+      let profileUrl = typeof p.profile_url === 'string' ? p.profile_url.trim() : null;
+      if (profileUrl && !allowed.has(profileUrl)) {
+        const match = resp.results.find(r => r.url && r.url.split('?')[0] === profileUrl.split('?')[0]);
+        profileUrl = match ? match.url : null;
       }
 
       const sourceUrl = allowed.has(p.source_url) ? p.source_url : null;
+      const tier = classifyProofTier(profileUrl, domain);
 
-      if (personName && title && sourceUrl) {
-        out.decision_maker_name = personName;
-        out.decision_maker_title = title;
-        out.decision_maker_seniority = classifySeniority(title);
-        out.decision_maker_source_url = sourceUrl;
-        out.decision_maker_status = 'verified';
-        if (linkedin) out.decision_maker_linkedin = linkedin;
+      if (personName && title && sourceUrl && tier) {
+        const currentTier = out.decision_maker_proof_tier;
+        const rank = { linkedin: 1, company_team_page: 2, third_party: 3 };
+        const isBetter = !currentTier || rank[tier] < rank[currentTier];
+
+        if (isBetter) {
+          out.decision_maker_name = personName;
+          out.decision_maker_title = title;
+          out.decision_maker_seniority = classifySeniority(title);
+          out.decision_maker_profile_url = profileUrl;
+          out.decision_maker_proof_tier = tier;
+          out.decision_maker_source_url = sourceUrl;
+          out.decision_maker_status = 'verified';
+          out.decision_maker_linkedin = tier === 'linkedin' ? profileUrl : null;
+        }
       }
     } catch (err) {
       console.warn('[ContactRescue] DM parse failed:', err.message);
@@ -358,7 +394,6 @@ async function rescueOne(dossier, budget) {
   const contacts = await huntContacts(dossier, budget);
   const dm = await huntDecisionMaker(dossier, budget);
 
-  // Explicit canonical snake_case record. No camelCase spread.
   return {
     candidate_id: dossier.candidate_id || null,
     canonical_company_id: dossier.canonical_company_id || null,
@@ -379,6 +414,8 @@ async function rescueOne(dossier, budget) {
     decision_maker_name: dm.decision_maker_name,
     decision_maker_title: dm.decision_maker_title,
     decision_maker_seniority: dm.decision_maker_seniority,
+    decision_maker_profile_url: dm.decision_maker_profile_url,
+    decision_maker_proof_tier: dm.decision_maker_proof_tier,
     decision_maker_linkedin: dm.decision_maker_linkedin,
     decision_maker_status: dm.decision_maker_status,
     decision_maker_source_url: dm.decision_maker_source_url,
@@ -425,8 +462,9 @@ function scoreDossier(d) {
   if (f.country?.value) s += 2;
   if (f.business_email?.value) s += 6;
   if (f.phone?.value) s += 4;
-  if (f.employee_count_range?.value || f.employee_count?.value) s += 4;
-  if (f.annual_revenue_range?.value) s += 3;
+  if (Array.isArray(f.service_lines?.value) && f.service_lines.value.length) s += 5;
+  if (Array.isArray(f.key_clients?.value) && f.key_clients.value.length) s += 4;
+  if (f.employee_count_range?.value) s += 1; // metadata only, small weight
   s += Math.min((f.icp_match_evidence || []).length, 4);
   return s;
 }
@@ -439,7 +477,6 @@ class ContactRescue {
 
     const dossiers = job?.researchResult?.research_dossiers || [];
 
-    // ONLY validated operating companies receive budget.
     const eligible = dossiers.filter(d =>
       d.company_name && d.domain &&
       d.findings &&
@@ -498,6 +535,12 @@ class ContactRescue {
       rescuedTop.reduce((s, c) => s + (c.searches_used || 0), 0) +
       rescuedReserves.reduce((s, c) => s + (c.searches_used || 0), 0);
 
+    const tierCounts = rescuedTop.reduce((acc, c) => {
+      const t = c.decision_maker_proof_tier;
+      if (t) acc[t] = (acc[t] || 0) + 1;
+      return acc;
+    }, {});
+
     const summary = {
       top: rescuedTop.length,
       reserves: rescuedReserves.length,
@@ -506,7 +549,8 @@ class ContactRescue {
       roleBasedEmailsFound: rescuedTop.filter(c => c.email_status === 'role_based').length,
       phonesFound: rescuedTop.filter(c => c.phone).length,
       decisionMakersFound: rescuedTop.filter(c => c.decision_maker_name).length,
-      linkedinsFound: rescuedTop.filter(c => c.decision_maker_linkedin).length,
+      profileUrlsFound: rescuedTop.filter(c => c.decision_maker_profile_url).length,
+      proof_tiers: tierCounts,
       searchesUsed,
       credits_spent_total: budget.spent
     };
@@ -541,6 +585,8 @@ class ContactRescue {
       decision_maker_name: dm.decision_maker_name,
       decision_maker_title: dm.decision_maker_title,
       decision_maker_seniority: dm.decision_maker_seniority,
+      decision_maker_profile_url: dm.decision_maker_profile_url,
+      decision_maker_proof_tier: dm.decision_maker_proof_tier,
       decision_maker_linkedin: dm.decision_maker_linkedin,
       decision_maker_status: dm.decision_maker_status,
       decision_maker_source_url: dm.decision_maker_source_url,
