@@ -1,6 +1,9 @@
 // DeepResearcher.js
-// v6.1 — includeDomains removed, funnel gates, free entity pre-check.
-// Revenue extraction removed; GrowthSignalHunter owns that slot in v4.
+// v7 — Field swap for contract v5.
+//   - Extracts service_lines + key_clients (replacing employee fields as gates)
+//   - Team size captured into optional_metadata, never gates delivery
+//   - Scale query rewritten: no literal OR tokens, targets about/clutch/careers pages
+//   - key_clients accepts stockists/retail partners/press for product brands
 'use strict';
 
 const OpenAI = require('openai');
@@ -23,7 +26,7 @@ const NON_BUSINESS_SIGNALS = [
   'association', 'coalition', 'directory of'
 ];
 
-const IDENTITY_PROMPT = `You extract company identity from search results about ONE company.
+const IDENTITY_PROMPT = `You extract company identity AND service offerings from search results about ONE company.
 
 RULES:
 1. Only facts explicitly stated in the results. Never infer, never estimate.
@@ -32,6 +35,12 @@ RULES:
 4. is_operating_business is false if this is an article, list page, directory,
    association, trade show, school, or category page rather than a company.
 5. business_type: "b2b_service" | "product_brand" | "retailer" | "manufacturer" | "other".
+6. service_lines: the services or product categories this company OFFERS, taken
+   from navigation menus, services pages, or homepage copy. Return an array of
+   short strings (2-4 words each). Examples for an agency: ["Brand Strategy",
+   "Web Design", "SEO", "Paid Media"]. For a clothing brand: ["Menswear",
+   "Denim", "Accessories"]. Only include what is literally listed. Do NOT
+   invent services they might plausibly offer. Max 12 items.
 
 Return JSON only:
 {
@@ -41,28 +50,36 @@ Return JSON only:
   "description": {...},
   "industry": {...},
   "city": {...},
-  "country": {...}
+  "country": {...},
+  "service_lines": {"value":[],"confidence":0,"source_url":null,"evidence":""}
 }`;
 
-const CONTACT_SCALE_PROMPT = `You extract contact and scale facts from search results about ONE company.
+const DETAIL_PROMPT = `You extract contact details and client evidence from search results about ONE company.
 
 RULES:
-1. Only facts explicitly stated. NEVER estimate. NEVER convert a stated range
-   into an exact count or vice versa.
-2. employee_count_range: only a published range like "11-50" or "50+".
-   employee_count: only an exact published number, if one is genuinely stated.
-   Fill whichever is actually stated. Do not invent the other.
-3. business_email: only an address literally shown in the results.
-4. phone: only a number labelled tel/phone/call. Never a date, ID or postcode.
-5. Every field needs value, confidence, source_url, evidence.
-6. Do NOT extract revenue. That field no longer exists in this contract.
+1. Only facts explicitly stated. NEVER estimate.
+2. business_email: only an address literally shown in the results.
+3. phone: only a number labelled tel/phone/call. Never a date, ID or postcode.
+4. key_clients: named organisations this company has worked with or supplies.
+   Sources: case studies, testimonial sections, "trusted by" strips, client logos
+   with alt text, stockist lists, retail partner lists, press mentions naming a
+   partnership. Return an array of objects: [{"name":"...","kind":"client"}].
+   kind must be one of: "client", "stockist", "retail_partner", "press_mention".
+   For a product brand or retailer, stockists and retail partners count as valid
+   client evidence. Only include names literally present. Never guess. Max 10.
+5. employee_count_range: ONLY if a range like "11-50" or "50+" is explicitly
+   published. This is optional metadata, not required. Leave null if not stated.
+6. founded_year: ONLY if a founding year is explicitly stated. Optional.
+7. Every field needs value, confidence, source_url, evidence.
+8. Do NOT extract revenue. That field does not exist in this contract.
 
 Return JSON only:
 {
   "business_email": {"value":null,"confidence":0,"source_url":null,"evidence":""},
   "phone": {...},
-  "employee_count": {...},
+  "key_clients": {"value":[],"confidence":0,"source_url":null,"evidence":""},
   "employee_count_range": {...},
+  "founded_year": {...},
   "icp_match_evidence": ["short factual reasons this matches the ICP"],
   "supporting_sources": ["urls"]
 }`;
@@ -71,10 +88,12 @@ function normalizeFinding(f) {
   if (!f || typeof f !== 'object') {
     return { value: null, confidence: 0, source_url: null, evidence: '' };
   }
-  const hasValue = f.value !== null && f.value !== undefined && f.value !== '';
+  const v = f.value;
+  const present = v !== null && v !== undefined && v !== '' &&
+    !(Array.isArray(v) && v.length === 0);
   return {
-    value: hasValue ? f.value : null,
-    confidence: hasValue ? Math.min(Math.max(Number(f.confidence) || 0, 0), 1) : 0,
+    value: present ? v : null,
+    confidence: present ? Math.min(Math.max(Number(f.confidence) || 0, 0), 1) : 0,
     source_url: typeof f.source_url === 'string' ? f.source_url : null,
     evidence: String(f.evidence || '').slice(0, 400)
   };
@@ -88,18 +107,16 @@ function domainOf(url) {
   }
 }
 
-function sourceIsAcceptable(sourceUrl, companyDomain, companyName, allowedUrls) {
+function sourceIsAcceptable(sourceUrl, allowedUrls) {
   if (!sourceUrl || !allowedUrls.has(sourceUrl)) return false;
-  const host = domainOf(sourceUrl);
-  if (!host) return false;
-  return true;
+  return Boolean(domainOf(sourceUrl));
 }
 
-function sanitizeFindings(raw, keys, allowedUrls, companyDomain, companyName) {
+function sanitizeFindings(raw, keys, allowedUrls) {
   const out = {};
   for (const key of keys) {
     const f = normalizeFinding(raw?.[key]);
-    if (f.source_url && !sourceIsAcceptable(f.source_url, companyDomain, companyName, allowedUrls)) {
+    if (f.source_url && !sourceIsAcceptable(f.source_url, allowedUrls)) {
       f.source_url = null;
       f.confidence = 0;
       f.value = null;
@@ -120,7 +137,7 @@ async function fetchEntitySignal(url) {
     const res = await fetch(url, {
       method: 'GET',
       redirect: 'follow',
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineResearch/6.1)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineResearch/7.0)' },
       signal: controller.signal
     });
     if (!res.ok) return { ok: false, reason: `http_${res.status}` };
@@ -215,6 +232,7 @@ async function researchCandidate(candidate, icp, budget) {
     return { ...base, research_status: 'failed', failure_reason: 'missing_domain', findings: null };
   }
 
+  // GATE 0: free entity check
   const entity = await fetchEntitySignal(website);
   if (!entity.ok) {
     return {
@@ -231,8 +249,9 @@ async function researchCandidate(candidate, icp, budget) {
     locations: icp?.firmographics?.locations?.must_have || []
   });
 
+  // GATE 1: identity + service_lines, 1 credit
   const identityRun = await runQueries([
-    { name: 'identity', query: `"${name}" ${domain} company about industry headquarters location` }
+    { name: 'identity', query: `"${name}" ${domain} services about company location` }
   ], budget);
 
   base.search_logs.push(...identityRun.logs);
@@ -257,8 +276,8 @@ async function researchCandidate(candidate, icp, budget) {
 
   const identityFields = sanitizeFindings(
     identity,
-    ['company_name', 'description', 'industry', 'city', 'country'],
-    identityUrls, domain, name
+    ['company_name', 'description', 'industry', 'city', 'country', 'service_lines'],
+    identityUrls
   );
 
   const identityStrong =
@@ -299,16 +318,21 @@ async function researchCandidate(candidate, icp, budget) {
 
   const isProduct = ['product_brand', 'retailer', 'manufacturer'].includes(identity.business_type);
 
+  // GATE 2: contact + client evidence, 2 credits.
+  // Queries rewritten: no literal OR tokens, specific page-type targeting.
   const detailRun = await runQueries([
     {
       name: 'contact',
       query: isProduct
-        ? `"${name}" press contact email phone headquarters address`
-        : `"${name}" ${domain} contact email phone team address`
+        ? `"${name}" press contact email phone headquarters`
+        : `"${name}" ${domain} contact email phone address`
     },
     {
-      name: 'scale',
-      query: `"${name}" employees OR "team size" site:linkedin.com OR "${name}" number of employees team size`
+      name: 'clients',
+      query: isProduct
+        ? `"${name}" stockists retailers stocked by partners`
+        : `"${name}" case studies clients "trusted by" testimonials`,
+      phase: 'client_hunt'
     }
   ], budget);
 
@@ -320,8 +344,8 @@ async function researchCandidate(candidate, icp, budget) {
   let detail = {};
   if (detailRun.results.length > 0) {
     try {
-      detail = await askModel(CONTACT_SCALE_PROMPT,
-        `Company: ${name}\nDomain: ${domain}\nIndustry: ${identityFields.industry.value}\nICP: ${icpBrief}\n\nResults:\n${JSON.stringify(toContext(detailRun.results))}`
+      detail = await askModel(DETAIL_PROMPT,
+        `Company: ${name}\nDomain: ${domain}\nIndustry: ${identityFields.industry.value}\nBusiness type: ${identity.business_type || 'unknown'}\nICP: ${icpBrief}\n\nResults:\n${JSON.stringify(toContext(detailRun.results))}`
       );
     } catch (err) {
       base.search_logs.push({ name: 'detail_ai', error: err.message });
@@ -330,8 +354,8 @@ async function researchCandidate(candidate, icp, budget) {
 
   const detailFields = sanitizeFindings(
     detail,
-    ['business_email', 'phone', 'employee_count', 'employee_count_range'],
-    allUrls, domain, name
+    ['business_email', 'phone', 'key_clients', 'employee_count_range', 'founded_year'],
+    allUrls
   );
 
   if (detailFields.business_email.value &&
@@ -366,13 +390,20 @@ async function researchCandidate(candidate, icp, budget) {
   };
 
   const hasContact = Boolean(findings.business_email.value || findings.phone.value);
-  const hasScale = Boolean(findings.employee_count.value || findings.employee_count_range.value);
+  const hasServices = Array.isArray(findings.service_lines.value) && findings.service_lines.value.length > 0;
+  const hasClients = Array.isArray(findings.key_clients.value) && findings.key_clients.value.length > 0;
 
   let status = 'partial';
-  if (hasContact && hasScale && evidence.length > 0) status = 'completed';
-  else if (!hasContact && !hasScale) status = 'needs_more_research';
+  if (hasContact && hasServices && evidence.length > 0) status = 'completed';
+  else if (!hasContact && !hasServices) status = 'needs_more_research';
 
-  return { ...base, research_status: status, business_type: identity.business_type || null, findings };
+  return {
+    ...base,
+    research_status: status,
+    business_type: identity.business_type || null,
+    has_clients: hasClients,
+    findings
+  };
 }
 
 async function runWithConcurrency(items, worker, limit) {
@@ -444,6 +475,10 @@ class DeepResearcher {
         return acc;
       }, {});
 
+    const withServices = dossiers.filter(d => Array.isArray(d.findings?.service_lines?.value) && d.findings.service_lines.value.length).length;
+    const withClients = dossiers.filter(d => Array.isArray(d.findings?.key_clients?.value) && d.findings.key_clients.value.length).length;
+    const withTeamSize = dossiers.filter(d => d.findings?.employee_count_range?.value).length;
+
     const summary = {
       input_candidates: batch.length,
       completed: count('completed'),
@@ -451,6 +486,9 @@ class DeepResearcher {
       needs_more_research: count('needs_more_research'),
       rejected: count('rejected'),
       failed: count('failed'),
+      service_lines_found: withServices,
+      key_clients_found: withClients,
+      team_size_metadata_found: withTeamSize,
       rejection_reasons: rejectionReasons,
       credits_spent_total: budget.spent
     };
