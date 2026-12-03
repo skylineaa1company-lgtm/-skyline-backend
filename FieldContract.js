@@ -1,29 +1,30 @@
 // FieldContract.js
-// v5 — Field swap + outreach_angle.
+// v5.1 — Field swap + outreach_angle + decision_maker_title restored.
 //
-// REMOVED (were the three highest-failure gates):
+// REMOVED (were the highest-failure gates):
 //   employee_count_range      -> service_lines
 //   employee_count_estimate   -> key_clients
 //   decision_maker_linkedin   -> decision_maker_profile_url
 //
-// ADDED: outreach_angle (derived, 25th field)
+// ADDED: outreach_angle (derived bonus field)
+// RESTORED: decision_maker_title (was dropped in error in v5)
 //
-// Team size is DEMOTED to optional metadata. Captured when cheap, rendered when
-// present, never gates delivery. Lives outside CONTRACT_FIELDS.
+// Team size, founded year, and LinkedIn URL are DEMOTED to optional metadata.
+// Captured when cheap, rendered when present, never gate delivery.
 //
-// Density tiers unchanged in shape:
-//   dense  (>=30 candidates): all 11 sourced required
-//   medium (15-29):           9/11 — key_clients + decision_maker_profile_url relaxed
-//   thin   (<15):             6/11 — also growth_signal, DM name, DM title relaxed
+// Density tiers:
+//   dense  (>=30 candidates): 12/12 sourced required
+//   medium (15-29):           10/12 — key_clients + decision_maker_profile_url relaxed
+//   thin   (<15):              7/12 — also growth_signal, DM name, DM title relaxed
 //
 // Nothing fabricated. Relaxed fields carry 'not_available_in_market'.
-// 25 fields total: 11 sourced, 14 derived.
+// 26 fields total: 12 sourced, 14 derived.
 
 'use strict';
 
-const CONTRACT_VERSION = 'v5';
+const CONTRACT_VERSION = 'v5.1';
 
-// ── 11 SOURCED fields: real value + source_url required ──
+// ── 12 SOURCED fields: real value + source_url required ──
 const SOURCED_FIELDS = [
   'company_name',
   'industry',
@@ -36,21 +37,6 @@ const SOURCED_FIELDS = [
   'phone_number',
   'decision_maker_name',
   'decision_maker_title',
-  'decision_maker_profile_url'
-].slice(0, 11); // guard: exactly 11
-
-// Explicit list (the slice above is a safety net, this is the source of truth)
-const SOURCED_FIELDS_FINAL = [
-  'company_name',
-  'industry',
-  'city',
-  'country',
-  'service_lines',
-  'key_clients',
-  'growth_signal',
-  'business_email',
-  'phone_number',
-  'decision_maker_name',
   'decision_maker_profile_url'
 ];
 
@@ -72,7 +58,7 @@ const DERIVED_FIELDS = [
   'last_verified'
 ];
 
-const CONTRACT_FIELDS = [...SOURCED_FIELDS_FINAL, ...DERIVED_FIELDS];
+const CONTRACT_FIELDS = [...SOURCED_FIELDS, ...DERIVED_FIELDS];
 
 // ── Optional metadata: captured when available, NEVER gates delivery ──
 const OPTIONAL_METADATA_FIELDS = [
@@ -85,6 +71,7 @@ const OPTIONAL_METADATA_FIELDS = [
 
 const SOURCED_OK_STATUSES = ['verified', 'range_only', 'named_verified', 'role_based'];
 const EMAIL_OK_STATUSES = ['verified', 'named_verified', 'role_based'];
+const PROFILE_URL_OK_STATUSES = ['verified'];
 
 // decision_maker_profile_url accepts tiered proof.
 const PROFILE_PROOF_TIERS = {
@@ -96,16 +83,14 @@ const PROFILE_PROOF_TIERS = {
   company_team_page: {
     rank: 2,
     label: 'Company team page',
-    test: null // validated by domain match against company_domain
+    test: null
   },
   third_party: {
     rank: 3,
     label: 'Press / speaker / byline',
-    test: null // any valid http(s) URL that names the person
+    test: null
   }
 };
-
-const PROFILE_URL_OK_STATUSES = ['verified'];
 
 const PLACEHOLDER_VALUES = new Set([
   'not publicly available', 'not_publicly_available',
@@ -122,15 +107,16 @@ const ROLE_PREFIXES = new Set([
 ]);
 
 // ── Density tiers ──
+// Always required regardless of tier (7 fields).
 const CORE_SOURCED_FIELDS = [
   'company_name', 'industry', 'city', 'country',
-  'business_email', 'phone_number'
+  'service_lines', 'business_email', 'phone_number'
 ];
 
-// Medium tier relaxes the two hardest-to-source new fields.
+// Medium tier relaxes the two hardest-to-source fields (10/12 required).
 const MEDIUM_RELAXED_FIELDS = ['key_clients', 'decision_maker_profile_url'];
 
-// Thin tier additionally relaxes growth signal and DM identity.
+// Thin tier additionally relaxes growth signal and DM identity (7/12 required).
 const THIN_RELAXED_FIELDS = [
   'growth_signal',
   'decision_maker_name',
@@ -146,11 +132,11 @@ function getDensityTier(candidateCount) {
 function getRequiredSourcedFields(tier) {
   switch (tier) {
     case 'dense':
-      return [...SOURCED_FIELDS_FINAL];
+      return [...SOURCED_FIELDS];
     case 'medium':
-      return SOURCED_FIELDS_FINAL.filter(f => !MEDIUM_RELAXED_FIELDS.includes(f));
+      return SOURCED_FIELDS.filter(f => !MEDIUM_RELAXED_FIELDS.includes(f));
     case 'thin':
-      return SOURCED_FIELDS_FINAL.filter(f =>
+      return SOURCED_FIELDS.filter(f =>
         !MEDIUM_RELAXED_FIELDS.includes(f) && !THIN_RELAXED_FIELDS.includes(f)
       );
     default:
@@ -223,11 +209,14 @@ function classifyProfileProof(url, companyDomain) {
   const cd = String(companyDomain || '').toLowerCase().replace(/^www\./, '');
   if (cd && (host === cd || host.endsWith(`.${cd}`))) return 'company_team_page';
 
+  const badHosts = ['facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'pinterest.com', 'youtube.com'];
+  if (badHosts.some(h => host === h || host.endsWith(`.${h}`))) return null;
+
   return 'third_party';
 }
 
 /**
- * Build the decision_maker_profile_url field with its proof tier recorded.
+ * Build decision_maker_profile_url with its proof tier recorded.
  */
 function profileUrl(value, sourceUrl, companyDomain, confidence = 0.85) {
   const tier = classifyProfileProof(value, companyDomain);
@@ -240,7 +229,6 @@ function profileUrl(value, sourceUrl, companyDomain, confidence = 0.85) {
 
 /**
  * Normalize service_lines into a clean array of strings.
- * Accepts array or comma/newline-delimited string.
  */
 function normalizeServiceLines(input) {
   if (!hasValue(input)) return [];
@@ -265,9 +253,8 @@ function normalizeServiceLines(input) {
 }
 
 /**
- * Normalize key_clients into an array of { name, kind }.
+ * Normalize key_clients into [{ name, kind }].
  * kind: 'client' | 'stockist' | 'retail_partner' | 'press_mention'
- * For product brands, stockists/partners/press are equivalent proof.
  */
 function normalizeKeyClients(input) {
   if (!hasValue(input)) return [];
@@ -318,7 +305,10 @@ function assembleCompany(data = {}) {
     const incoming = data[name];
     if (incoming && typeof incoming === 'object' && 'value' in incoming) {
       if (hasValue(incoming.value)) {
-        meta[name] = makeField(incoming.value, incoming.status, incoming.source_url, incoming.confidence, incoming.derived_from);
+        meta[name] = makeField(
+          incoming.value, incoming.status, incoming.source_url,
+          incoming.confidence, incoming.derived_from
+        );
       }
     } else if (hasValue(incoming)) {
       meta[name] = verified(incoming, null, 0.8);
@@ -367,9 +357,8 @@ function classifyEmail(email) {
 }
 
 /**
- * Validate an outreach_angle. Suppression rule enforced here:
+ * Validate an outreach_angle. Suppression rule:
  * must cite at least 2 fields that actually hold values in this contract.
- * Generic filler is rejected, not delivered.
  */
 function validateOutreachAngle(angleText, citedFields, contract) {
   if (!hasValue(angleText)) return notFound();
@@ -393,7 +382,7 @@ function validateOutreachAngle(angleText, citedFields, contract) {
 function checkDeliverable(contract, candidateCount = 30) {
   const tier = getDensityTier(candidateCount);
   const requiredSourced = getRequiredSourcedFields(tier);
-  const relaxedSourced = SOURCED_FIELDS_FINAL.filter(f => !requiredSourced.includes(f));
+  const relaxedSourced = SOURCED_FIELDS.filter(f => !requiredSourced.includes(f));
 
   const blockingFields = [];
   const reasons = [];
@@ -439,8 +428,7 @@ function checkDeliverable(contract, candidateCount = 30) {
       const u = contract.decision_maker_profile_url;
       if (!u || !hasValue(u.value)) continue;
     }
-    // outreach_angle is suppressed rather than blocking when evidence is thin.
-    // It never blocks delivery — it is a bonus, not a promise.
+    // outreach_angle never blocks — bonus field, suppressed when evidence is thin
     if (name === 'outreach_angle') continue;
 
     const f = contract[name];
@@ -456,7 +444,6 @@ function checkDeliverable(contract, candidateCount = 30) {
     reasons.push('business_email: invalid format');
   }
 
-  // Profile URL must classify into a known proof tier.
   if (requiredSourced.includes('decision_maker_profile_url')) {
     const u = contract.decision_maker_profile_url;
     if (u && hasValue(u.value)) {
@@ -497,14 +484,14 @@ function checkDeliverable(contract, candidateCount = 30) {
 function summarizeCompany(contract) {
   let sourcedFilled = 0, derivedFilled = 0, missing = 0, relaxed = 0;
 
-  for (const name of SOURCED_FIELDS_FINAL) {
+  for (const name of SOURCED_FIELDS) {
     const f = contract[name];
     if (f && f.status === 'not_available_in_market') { relaxed++; continue; }
     if (f && hasValue(f.value) && f.source_url) sourcedFilled++;
     else missing++;
   }
   for (const name of DERIVED_FIELDS) {
-    if (name === 'outreach_angle') continue; // bonus field, not counted against completeness
+    if (name === 'outreach_angle') continue; // bonus, not counted against completeness
     const f = contract[name];
     if (f && hasValue(f.value)) derivedFilled++;
     else missing++;
@@ -519,7 +506,7 @@ function summarizeCompany(contract) {
     total_fields: CONTRACT_FIELDS.length,
     counted_total: countedTotal,
     sourced_filled: sourcedFilled,
-    sourced_total: SOURCED_FIELDS_FINAL.length,
+    sourced_total: SOURCED_FIELDS.length,
     derived_filled: derivedFilled,
     derived_total: DERIVED_FIELDS.length - 1,
     relaxed_fields: relaxed,
@@ -537,7 +524,7 @@ function summarizeCompany(contract) {
 function isLegacyContract(contract) {
   if (!contract || typeof contract !== 'object') return true;
   if (contract.contract_version === CONTRACT_VERSION) return false;
-  if (['v4.2', 'v4.1', 'v4'].includes(contract.contract_version)) return true; // render via legacy path
+  if (['v5', 'v4.2', 'v4.1', 'v4'].includes(contract.contract_version)) return true;
   return 'annual_revenue_range' in contract
     || 'employee_count' in contract
     || 'employee_count_range' in contract
@@ -547,7 +534,7 @@ function isLegacyContract(contract) {
 module.exports = {
   CONTRACT_VERSION,
   CONTRACT_FIELDS,
-  SOURCED_FIELDS: SOURCED_FIELDS_FINAL,
+  SOURCED_FIELDS,
   DERIVED_FIELDS,
   OPTIONAL_METADATA_FIELDS,
   CORE_SOURCED_FIELDS,
