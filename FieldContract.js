@@ -1,28 +1,13 @@
 // FieldContract.js
-// v5.1 — Field swap + outreach_angle + decision_maker_title restored.
-//
-// REMOVED (were the highest-failure gates):
-//   employee_count_range      -> service_lines
-//   employee_count_estimate   -> key_clients
-//   decision_maker_linkedin   -> decision_maker_profile_url
-//
-// ADDED: outreach_angle (derived bonus field)
-// RESTORED: decision_maker_title (was dropped in error in v5)
-//
-// Team size, founded year, and LinkedIn URL are DEMOTED to optional metadata.
-// Captured when cheap, rendered when present, never gate delivery.
-//
-// Density tiers:
-//   dense  (>=30 candidates): 12/12 sourced required
-//   medium (15-29):           10/12 — key_clients + decision_maker_profile_url relaxed
-//   thin   (<15):              7/12 — also growth_signal, DM name, DM title relaxed
-//
-// Nothing fabricated. Relaxed fields carry 'not_available_in_market'.
-// 26 fields total: 12 sourced, 14 derived.
+// v5.2 — Adds 20 zero-cost enrichment fields.
+//   26 contract fields (12 sourced + 14 derived) unchanged.
+//   20 enrichment fields live in ENRICHMENT_FIELDS, outside the gate entirely.
+//   Extracted from homepage head (already fetched), existing findings, or pure derivation.
+//   Never blocks delivery. If extraction fails, field is not_found and nothing breaks.
 
 'use strict';
 
-const CONTRACT_VERSION = 'v5.1';
+const CONTRACT_VERSION = 'v5.2';
 
 // ── 12 SOURCED fields: real value + source_url required ──
 const SOURCED_FIELDS = [
@@ -60,6 +45,33 @@ const DERIVED_FIELDS = [
 
 const CONTRACT_FIELDS = [...SOURCED_FIELDS, ...DERIVED_FIELDS];
 
+// ── 20 ENRICHMENT fields: zero-cost, never gate, always optional ──
+const ENRICHMENT_FIELDS = [
+  // From homepage <head> (parsed from entity check HTML we already fetch)
+  'meta_description',
+  'og_title',
+  'og_description',
+  'twitter_handle',
+  'favicon_url',
+  'canonical_url',
+  'language',
+  'theme_color',
+  // From existing search data already stored in findings/dossier
+  'company_description',
+  'business_type',
+  'icp_match_evidence',
+  'supporting_sources',
+  'research_status',
+  'search_query_matched',
+  // Pure derivation from fields we already have
+  'email_domain_type',
+  'has_phone',
+  'has_decision_maker',
+  'service_line_count',
+  'key_client_count',
+  'data_completeness_pct'
+];
+
 // ── Optional metadata: captured when available, NEVER gates delivery ──
 const OPTIONAL_METADATA_FIELDS = [
   'employee_count_range',
@@ -73,7 +85,6 @@ const SOURCED_OK_STATUSES = ['verified', 'range_only', 'named_verified', 'role_b
 const EMAIL_OK_STATUSES = ['verified', 'named_verified', 'role_based'];
 const PROFILE_URL_OK_STATUSES = ['verified'];
 
-// decision_maker_profile_url accepts tiered proof.
 const PROFILE_PROOF_TIERS = {
   linkedin: {
     rank: 1,
@@ -107,16 +118,13 @@ const ROLE_PREFIXES = new Set([
 ]);
 
 // ── Density tiers ──
-// Always required regardless of tier (7 fields).
 const CORE_SOURCED_FIELDS = [
   'company_name', 'industry', 'city', 'country',
   'service_lines', 'business_email', 'phone_number'
 ];
 
-// Medium tier relaxes the two hardest-to-source fields (10/12 required).
 const MEDIUM_RELAXED_FIELDS = ['key_clients', 'decision_maker_profile_url'];
 
-// Thin tier additionally relaxes growth signal and DM identity (7/12 required).
 const THIN_RELAXED_FIELDS = [
   'growth_signal',
   'decision_maker_name',
@@ -191,10 +199,6 @@ function notAvailableInMarket(fieldName, tier) {
   });
 }
 
-/**
- * Determine which proof tier a decision-maker profile URL satisfies.
- * Returns 'linkedin' | 'company_team_page' | 'third_party' | null
- */
 function classifyProfileProof(url, companyDomain) {
   if (!hasValue(url)) return null;
   const s = String(url).trim();
@@ -215,9 +219,6 @@ function classifyProfileProof(url, companyDomain) {
   return 'third_party';
 }
 
-/**
- * Build decision_maker_profile_url with its proof tier recorded.
- */
 function profileUrl(value, sourceUrl, companyDomain, confidence = 0.85) {
   const tier = classifyProfileProof(value, companyDomain);
   if (!tier) return notFound();
@@ -227,9 +228,6 @@ function profileUrl(value, sourceUrl, companyDomain, confidence = 0.85) {
   return makeField(value, 'verified', sourceUrl || value, conf, { proof_tier: tier });
 }
 
-/**
- * Normalize service_lines into a clean array of strings.
- */
 function normalizeServiceLines(input) {
   if (!hasValue(input)) return [];
   let arr = [];
@@ -252,10 +250,6 @@ function normalizeServiceLines(input) {
   return out;
 }
 
-/**
- * Normalize key_clients into [{ name, kind }].
- * kind: 'client' | 'stockist' | 'retail_partner' | 'press_mention'
- */
 function normalizeKeyClients(input) {
   if (!hasValue(input)) return [];
   const arr = Array.isArray(input) ? input : (typeof input === 'string' ? input.split(/[,\n;|]/) : []);
@@ -281,6 +275,96 @@ function normalizeKeyClients(input) {
   return out;
 }
 
+/**
+ * Parse enrichment fields from the homepage <head> HTML.
+ * This HTML is already fetched by fetchEntitySignal — zero additional requests.
+ */
+function parseHeadEnrichment(headHtml, website) {
+  if (!headHtml || typeof headHtml !== 'string') return {};
+  const lower = headHtml.toLowerCase();
+  const out = {};
+
+  const metaContent = (name) => {
+    const re = new RegExp(`<meta[^>]+(?:name|property)=["']${name}["'][^>]+content=["']([^"']*)["']`, 'i');
+    const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+(?:name|property)=["']${name}["']`, 'i');
+    const m = headHtml.match(re) || headHtml.match(re2);
+    return m ? m[1].trim() : null;
+  };
+
+  const linkHref = (rel) => {
+    const re = new RegExp(`<link[^>]+rel=["']${rel}["'][^>]+href=["']([^"']*)["']`, 'i');
+    const re2 = new RegExp(`<link[^>]+href=["']([^"']*)["'][^>]+rel=["']${rel}["']`, 'i');
+    const m = headHtml.match(re) || headHtml.match(re2);
+    return m ? m[1].trim() : null;
+  };
+
+  out.meta_description = metaContent('description');
+  out.og_title = metaContent('og:title');
+  out.og_description = metaContent('og:description');
+  out.twitter_handle = metaContent('twitter:site');
+  out.theme_color = metaContent('theme-color');
+  out.canonical_url = linkHref('canonical');
+  out.favicon_url = linkHref('icon') || linkHref('shortcut icon');
+
+  // Language from <html lang="...">
+  const langMatch = headHtml.match(/<html[^>]+lang=["']([^"']+)["']/i);
+  out.language = langMatch ? langMatch[1].trim() : null;
+
+  // Resolve relative URLs against website
+  if (out.favicon_url && !out.favicon_url.startsWith('http')) {
+    try { out.favicon_url = new URL(out.favicon_url, website).href; } catch {}
+  }
+  if (out.canonical_url && !out.canonical_url.startsWith('http')) {
+    try { out.canonical_url = new URL(out.canonical_url, website).href; } catch {}
+  }
+
+  return out;
+}
+
+/**
+ * Derive computed enrichment fields from the assembled contract.
+ */
+function deriveEnrichment(contract) {
+  const out = {};
+
+  // email_domain_type
+  const email = contract.business_email?.value;
+  const domain = contract.company_domain?.value;
+  if (email && domain) {
+    const emailDomain = String(email).split('@')[1]?.toLowerCase();
+    const companyDomain = String(domain).toLowerCase().replace(/^www\./, '');
+    if (emailDomain === companyDomain) out.email_domain_type = 'on_domain';
+    else if (emailDomain && emailDomain.endsWith(`.${companyDomain}`)) out.email_domain_type = 'subdomain';
+    else out.email_domain_type = 'third_party';
+  }
+
+  // has_phone
+  out.has_phone = hasValue(contract.phone_number?.value);
+
+  // has_decision_maker
+  out.has_decision_maker = hasValue(contract.decision_maker_name?.value);
+
+  // service_line_count
+  const sl = contract.service_lines?.value;
+  out.service_line_count = Array.isArray(sl) ? sl.length : 0;
+
+  // key_client_count
+  const kc = contract.key_clients?.value;
+  out.key_client_count = Array.isArray(kc) ? kc.length : 0;
+
+  // data_completeness_pct
+  let filled = 0;
+  for (const name of CONTRACT_FIELDS) {
+    if (name === 'outreach_angle') continue; // bonus, not counted
+    const f = contract[name];
+    if (f && hasValue(f.value)) filled++;
+  }
+  const total = CONTRACT_FIELDS.length - 1; // exclude outreach_angle
+  out.data_completeness_pct = total > 0 ? Math.round((filled / total) * 100) : 0;
+
+  return out;
+}
+
 function assembleCompany(data = {}) {
   const company = {};
   for (const name of CONTRACT_FIELDS) {
@@ -299,7 +383,7 @@ function assembleCompany(data = {}) {
     }
   }
 
-  // Optional metadata rides alongside, outside the gate.
+  // Optional metadata
   const meta = {};
   for (const name of OPTIONAL_METADATA_FIELDS) {
     const incoming = data[name];
@@ -315,6 +399,24 @@ function assembleCompany(data = {}) {
     }
   }
   company.optional_metadata = meta;
+
+  // Enrichment fields — assembled after contract so derivations can read it
+  const enrichment = {};
+  for (const name of ENRICHMENT_FIELDS) {
+    const incoming = data[name];
+    if (incoming && typeof incoming === 'object' && 'value' in incoming) {
+      enrichment[name] = makeField(
+        incoming.value, incoming.status, incoming.source_url,
+        incoming.confidence, incoming.derived_from
+      );
+    } else if (hasValue(incoming)) {
+      enrichment[name] = derived(incoming, { method: 'enrichment_extraction' });
+    } else {
+      enrichment[name] = notFound();
+    }
+  }
+  company.enrichment = enrichment;
+
   company.contract_version = CONTRACT_VERSION;
   return company;
 }
@@ -356,10 +458,6 @@ function classifyEmail(email) {
   return ROLE_PREFIXES.has(local) ? 'role_based' : 'named_verified';
 }
 
-/**
- * Validate an outreach_angle. Suppression rule:
- * must cite at least 2 fields that actually hold values in this contract.
- */
 function validateOutreachAngle(angleText, citedFields, contract) {
   if (!hasValue(angleText)) return notFound();
   const text = String(angleText).trim();
@@ -418,17 +516,14 @@ function checkDeliverable(contract, candidateCount = 30) {
   }
 
   for (const name of DERIVED_FIELDS) {
-    // seniority only required when a title exists
     if (name === 'decision_maker_seniority') {
       const t = contract.decision_maker_title;
       if (!t || !hasValue(t.value)) continue;
     }
-    // proof tier only required when a profile URL exists
     if (name === 'decision_maker_proof_tier') {
       const u = contract.decision_maker_profile_url;
       if (!u || !hasValue(u.value)) continue;
     }
-    // outreach_angle never blocks — bonus field, suppressed when evidence is thin
     if (name === 'outreach_angle') continue;
 
     const f = contract[name];
@@ -491,15 +586,16 @@ function summarizeCompany(contract) {
     else missing++;
   }
   for (const name of DERIVED_FIELDS) {
-    if (name === 'outreach_angle') continue; // bonus, not counted against completeness
+    if (name === 'outreach_angle') continue;
     const f = contract[name];
     if (f && hasValue(f.value)) derivedFilled++;
     else missing++;
   }
 
-  const countedTotal = CONTRACT_FIELDS.length - 1; // exclude outreach_angle
+  const countedTotal = CONTRACT_FIELDS.length - 1;
   const filled = sourcedFilled + derivedFilled;
   const metaCount = Object.keys(contract.optional_metadata || {}).length;
+  const enrichmentFilled = Object.values(contract.enrichment || {}).filter(f => hasValue(f?.value)).length;
 
   return {
     contract_version: CONTRACT_VERSION,
@@ -513,6 +609,8 @@ function summarizeCompany(contract) {
     filled_fields: filled,
     missing_fields: missing,
     optional_metadata_count: metaCount,
+    enrichment_filled: enrichmentFilled,
+    enrichment_total: ENRICHMENT_FIELDS.length,
     has_outreach_angle: hasValue(contract.outreach_angle?.value),
     verifiedFields: sourcedFilled,
     rangeOnlyFields: 0,
@@ -524,7 +622,7 @@ function summarizeCompany(contract) {
 function isLegacyContract(contract) {
   if (!contract || typeof contract !== 'object') return true;
   if (contract.contract_version === CONTRACT_VERSION) return false;
-  if (['v5', 'v4.2', 'v4.1', 'v4'].includes(contract.contract_version)) return true;
+  if (['v5.1', 'v5', 'v4.2', 'v4.1', 'v4'].includes(contract.contract_version)) return true;
   return 'annual_revenue_range' in contract
     || 'employee_count' in contract
     || 'employee_count_range' in contract
@@ -536,6 +634,7 @@ module.exports = {
   CONTRACT_FIELDS,
   SOURCED_FIELDS,
   DERIVED_FIELDS,
+  ENRICHMENT_FIELDS,
   OPTIONAL_METADATA_FIELDS,
   CORE_SOURCED_FIELDS,
   MEDIUM_RELAXED_FIELDS,
@@ -559,6 +658,8 @@ module.exports = {
   profileUrl,
   normalizeServiceLines,
   normalizeKeyClients,
+  parseHeadEnrichment,
+  deriveEnrichment,
   deriveSeniority,
   deriveProofTier,
   classifyEmail,
