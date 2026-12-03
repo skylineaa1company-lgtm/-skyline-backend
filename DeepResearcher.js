@@ -1,9 +1,7 @@
 // DeepResearcher.js
-// v7 — Field swap for contract v5.
-//   - Extracts service_lines + key_clients (replacing employee fields as gates)
-//   - Team size captured into optional_metadata, never gates delivery
-//   - Scale query rewritten: no literal OR tokens, targets about/clutch/careers pages
-//   - key_clients accepts stockists/retail partners/press for product brands
+// v7.1 — Passes homepage head HTML into findings for zero-cost enrichment extraction.
+//   fetchEntitySignal now returns the raw head HTML alongside the business signals.
+//   No new searches, no new credits, no prompt changes.
 'use strict';
 
 const OpenAI = require('openai');
@@ -130,6 +128,11 @@ function sanitizeFindings(raw, keys, allowedUrls) {
   return out;
 }
 
+/**
+ * v7.1: Now returns headHtml alongside signals so ProfileBuilder can parse
+ * meta tags, og tags, twitter handle, favicon, canonical, language, theme color.
+ * Zero additional HTTP requests — this HTML was already fetched.
+ */
 async function fetchEntitySignal(url) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ENTITY_FETCH_TIMEOUT_MS);
@@ -137,10 +140,10 @@ async function fetchEntitySignal(url) {
     const res = await fetch(url, {
       method: 'GET',
       redirect: 'follow',
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineResearch/7.0)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineResearch/7.1)' },
       signal: controller.signal
     });
-    if (!res.ok) return { ok: false, reason: `http_${res.status}` };
+    if (!res.ok) return { ok: false, reason: `http_${res.status}`, headHtml: null };
 
     const reader = res.body?.getReader();
     let head = '';
@@ -162,14 +165,14 @@ async function fetchEntitySignal(url) {
     const title = lower.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() || '';
 
     if (NON_BUSINESS_SIGNALS.some(s => title.includes(s))) {
-      return { ok: false, reason: 'non_business_title', title };
+      return { ok: false, reason: 'non_business_title', title, headHtml: head };
     }
     const hits = BUSINESS_SIGNALS.filter(s => lower.includes(s)).length;
-    if (hits < 2) return { ok: false, reason: 'no_business_navigation', title };
+    if (hits < 2) return { ok: false, reason: 'no_business_navigation', title, headHtml: head };
 
-    return { ok: true, title, signalCount: hits };
+    return { ok: true, title, signalCount: hits, headHtml: head };
   } catch {
-    return { ok: false, reason: 'unreachable' };
+    return { ok: false, reason: 'unreachable', headHtml: null };
   } finally {
     clearTimeout(timer);
   }
@@ -232,7 +235,7 @@ async function researchCandidate(candidate, icp, budget) {
     return { ...base, research_status: 'failed', failure_reason: 'missing_domain', findings: null };
   }
 
-  // GATE 0: free entity check
+  // GATE 0: free entity check — now also captures headHtml for enrichment
   const entity = await fetchEntitySignal(website);
   if (!entity.ok) {
     return {
@@ -291,6 +294,7 @@ async function researchCandidate(candidate, icp, budget) {
       research_status: 'partial',
       failure_reason: 'weak_identity',
       business_type: identity.business_type || null,
+      homepage_head_html: entity.headHtml,
       findings: {
         ...identityFields,
         is_valid_marketing_agency: identity.is_operating_business !== false,
@@ -306,6 +310,7 @@ async function researchCandidate(candidate, icp, budget) {
       ...base,
       research_status: 'partial',
       failure_reason: 'budget_exhausted_after_identity',
+      homepage_head_html: entity.headHtml,
       findings: {
         ...identityFields,
         is_valid_marketing_agency: true,
@@ -318,8 +323,7 @@ async function researchCandidate(candidate, icp, budget) {
 
   const isProduct = ['product_brand', 'retailer', 'manufacturer'].includes(identity.business_type);
 
-  // GATE 2: contact + client evidence, 2 credits.
-  // Queries rewritten: no literal OR tokens, specific page-type targeting.
+  // GATE 2: contact + client evidence, 2 credits
   const detailRun = await runQueries([
     {
       name: 'contact',
@@ -402,6 +406,7 @@ async function researchCandidate(candidate, icp, budget) {
     research_status: status,
     business_type: identity.business_type || null,
     has_clients: hasClients,
+    homepage_head_html: entity.headHtml,
     findings
   };
 }
@@ -478,6 +483,7 @@ class DeepResearcher {
     const withServices = dossiers.filter(d => Array.isArray(d.findings?.service_lines?.value) && d.findings.service_lines.value.length).length;
     const withClients = dossiers.filter(d => Array.isArray(d.findings?.key_clients?.value) && d.findings.key_clients.value.length).length;
     const withTeamSize = dossiers.filter(d => d.findings?.employee_count_range?.value).length;
+    const withHeadHtml = dossiers.filter(d => d.homepage_head_html).length;
 
     const summary = {
       input_candidates: batch.length,
@@ -489,6 +495,7 @@ class DeepResearcher {
       service_lines_found: withServices,
       key_clients_found: withClients,
       team_size_metadata_found: withTeamSize,
+      homepage_head_captured: withHeadHtml,
       rejection_reasons: rejectionReasons,
       credits_spent_total: budget.spent
     };
