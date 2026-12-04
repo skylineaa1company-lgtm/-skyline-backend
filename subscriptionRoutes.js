@@ -1,6 +1,6 @@
 // ============================================================
 // subscriptionRoutes.js
-// Exposes current user's subscription info + search usage
+// Exposes current user's subscription info + CREDIT usage
 // ============================================================
 
 const express = require('express');
@@ -48,14 +48,14 @@ router.get('/me', async (req, res) => {
             (!user.subscriptionEndDate || new Date(user.subscriptionEndDate) > new Date())
         );
 
-        // ✅ Search usage — same shape the SSE stream sends
-        const state = user.getSearchState();
+        // ✅ Credit usage — same shape the SSE stream sends
+        const state = user.getCreditState();
 
         // Persist a lazy month rollover so the counter stays accurate
-        if (state.used !== user.searchesUsed ||
-            String(state.periodStart) !== String(user.searchPeriodStart)) {
-            user.searchesUsed = state.used;
-            user.searchPeriodStart = state.periodStart;
+        if (state.used !== user.creditsUsed ||
+            String(state.periodStart) !== String(user.creditPeriodStart)) {
+            user.creditsUsed = state.used;
+            user.creditPeriodStart = state.periodStart;
             await user.save();
         }
 
@@ -71,10 +71,10 @@ router.get('/me', async (req, res) => {
                 : [],
             usage: {
                 tier: state.tier,
-                searchesUsed: state.used,
-                searchLimit: state.limit,
+                creditsUsed: state.used,       // Renamed from searchesUsed
+                creditLimit: state.limit,      // Renamed from searchLimit
                 remaining: state.totalRemaining,
-                bonusSearches: state.packRemaining,
+                bonusCredits: state.packRemaining, // Renamed from bonusSearches
                 resetsAt: state.resetsAt,
                 packExpired: state.packExpired,
                 bonusExpiresAt: state.bonusExpiresAt
