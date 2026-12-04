@@ -1,6 +1,7 @@
 // Free.js
-// v4.1 Orchestrator — Density-aware zero-tolerance pipeline.
-// Layers: Validate → ICP → Plan → Discover → AdaptiveDiscover → SmokeTest
+// v4.2 Orchestrator — Credit-Capped Pipeline.
+// Reads req.creditBudget to limit discovery target.
+// Layers: Validate → ICP → Plan → Discover(capped) → Adaptive → SmokeTest
 //         → DeepResearch(funnel) → ContactRescue → GrowthSignalHunter
 //         → ProfileBuild(+Repair) → Validation+Backfill → Deliver
 'use strict';
@@ -26,7 +27,8 @@ const Lead = require('./Lead');
 const BudgetGuard = require('./BudgetGuard');
 const SearchHistory = require('./SearchHistory');
 
-const MAX_SEARCH_CREDITS = 280;
+const MAX_SEARCH_CREDITS = 280; // Internal API cost ceiling per search run
+const DEFAULT_TARGET = 10;      // Fallback if no budget passed
 
 const budgetGuard = new BudgetGuard(50);
 
@@ -40,7 +42,7 @@ const jobRepository = {
   createJob: async (job) =>
     await SearchJob.findOneAndUpdate(
       { jobId: job.jobId },
-      { $set: { jobId: job.jobId, userId: job.userId, query: job.query, planId: job.planId, status: job.status, pipelineVersion: 'v4.1', schemaVersion: 'v4', createdAt: job.createdAt, updatedAt: new Date() } },
+      { $set: { jobId: job.jobId, userId: job.userId, query: job.query, planId: job.planId, status: job.status, pipelineVersion: 'v4.2', schemaVersion: 'v4', createdAt: job.createdAt, updatedAt: new Date() } },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     ),
   updateJobStatus: async (jobId, status) => {
@@ -77,10 +79,22 @@ function isLayerSuccess(result) {
   return ['ready', 'complete', 'completed', 'discovery_complete', 'smoke_test_complete', 'research_complete', 'rescue_complete', 'profile_building_complete', 'validation_complete', 'delivery_complete'].includes(result?.status);
 }
 
-async function generateFreeResponse(message, history, userProfile, onProgress, options = {}, onStage = () => {}, userId = null, query = null) {
+async function generateFreeResponse(message, history, userProfile, onProgress, options = {}, onStage = () => {}, userId = null, query = null, creditBudget = null) {
   let jobId = null;
   let budget = null;
   const progressEmitter = new ProgressEmitter(onProgress);
+
+  // ── DETERMINE TARGET COUNT FROM CREDIT BUDGET ──
+  // If creditBudget is provided (from searchLimits.js), use it.
+  // Otherwise fallback to default 10 (for internal/test calls).
+  const targetCompanies = creditBudget != null ? creditBudget : DEFAULT_TARGET;
+  
+  // Safety: Never exceed hard cap of 10 in a single run
+  const effectiveTarget = Math.min(targetCompanies, 10);
+
+  if (effectiveTarget <= 0) {
+     return { reply: 'Insufficient credits to start a search.', meta: { status: 'blocked', jobId: null } };
+  }
 
   const persistBudget = async () => {
     if (jobId && budget) {
@@ -114,25 +128,48 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     if (!isLayerSuccess(planResult)) { await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed(planResult.message); return { reply: planResult.message || 'Search plan failed.', meta: { status: planResult.status, code: planResult.code, jobId } }; }
     progressEmitter.planReady(planResult.plan?.queries?.length || 10);
 
-    // ── LAYER 4: DISCOVERY ──
-    const discoveryResult = await DiscoveryEngine.discover({ ...jobData, icp, searchPlan: planResult.plan }, { searchJobRepository: jobRepository, budget });
-    if (!isLayerSuccess(discoveryResult) || discoveryResult.code === 'NO_CANDIDATES_FOUND') { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('No candidates found.'); return { reply: 'No matching companies found. Try a broader search.', meta: { status: 'no_candidates', jobId } }; }
+    // ── LAYER 4: DISCOVERY (CAPPED BY CREDIT BUDGET) ──
+    // Pass effectiveTarget to DiscoveryEngine so it stops looking after finding enough candidates
+    const discoveryResult = await DiscoveryEngine.discover(
+      { ...jobData, icp, searchPlan: planResult.plan }, 
+      { searchJobRepository: jobRepository, budget, targetCount: effectiveTarget }
+    );
+    
+    if (!isLayerSuccess(discoveryResult) || discoveryResult.code === 'NO_CANDIDATES_FOUND') { 
+      await persistBudget(); 
+      await jobRepository.updateJobStatus(jobId, 'failed'); 
+      progressEmitter.failed('No candidates found.'); 
+      return { reply: 'No matching companies found. Try a broader search.', meta: { status: 'no_candidates', jobId } }; 
+    }
     progressEmitter.discoveryComplete(discoveryResult.candidateCount || 0);
 
     // ── LAYER 4.5: ADAPTIVE DISCOVERY ──
+    // Only run adaptive if we haven't hit the target yet AND have budget left
     const jobAfterDiscovery = await getJob(jobId);
-    try {
-      const adaptiveResult = await AdaptiveDiscovery.run(jobAfterDiscovery, { searchJobRepository: jobRepository, budget });
-      if (adaptiveResult.adapted) console.log('[Pipeline] Adaptive discovery added:', adaptiveResult.newCandidatesAdded);
-    } catch (err) { console.warn('[Pipeline] Adaptive discovery failed, continuing:', err.message); }
+    const currentCandidates = jobAfterDiscovery.discoveryResult?.candidateCount || 0;
+    
+    if (currentCandidates < effectiveTarget) {
+      try {
+        const adaptiveResult = await AdaptiveDiscovery.run(jobAfterDiscovery, { searchJobRepository: jobRepository, budget, targetCount: effectiveTarget });
+        if (adaptiveResult.adapted) console.log('[Pipeline] Adaptive discovery added:', adaptiveResult.newCandidatesAdded);
+      } catch (err) { console.warn('[Pipeline] Adaptive discovery failed, continuing:', err.message); }
+    }
 
     // ── LAYER 5: SMOKE TEST ──
     const jobAfterAdaptive = await getJob(jobId);
     const smokeResult = await SmokeTest.run(jobAfterAdaptive, { searchJobRepository: jobRepository });
-    if (!isLayerSuccess(smokeResult) || smokeResult.shortlistedCount === 0) { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('No live sites passed verification.'); return { reply: 'No live company websites found.', meta: { status: 'no_candidates', jobId } }; }
+    if (!isLayerSuccess(smokeResult) || smokeResult.shortlistedCount === 0) { 
+      await persistBudget(); 
+      await jobRepository.updateJobStatus(jobId, 'failed'); 
+      progressEmitter.failed('No live sites passed verification.'); 
+      return { reply: 'No live company websites found.', meta: { status: 'no_candidates', jobId } }; 
+    }
 
     // ── LAYER 6: CORE PROFILING ──
     const jobAfterSmoke = await getJob(jobId);
+    // DeepResearcher processes shortlisted candidates. 
+    // Note: We don't cap DeepResearcher directly here because SmokeTest already filtered down to viable sites.
+    // But we ensure ProfileBuilder/Validation respects the final delivery count.
     const researchResult = await DeepResearcher.research({ ...jobAfterSmoke, icp }, { searchJobRepository: jobRepository, budget });
     if (!isLayerSuccess(researchResult)) { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('Deep research failed.'); return { reply: 'Deep research failed.', meta: { status: researchResult.status, jobId } }; }
     progressEmitter.researchComplete(researchResult.completedCount || 0, 0);
@@ -149,28 +186,52 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
 
     // ── LAYER 9: ZERO-TOLERANCE VALIDATION + BACKFILL ──
     const jobAfterProfiles = await getJob(jobId);
-    const validationResult = await ValidationScoringEngine.validate({ ...jobAfterProfiles, icp, userId, requestedCompanyCount: 10 }, { searchJobRepository: jobRepository, budget });
+    // Pass effectiveTarget to Validation so it knows exactly how many to aim for
+    const validationResult = await ValidationScoringEngine.validate(
+      { ...jobAfterProfiles, icp, userId, requestedCompanyCount: effectiveTarget }, 
+      { searchJobRepository: jobRepository, budget }
+    );
     if (!isLayerSuccess(validationResult)) { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('Validation failed.'); return { reply: 'Validation failed.', meta: { status: validationResult.status, jobId } }; }
 
     // ── LAYER 10: DELIVERY ──
     const jobAfterValidation = await getJob(jobId);
-    const deliveryResult = await DeliveryEngine.deliver({ ...jobAfterValidation, icp, userId, query: searchBrief, requestedCompanyCount: 10, searchCreditsUsed: budget.spent }, { leadRepository });
+    const deliveryResult = await DeliveryEngine.deliver(
+      { ...jobAfterValidation, icp, userId, query: searchBrief, requestedCompanyCount: effectiveTarget, searchCreditsUsed: budget.spent }, 
+      { leadRepository }
+    );
     if (!isLayerSuccess(deliveryResult)) { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('Delivery failed.'); return { reply: 'Delivery failed.', meta: { status: deliveryResult.status, jobId } }; }
 
     await persistBudget();
     await jobRepository.updateJobStatus(jobId, 'completed');
 
-    console.log('[Pipeline] Completed:', jobId, { creditsSpent: budget.spent, creditsMax: MAX_SEARCH_CREDITS, delivered: deliveryResult.companiesDelivered });
+    console.log('[Pipeline] Completed:', jobId, { 
+      apiCreditsSpent: budget.spent, 
+      apiCreditsMax: MAX_SEARCH_CREDITS, 
+      userCreditsTarget: effectiveTarget,
+      delivered: deliveryResult.companiesDelivered 
+    });
 
     const deliveredCompanies = deliveryResult.result?.companies || [];
     progressEmitter.deliveryComplete(deliveredCompanies.length, deliveredCompanies);
 
     const { companiesDelivered, companiesRequested, deliveryStatus, leadId } = deliveryResult;
     const reply = deliveryStatus === 'completed'
-      ? `✅ Search complete. Delivered ${companiesDelivered} verified companies (${budget.spent}/${MAX_SEARCH_CREDITS} credits used).`
-      : `✅ Search complete. Delivered ${companiesDelivered} of ${companiesRequested} companies meeting quality standard (${budget.spent}/${MAX_SEARCH_CREDITS} credits used).`;
+      ? `✅ Search complete. Delivered ${companiesDelivered} verified companies.`
+      : `✅ Search complete. Delivered ${companiesDelivered} of ${companiesRequested} companies meeting quality standard.`;
 
-    return { reply, meta: { status: 'completed', jobId, leadId, deliveryStatus, companiesDelivered, companiesRequested, searchCreditsUsed: budget.spent, nextStep: 'View saved companies or download CSV.' } };
+    return { 
+      reply, 
+      meta: { 
+        status: 'completed', 
+        jobId, 
+        leadId, 
+        deliveryStatus, 
+        companiesDelivered, 
+        companiesRequested, 
+        searchCreditsUsed: budget.spent, 
+        nextStep: 'View saved companies or download CSV.' 
+      } 
+    };
 
   } catch (error) {
     console.error('[Orchestrator] Pipeline failed:', { jobId, message: error?.message, stack: error?.stack });
