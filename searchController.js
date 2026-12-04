@@ -13,13 +13,13 @@ function buildSearchMessage(query, locations, industries, sizes) {
 }
 
 /**
- * ✅ NEW: Charge one search against the user's allowance.
+ * ✅ NEW: Charge N credits based on actual companies delivered.
  * Called ONLY after a search is confirmed completed.
- * Reuses req.searchUser attached by enforceSearchLimit to avoid a second read.
- * Never throws — a billing hiccup must not break a successful search response.
  */
-async function chargeSearch(req) {
+async function chargeCredits(req, companyCount) {
     try {
+        if (!companyCount || companyCount <= 0) return null; // No charge for failed/empty searches
+
         let user = req.searchUser || null;
 
         if (!user) {
@@ -29,18 +29,19 @@ async function chargeSearch(req) {
             if (!user) return null;
         }
 
-        const consumed = user.consumeSearch();
+        // Deduct exact number of credits
+        const consumed = user.consumeCredits(companyCount);
         if (!consumed) {
-            console.warn('[chargeSearch] no allowance left at completion — not charging');
-            return null;
+            console.warn('[chargeCredits] insufficient credits at completion — partial deduction applied');
         }
 
         await user.save();
-        const state = user.getSearchState();
-        console.log(`[chargeSearch] user=${user._id} tier=${state.tier} used=${state.used}/${state.limit} pack=${state.packRemaining}`);
+        const state = user.getCreditState();
+        
+        console.log(`[chargeCredits] user=${user._id} tier=${state.tier} used=${state.used}/${state.limit} pack=${state.packRemaining} charged=${companyCount}`);
         return state;
     } catch (err) {
-        console.error('[chargeSearch] error:', err?.message || err);
+        console.error('[chargeCredits] error:', err?.message || err);
         return null;
     }
 }
@@ -50,22 +51,28 @@ const handleSearch = async (req, res) => {
     try {
         const { q } = req.body;
         const userId = resolveUserId(req);
-        const result = await generateFreeResponse(q, [], {}, () => {}, {}, () => {}, userId, q);
+        
+        // Pass creditBudget from middleware to orchestrator
+        const creditBudget = req.creditBudget || 10; 
+        
+        const result = await generateFreeResponse(q, [], {}, () => {}, {}, () => {}, userId, q, creditBudget);
 
         if (result.meta?.status === 'completed' && result.meta?.jobId) {
-            // ✅ Charge only on confirmed success
-            const usage = await chargeSearch(req);
+            // ✅ Charge based on ACTUAL DELIVERED COUNT
+            const deliveredCount = result.meta.companiesDelivered || 0;
+            const usage = await chargeCredits(req, deliveredCount);
 
             const lead = await Lead.findOne({ jobId: result.meta.jobId }).lean();
+            
             return res.json({
                 success: true,
                 companies: lead?.companies || [],
                 usage: usage ? {
                     tier: usage.tier,
-                    searchesUsed: usage.used,
-                    searchLimit: usage.limit,
+                    creditsUsed: usage.used,
+                    creditLimit: usage.limit,
                     remaining: usage.totalRemaining,
-                    bonusSearches: usage.packRemaining,
+                    bonusCredits: usage.packRemaining,
                     resetsAt: usage.resetsAt
                 } : undefined
             });
@@ -87,6 +94,9 @@ const handleSearchStream = async (req, res) => {
 
     const userId = resolveUserId(req);
     const message = q || "Find companies";
+    
+    // Pass creditBudget from middleware to orchestrator
+    const creditBudget = req.creditBudget || 10;
 
     const send = (event, data) => {
         res.write(`event: ${event}\n`);
@@ -95,23 +105,24 @@ const handleSearchStream = async (req, res) => {
     };
 
     try {
-        console.log(`[Stream] Starting pipeline for: ${message}`);
+        console.log(`[Stream] Starting pipeline for: ${message} | Budget: ${creditBudget}`);
 
-        const result = await generateFreeResponse(message, [], {}, () => {}, {}, () => {}, userId, message);
+        const result = await generateFreeResponse(message, [], {}, () => {}, {}, () => {}, userId, message, creditBudget);
 
         if (result.meta?.status === 'completed') {
-            // ✅ Charge only on confirmed success, before signalling the frontend
-            const usage = await chargeSearch(req);
+            // ✅ Charge based on ACTUAL DELIVERED COUNT
+            const deliveredCount = result.meta.companiesDelivered || 0;
+            const usage = await chargeCredits(req, deliveredCount);
 
             console.log(`[Stream] Pipeline completed. Signaling frontend.`);
             send('research_completed', {
                 success: true,
                 usage: usage ? {
                     tier: usage.tier,
-                    searchesUsed: usage.used,
-                    searchLimit: usage.limit,
+                    creditsUsed: usage.used,
+                    creditLimit: usage.limit,
                     remaining: usage.totalRemaining,
-                    bonusSearches: usage.packRemaining,
+                    bonusCredits: usage.packRemaining,
                     resetsAt: usage.resetsAt
                 } : undefined
             });
