@@ -2,16 +2,17 @@ const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
 // ═══════════════════════════════════════════
-// SEARCH ALLOWANCES PER TIER
+// CREDIT LIMITS PER TIER (1 Credit = 1 Company)
+// Migration: Old Search Count × 10 = New Credits
 // ═══════════════════════════════════════════
-const SEARCH_LIMITS = {
-  free:    1,   // lifetime
-  starter: 5,   // per month
-  growth:  20,  // per month
-  agency:  75   // per month
+const CREDIT_LIMITS = {
+  free:    10,   // Lifetime (was 1 search)
+  starter: 50,   // Per month (was 5 searches)
+  growth:  200,  // Per month (was 20 searches)
+  agency:  750   // Per month (was 75 searches)
 };
 
-const PACK_SEARCHES = 60;
+const PACK_CREDITS = 600;       // Was 60 searches
 const PACK_VALIDITY_DAYS = 90;
 
 const userSchema = new mongoose.Schema({
@@ -62,7 +63,6 @@ const userSchema = new mongoose.Schema({
 
   // ═══════════════════════════════════════════
   // PADDLE SUBSCRIPTION
-  // ✅ FIX: enum updated to the live plan names
   // ═══════════════════════════════════════════
   subscriptionTier: {
     type: String,
@@ -95,19 +95,19 @@ const userSchema = new mongoose.Schema({
   }],
 
   // ═══════════════════════════════════════════
-  // ✅ NEW: SEARCH USAGE TRACKING
+  // ✅ NEW: CREDIT USAGE TRACKING
   // ═══════════════════════════════════════════
-  searchesUsed: {
+  creditsUsed: {
     type: Number,
     default: 0,
     min: 0
   },
-  searchPeriodStart: {
+  creditPeriodStart: {
     type: Date,
     default: null
   },
   // One-time Agency Credit Pack balance
-  bonusSearches: {
+  bonusCredits: {
     type: Number,
     default: 0,
     min: 0
@@ -140,7 +140,7 @@ userSchema.pre('save', function(next) {
 });
 
 // ═══════════════════════════════════════════
-// ✅ NEW: USAGE HELPERS
+// ✅ NEW: CREDIT HELPERS
 // ═══════════════════════════════════════════
 
 function monthAnchor(d) {
@@ -148,15 +148,15 @@ function monthAnchor(d) {
 }
 
 /**
- * Returns the current allowance state without mutating the document.
+ * Returns the current credit allowance state without mutating the document.
  * Monthly plans lazily reset when the calendar month changes.
  */
-userSchema.methods.getSearchState = function(now = new Date()) {
+userSchema.methods.getCreditState = function(now = new Date()) {
   const tier = this.subscriptionTier || 'free';
-  const limit = SEARCH_LIMITS[tier] ?? SEARCH_LIMITS.free;
+  const limit = CREDIT_LIMITS[tier] ?? CREDIT_LIMITS.free;
 
-  let used = this.searchesUsed || 0;
-  let periodStart = this.searchPeriodStart || null;
+  let used = this.creditsUsed || 0;
+  let periodStart = this.creditPeriodStart || null;
 
   if (tier !== 'free') {
     if (!periodStart || monthAnchor(periodStart).getTime() !== monthAnchor(now).getTime()) {
@@ -167,8 +167,8 @@ userSchema.methods.getSearchState = function(now = new Date()) {
 
   const monthlyRemaining = Math.max(0, limit - used);
 
-  const packValid = !!(this.bonusExpiresAt && this.bonusExpiresAt > now && (this.bonusSearches || 0) > 0);
-  const packRemaining = packValid ? this.bonusSearches : 0;
+  const packValid = !!(this.bonusExpiresAt && this.bonusExpiresAt > now && (this.bonusCredits || 0) > 0);
+  const packRemaining = packValid ? this.bonusCredits : 0;
 
   // Next reset = first day of next month (monthly plans only)
   let resetsAt = null;
@@ -187,27 +187,44 @@ userSchema.methods.getSearchState = function(now = new Date()) {
     totalRemaining: monthlyRemaining + packRemaining,
     resetsAt,
     bonusExpiresAt: this.bonusExpiresAt || null,
-    packExpired: !!(this.bonusExpiresAt && this.bonusExpiresAt <= now && (this.bonusSearches || 0) > 0)
+    packExpired: !!(this.bonusExpiresAt && this.bonusExpiresAt <= now && (this.bonusCredits || 0) > 0)
   };
 };
 
 /**
- * Consumes one search. Monthly allowance first, then the credit pack.
+ * Consumes N credits. Monthly allowance first, then the credit pack.
  * Caller must await user.save().
+ * @param {number} count - Number of credits to deduct (companies delivered)
  */
-userSchema.methods.consumeSearch = function(now = new Date()) {
-  const state = this.getSearchState(now);
+userSchema.methods.consumeCredits = function(count = 1, now = new Date()) {
+  if (count <= 0) return true;
 
-  if (state.totalRemaining <= 0) return false;
+  const state = this.getCreditState(now);
+  if (state.totalRemaining < count) {
+    // Safety clamp: never go negative
+    count = state.totalRemaining;
+  }
+  
+  if (count === 0) return false;
 
   // Persist any lazy month reset
-  this.searchesUsed = state.used;
-  this.searchPeriodStart = state.periodStart;
+  this.creditsUsed = state.used;
+  this.creditPeriodStart = state.periodStart;
 
+  let remainingToDeduct = count;
+
+  // 1. Deduct from monthly allowance
   if (state.monthlyRemaining > 0) {
-    this.searchesUsed = state.used + 1;
-  } else {
-    this.bonusSearches = Math.max(0, (this.bonusSearches || 0) - 1);
+    const fromMonthly = Math.min(state.monthlyRemaining, remainingToDeduct);
+    this.creditsUsed += fromMonthly;
+    remainingToDeduct -= fromMonthly;
+  }
+
+  // 2. Deduct from bonus pack
+  if (remainingToDeduct > 0 && state.packRemaining > 0) {
+    const fromPack = Math.min(state.packRemaining, remainingToDeduct);
+    this.bonusCredits = Math.max(0, (this.bonusCredits || 0) - fromPack);
+    remainingToDeduct -= fromPack;
   }
 
   return true;
@@ -216,18 +233,18 @@ userSchema.methods.consumeSearch = function(now = new Date()) {
 /** Grants a credit pack. Stacks on any unexpired balance and extends expiry. */
 userSchema.methods.grantCreditPack = function(now = new Date()) {
   const stillValid = this.bonusExpiresAt && this.bonusExpiresAt > now;
-  this.bonusSearches = (stillValid ? (this.bonusSearches || 0) : 0) + PACK_SEARCHES;
+  this.bonusCredits = (stillValid ? (this.bonusCredits || 0) : 0) + PACK_CREDITS;
   this.bonusExpiresAt = new Date(now.getTime() + PACK_VALIDITY_DAYS * 24 * 60 * 60 * 1000);
 };
 
 /** Resets the monthly counter — called on subscription renewal. */
-userSchema.methods.resetSearchPeriod = function(now = new Date()) {
-  this.searchesUsed = 0;
-  this.searchPeriodStart = monthAnchor(now);
+userSchema.methods.resetCreditPeriod = function(now = new Date()) {
+  this.creditsUsed = 0;
+  this.creditPeriodStart = monthAnchor(now);
 };
 
-userSchema.statics.SEARCH_LIMITS = SEARCH_LIMITS;
-userSchema.statics.PACK_SEARCHES = PACK_SEARCHES;
+userSchema.statics.CREDIT_LIMITS = CREDIT_LIMITS;
+userSchema.statics.PACK_CREDITS = PACK_CREDITS;
 userSchema.statics.PACK_VALIDITY_DAYS = PACK_VALIDITY_DAYS;
 
 module.exports = mongoose.model('User', userSchema);
