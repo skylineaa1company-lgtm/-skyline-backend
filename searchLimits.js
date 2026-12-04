@@ -1,15 +1,14 @@
-// searchLimits.js — search quota enforcement middleware
+// searchLimits.js — Credit quota enforcement middleware
 'use strict';
 
 const User = require('./User');
 const { resolveUserId } = require('./auth');
 
+const MAX_COMPANIES_PER_SEARCH = 10;
+
 /**
- * Pre-flight quota check. Rejects with 429 + a structured payload
- * the frontend can render directly.
- *
- * NOTE: this does NOT increment usage. Increment must happen where
- * a search is confirmed successful (searchController).
+ * Pre-flight check. Rejects with 429 if no credits remain.
+ * Attaches req.searchUser and req.creditBudget (max companies allowed for THIS search).
  */
 async function enforceSearchLimit(req, res, next) {
   try {
@@ -23,50 +22,58 @@ async function enforceSearchLimit(req, res, next) {
       return res.status(401).json({ ok: false, error: 'User not found' });
     }
 
-    const state = user.getSearchState();
+    const state = user.getCreditState();
 
     // Persist a lazy month rollover so the counter is accurate
-    if (state.used !== user.searchesUsed ||
-        String(state.periodStart) !== String(user.searchPeriodStart)) {
-      user.searchesUsed = state.used;
-      user.searchPeriodStart = state.periodStart;
+    if (state.used !== user.creditsUsed ||
+        String(state.periodStart) !== String(user.creditPeriodStart)) {
+      user.creditsUsed = state.used;
+      user.creditPeriodStart = state.periodStart;
       await user.save();
     }
 
-    if (state.totalRemaining > 0) {
-      req.searchUser = user;
-      req.searchState = state;
-      return next();
+    if (state.totalRemaining <= 0) {
+      // ── Blocked ──
+      let message;
+      if (state.tier === 'free') {
+        message = 'Your free credits are used up. Upgrade to continue researching.';
+      } else if (state.packExpired) {
+        message = 'Your credit pack has expired. Buy a new pack or upgrade your plan.';
+      } else {
+        const resetText = state.resetsAt
+          ? ` Resets ${state.resetsAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}.`
+          : '';
+        message = `You've used all ${state.limit} credits this month.${resetText}`;
+      }
+
+      return res.status(429).json({
+        ok: false,
+        error: 'CREDIT_LIMIT_REACHED',
+        message,
+        tier: state.tier,
+        creditsUsed: state.used,
+        creditLimit: state.limit,
+        bonusCredits: state.packRemaining,
+        resetsAt: state.resetsAt,
+        upgradeUrl: '/Plan.html'
+      });
     }
 
-    // ── Blocked ──
-    let message;
-    if (state.tier === 'free') {
-      message = 'Your free search is used up. Upgrade to continue researching.';
-    } else if (state.packExpired) {
-      message = 'Your credit pack has expired. Buy a new pack or upgrade your plan.';
-    } else {
-      const resetText = state.resetsAt
-        ? ` Resets ${state.resetsAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}.`
-        : '';
-      message = `You've used all ${state.limit} searches this month.${resetText}`;
-    }
+    // ── Calculate Effective Budget for THIS Search ──
+    // Rule: Min(User Balance, Hard Cap 10)
+    const availableCredits = state.totalRemaining;
+    const effectiveTarget = Math.min(availableCredits, MAX_COMPANIES_PER_SEARCH);
 
-    return res.status(429).json({
-      ok: false,
-      error: 'SEARCH_LIMIT_REACHED',
-      message,
-      tier: state.tier,
-      searchesUsed: state.used,
-      searchLimit: state.limit,
-      bonusSearches: state.packRemaining,
-      resetsAt: state.resetsAt,
-      upgradeUrl: '/Plan.html'
-    });
+    req.searchUser = user;
+    req.searchState = state;
+    req.creditBudget = effectiveTarget; // Pass this to Free.js orchestrator
+    
+    console.log(`[searchLimits] User ${uid} budget set: Available=${availableCredits}, Target=${effectiveTarget}`);
+    return next();
 
   } catch (err) {
     console.error('[searchLimits] error:', err?.message || err);
-    return res.status(500).json({ ok: false, error: 'Could not verify your search allowance. Please try again.' });
+    return res.status(500).json({ ok: false, error: 'Could not verify your credit allowance. Please try again.' });
   }
 }
 
