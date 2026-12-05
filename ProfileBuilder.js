@@ -1,7 +1,8 @@
 // ProfileBuilder.js
-// v5.2 — Assembles 26 contract fields + 20 enrichment fields.
-//   Enrichment parsed from homepage head HTML (zero credits) and derived from contract.
-//   All enrichment lives in contract.enrichment{}, outside the gate.
+// v5.3 — tech_stack replaces employee_count_range in optional metadata.
+//   26 contract fields + 20 enrichment fields unchanged.
+//   tech_stack comes from dossier.tech_stack (parsed in DeepResearcher, zero cost).
+//   Derived enrichment computed here post-assembly so it reflects final gated state.
 'use strict';
 
 const FieldContract = require('./FieldContract');
@@ -71,6 +72,15 @@ class ProfileBuilder {
 
       const fieldData = ProfileBuilder.buildFieldData(dossier, rescue, companyName);
       const contract = FieldContract.assembleCompany(fieldData);
+
+      // Patch derived enrichment now that the contract exists
+      const derivedEnr = FieldContract.deriveEnrichment(contract);
+      for (const [key, val] of Object.entries(derivedEnr)) {
+        if (contract.enrichment && key in contract.enrichment) {
+          contract.enrichment[key] = FieldContract.derived(val, { method: 'computed_from_contract' });
+        }
+      }
+
       const gate = FieldContract.checkDeliverable(contract, candidateCount);
       const summary = FieldContract.summarizeCompany(contract);
 
@@ -189,16 +199,32 @@ class ProfileBuilder {
       }
     }
 
+    // ── Final refresh of derived enrichment after all mutations ──
+    for (const profile of allProfiles) {
+      const derivedEnr = FieldContract.deriveEnrichment(profile.contract);
+      for (const [key, val] of Object.entries(derivedEnr)) {
+        if (profile.contract.enrichment && key in profile.contract.enrichment) {
+          profile.contract.enrichment[key] = FieldContract.derived(val, { method: 'computed_from_contract' });
+        }
+      }
+      profile.contract_summary = FieldContract.summarizeCompany(profile.contract);
+    }
+
     const withServices = allProfiles.filter(p => FieldContract.hasValue(p.contract.service_lines?.value)).length;
     const withClients = allProfiles.filter(p => FieldContract.hasValue(p.contract.key_clients?.value)).length;
     const withProfileUrl = allProfiles.filter(p => FieldContract.hasValue(p.contract.decision_maker_profile_url?.value)).length;
     const withDmTitle = allProfiles.filter(p => FieldContract.hasValue(p.contract.decision_maker_title?.value)).length;
     const withAngles = allProfiles.filter(p => FieldContract.hasValue(p.contract.outreach_angle?.value)).length;
     const withMetadata = allProfiles.filter(p => Object.keys(p.contract.optional_metadata || {}).length > 0).length;
+    const withTechStack = allProfiles.filter(p => FieldContract.hasValue(p.contract.optional_metadata?.tech_stack?.value)).length;
     const withEnrichment = allProfiles.filter(p => {
       const e = p.contract.enrichment;
       return e && Object.values(e).some(f => FieldContract.hasValue(f?.value));
     }).length;
+
+    const deliveredTechStack = deliveredProfiles.filter(p =>
+      FieldContract.hasValue(p.contract.optional_metadata?.tech_stack?.value)
+    ).length;
 
     console.log('[ProfileBuilder] FINAL', {
       jobId: job?.jobId,
@@ -211,6 +237,8 @@ class ProfileBuilder {
       profile_urls_filled: withProfileUrl,
       dm_titles_filled: withDmTitle,
       outreach_angles: withAngles,
+      tech_stack_filled: withTechStack,
+      tech_stack_on_delivered: `${deliveredTechStack}/${deliveredProfiles.length}`,
       optional_metadata_present: withMetadata,
       enrichment_present: withEnrichment,
       ALL_MEET_GATE: deliveredProfiles.every(p => p.deliverable)
@@ -231,6 +259,8 @@ class ProfileBuilder {
         profile_urls_filled: withProfileUrl,
         dm_titles_filled: withDmTitle,
         outreach_angles: withAngles,
+        tech_stack_filled: withTechStack,
+        tech_stack_on_delivered: deliveredTechStack,
         enrichment_present: withEnrichment,
         contract_version: FieldContract.CONTRACT_VERSION
       },
@@ -250,6 +280,10 @@ class ProfileBuilder {
     };
   }
 
+  /**
+   * Build raw field data. Zero fallback injection.
+   * Every sourced field needs a real value + source_url or it stays notFound.
+   */
   static buildFieldData(dossier, rescue, companyName) {
     const f = dossier.findings || {};
     const website = dossier.website || `https://${dossier.domain}`;
@@ -300,18 +334,26 @@ class ProfileBuilder {
     const emailStatus = rescue?.email ? FieldContract.classifyEmail(rescue.email) : 'not_found';
 
     // ── Optional metadata ──
-    const empRangeRaw = fv(f, 'employee_count_range');
+    // tech_stack: parsed in DeepResearcher from HTML already fetched. Zero cost.
+    const techStackRaw = dossier.tech_stack || null;
+    const techStackField = (techStackRaw && Array.isArray(techStackRaw.all) && techStackRaw.all.length)
+      ? FieldContract.makeField(techStackRaw, 'verified', website, 0.85, {
+          method: 'signature_match_on_homepage_html',
+          detected_count: techStackRaw.all.length
+        })
+      : null;
+
     const foundedRaw = fv(f, 'founded_year');
     const linkedinRaw = rescue?.decision_maker_linkedin || null;
 
-    // ── Enrichment: head tags (zero-cost, parsed from already-fetched HTML) ──
+    // ── Enrichment: head tags ──
     const headEnrichment = FieldContract.parseHeadEnrichment(dossier.homepage_head_html, website);
 
     // ── Enrichment: from existing findings ──
     const descRaw = fv(f, 'description');
     const firstQuery = dossier.search_logs?.[0]?.query || null;
 
-    const data = {
+    return {
       // SOURCED (12)
       company_name: FieldContract.verified(companyName, website, 0.95),
       industry: fv(f, 'industry')
@@ -354,10 +396,8 @@ class ProfileBuilder {
       source_urls: FieldContract.derived(sources.length > 0 ? sources : [website], { method: 'aggregated_extraction_urls' }),
       last_verified: FieldContract.derived(dossier.researched_at || new Date().toISOString(), { method: 'extraction_timestamp' }),
 
-      // OPTIONAL METADATA
-      employee_count_range: empRangeRaw
-        ? FieldContract.rangeOnly(empRangeRaw.value, empRangeRaw.source_url, empRangeRaw.confidence || 0.7)
-        : null,
+      // OPTIONAL METADATA — tech_stack replaces employee_count_range
+      tech_stack: techStackField,
       founded_year: foundedRaw
         ? FieldContract.verified(foundedRaw.value, foundedRaw.source_url, foundedRaw.confidence || 0.7)
         : null,
@@ -365,7 +405,7 @@ class ProfileBuilder {
         ? FieldContract.verified(linkedinRaw, rescue.decision_maker_source_url || linkedinRaw, 0.9)
         : null,
 
-      // ENRICHMENT (20) — from head tags
+      // ENRICHMENT (20) — head tags
       meta_description: headEnrichment.meta_description || null,
       og_title: headEnrichment.og_title || null,
       og_description: headEnrichment.og_description || null,
@@ -375,49 +415,23 @@ class ProfileBuilder {
       language: headEnrichment.language || null,
       theme_color: headEnrichment.theme_color || null,
 
-      // ENRICHMENT — from existing findings
+      // ENRICHMENT — existing findings
       company_description: descRaw ? descRaw.value : null,
       business_type: dossier.business_type || f.business_type || null,
       icp_match_evidence: f.icp_match_evidence || null,
       supporting_sources: f.supporting_sources || null,
       research_status: dossier.research_status || null,
-      search_query_matched: firstQuery || null
+      search_query_matched: firstQuery || null,
+
+      // ENRICHMENT — derived: patched post-assembly in buildProfiles
+      email_domain_type: null,
+      has_phone: null,
+      has_decision_maker: null,
+      service_line_count: null,
+      key_client_count: null,
+      data_completeness_pct: null
     };
-
-    // ENRICHMENT — derived (computed after assembly, patched in here as raw values)
-    // These need the contract to exist first, so we store placeholders.
-    // assembleCompany will build the contract, then we patch derived enrichment onto it.
-    // Actually: deriveEnrichment reads the contract, so we do it post-assembly.
-    // Store nulls here; ProfileBuilder.buildProfiles patches them after assembleCompany.
-    data.email_domain_type = null;
-    data.has_phone = null;
-    data.has_decision_maker = null;
-    data.service_line_count = null;
-    data.key_client_count = null;
-    data.data_completeness_pct = null;
-
-    return data;
   }
 }
-
-// Patch: after assembleCompany builds the contract, derive enrichment that depends on it.
-const originalBuildProfiles = ProfileBuilder.buildProfiles;
-ProfileBuilder.buildProfiles = async function(job, dependencies) {
-  const result = await originalBuildProfiles.call(this, job, dependencies);
-
-  // Derive computed enrichment for all profiles
-  const allProfiles = [
-    ...(job?.profileBuilderResult?.company_profiles || []),
-    ...(job?.profileBuilderResult?.reserve_profiles || [])
-  ];
-
-  // We need to patch the profiles that were just built. They're in the result object
-  // that was already saved. Re-read isn't ideal, so instead we patch before save.
-  // Actually the save already happened inside originalBuildProfiles.
-  // The derived enrichment will be computed at delivery time in DeliveryEngine instead.
-  // This avoids a double-save. See DeliveryEngine.mapCompany for the derivation call.
-
-  return result;
-};
 
 module.exports = ProfileBuilder;
