@@ -1,7 +1,8 @@
 // DeliveryEngine.js
-// v5.2 — Maps 26 contract fields + 20 enrichment fields + optional metadata to output.
-//   Derived enrichment (email_domain_type, has_phone, etc.) computed here from the
-//   assembled contract so it always reflects the final gated state.
+// v5.3 — tech_stack replaces employeeCountRange in output.
+//   Maps 26 contract fields + 20 enrichment fields + optional metadata.
+//   Enrichment still delivered (frontend hides it per Option A).
+//   Derived enrichment computed here so it reflects the final gated state.
 'use strict';
 
 const crypto = require('crypto');
@@ -29,8 +30,11 @@ function mapCompany(profile, userId) {
   const meta = c.optional_metadata || {};
   const enr = c.enrichment || {};
 
-  // Compute derived enrichment from the final contract state
   const derivedEnr = FieldContract.deriveEnrichment(c);
+
+  // tech_stack: structured object + flat label list for easy rendering
+  const techStackRaw = gv(meta.tech_stack);
+  const techStackLabels = FieldContract.techStackLabels(techStackRaw);
 
   const mapped = {
     // Identity
@@ -41,7 +45,7 @@ function mapCompany(profile, userId) {
     city: gv(c.city),
     country: gv(c.country),
 
-    // Firmographic
+    // Offering & proof
     serviceLines: gv(c.service_lines),
     keyClients: gv(c.key_clients),
     growthSignal: gv(c.growth_signal),
@@ -73,14 +77,15 @@ function mapCompany(profile, userId) {
     sourceUrls: gv(c.source_urls),
     lastVerified: gv(c.last_verified),
 
-    // Optional metadata
-    employeeCountRange: gv(meta.employee_count_range),
+    // Optional metadata — tech_stack replaces employeeCountRange
+    techStack: techStackRaw,
+    techStackLabels: techStackLabels,
+    techStackCount: techStackLabels.length,
     foundedYear: gv(meta.founded_year),
     decisionMakerLinkedin: gv(meta.decision_maker_linkedin),
     optionalMetadata: meta,
 
-    // Enrichment (20 fields)
-    // Head-tag enrichment (from homepage HTML)
+    // Enrichment (20) — still delivered, hidden in frontend
     metaDescription: gv(enr.meta_description),
     ogTitle: gv(enr.og_title),
     ogDescription: gv(enr.og_description),
@@ -89,14 +94,12 @@ function mapCompany(profile, userId) {
     canonicalUrl: gv(enr.canonical_url),
     language: gv(enr.language),
     themeColor: gv(enr.theme_color),
-    // Findings-based enrichment
     companyDescription: gv(enr.company_description),
     businessType: gv(enr.business_type) || profile.business_type || null,
     icpMatchEvidence: gv(enr.icp_match_evidence),
     supportingSources: gv(enr.supporting_sources),
     researchStatus: gv(enr.research_status),
     searchQueryMatched: gv(enr.search_query_matched),
-    // Derived enrichment (computed from final contract)
     emailDomainType: derivedEnr.email_domain_type || null,
     hasPhone: derivedEnr.has_phone ?? false,
     hasDecisionMaker: derivedEnr.has_decision_maker ?? false,
@@ -104,7 +107,6 @@ function mapCompany(profile, userId) {
     keyClientCount: derivedEnr.key_client_count ?? 0,
     dataCompletenessPct: derivedEnr.data_completeness_pct ?? 0,
 
-    // Envelope
     contractVersion: c.contract_version || FieldContract.CONTRACT_VERSION
   };
 
@@ -182,6 +184,16 @@ class DeliveryEngine {
     const deliveryStatus = mappedCompanies.length >= requestedCount ? 'completed' : 'partial';
     const anglesPresent = mappedCompanies.filter(c => c.outreachAngle).length;
     const enrichmentPresent = mappedCompanies.filter(c => c.dataCompletenessPct > 0).length;
+    const techStackPresent = mappedCompanies.filter(c => c.techStackCount > 0).length;
+
+    // Which technologies showed up across the delivered set
+    const techFrequency = {};
+    mappedCompanies.forEach(c => {
+      (c.techStackLabels || []).forEach(label => {
+        techFrequency[label] = (techFrequency[label] || 0) + 1;
+      });
+    });
+    const topTech = Object.entries(techFrequency).sort((a, b) => b[1] - a[1]).slice(0, 8);
 
     const result = {
       jobId: job.jobId,
@@ -193,6 +205,10 @@ class DeliveryEngine {
         density_tier: validationSummary.density_tier || null,
         outreach_angles_present: anglesPresent,
         enrichment_present: enrichmentPresent,
+        tech_stack_present: techStackPresent,
+        tech_stack_rate_pct: mappedCompanies.length
+          ? Math.round((techStackPresent / mappedCompanies.length) * 100) : 0,
+        top_technologies: topTech,
         credits_used: job.searchCreditsUsed || 0,
         contract_version: FieldContract.CONTRACT_VERSION,
         rejection_ledger_size: rejectionLedger.length
@@ -213,8 +229,13 @@ class DeliveryEngine {
     });
 
     console.log('[DeliveryEngine] Delivered', {
-      jobId: job.jobId, companiesDelivered: mappedCompanies.length,
-      deliveryStatus, anglesPresent, enrichmentPresent,
+      jobId: job.jobId,
+      companiesDelivered: mappedCompanies.length,
+      deliveryStatus,
+      anglesPresent,
+      enrichmentPresent,
+      techStackPresent: `${techStackPresent}/${mappedCompanies.length}`,
+      topTechnologies: topTech,
       creditsUsed: job.searchCreditsUsed || 0
     });
 
