@@ -1,10 +1,12 @@
 // DeepResearcher.js
-// v7.1 — Passes homepage head HTML into findings for zero-cost enrichment extraction.
-//   fetchEntitySignal now returns the raw head HTML alongside the business signals.
-//   No new searches, no new credits, no prompt changes.
+// v7.2 — Detects tech_stack from the homepage HTML already fetched.
+//   employee_count_range removed from extraction (replaced by tech_stack).
+//   fetchEntitySignal returns headHtml; parseTechStack runs on it at zero cost.
+//   Summary reports tech_stack_found so availability can be verified, not assumed.
 'use strict';
 
 const OpenAI = require('openai');
+const FieldContract = require('./FieldContract');
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 const MODEL = 'gpt-4o-mini';
 
@@ -65,18 +67,15 @@ RULES:
    kind must be one of: "client", "stockist", "retail_partner", "press_mention".
    For a product brand or retailer, stockists and retail partners count as valid
    client evidence. Only include names literally present. Never guess. Max 10.
-5. employee_count_range: ONLY if a range like "11-50" or "50+" is explicitly
-   published. This is optional metadata, not required. Leave null if not stated.
-6. founded_year: ONLY if a founding year is explicitly stated. Optional.
-7. Every field needs value, confidence, source_url, evidence.
-8. Do NOT extract revenue. That field does not exist in this contract.
+5. founded_year: ONLY if a founding year is explicitly stated. Optional metadata.
+6. Every field needs value, confidence, source_url, evidence.
+7. Do NOT extract revenue or employee counts. Those fields do not exist in this contract.
 
 Return JSON only:
 {
   "business_email": {"value":null,"confidence":0,"source_url":null,"evidence":""},
   "phone": {...},
   "key_clients": {"value":[],"confidence":0,"source_url":null,"evidence":""},
-  "employee_count_range": {...},
   "founded_year": {...},
   "icp_match_evidence": ["short factual reasons this matches the ICP"],
   "supporting_sources": ["urls"]
@@ -129,9 +128,8 @@ function sanitizeFindings(raw, keys, allowedUrls) {
 }
 
 /**
- * v7.1: Now returns headHtml alongside signals so ProfileBuilder can parse
- * meta tags, og tags, twitter handle, favicon, canonical, language, theme color.
- * Zero additional HTTP requests — this HTML was already fetched.
+ * Returns headHtml alongside signals. ProfileBuilder parses meta tags from it;
+ * researchCandidate runs tech-stack detection on it. Zero extra HTTP requests.
  */
 async function fetchEntitySignal(url) {
   const controller = new AbortController();
@@ -140,7 +138,7 @@ async function fetchEntitySignal(url) {
     const res = await fetch(url, {
       method: 'GET',
       redirect: 'follow',
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineResearch/7.1)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineResearch/7.2)' },
       signal: controller.signal
     });
     if (!res.ok) return { ok: false, reason: `http_${res.status}`, headHtml: null };
@@ -235,17 +233,20 @@ async function researchCandidate(candidate, icp, budget) {
     return { ...base, research_status: 'failed', failure_reason: 'missing_domain', findings: null };
   }
 
-  // GATE 0: free entity check — now also captures headHtml for enrichment
+  // GATE 0: free entity check — captures headHtml for enrichment + tech stack
   const entity = await fetchEntitySignal(website);
   if (!entity.ok) {
     return {
       ...base,
       research_status: 'rejected',
       failure_reason: `entity_check:${entity.reason}`,
-      entity_check: entity,
+      entity_check: { ok: false, reason: entity.reason, title: entity.title || null },
       findings: null
     };
   }
+
+  // Zero-cost tech stack detection on the HTML we just fetched
+  const techStack = FieldContract.parseTechStack(entity.headHtml);
 
   const icpBrief = JSON.stringify({
     industry: icp?.firmographics?.industries?.primary || null,
@@ -260,7 +261,14 @@ async function researchCandidate(candidate, icp, budget) {
   base.search_logs.push(...identityRun.logs);
 
   if (identityRun.results.length === 0) {
-    return { ...base, research_status: 'needs_more_research', failure_reason: 'identity_no_results', findings: null };
+    return {
+      ...base,
+      research_status: 'needs_more_research',
+      failure_reason: 'identity_no_results',
+      tech_stack: techStack,
+      homepage_head_html: entity.headHtml,
+      findings: null
+    };
   }
 
   const identityUrls = new Set([...identityRun.results.map(r => r.url), website]);
@@ -295,6 +303,7 @@ async function researchCandidate(candidate, icp, budget) {
       failure_reason: 'weak_identity',
       business_type: identity.business_type || null,
       homepage_head_html: entity.headHtml,
+      tech_stack: techStack,
       findings: {
         ...identityFields,
         is_valid_marketing_agency: identity.is_operating_business !== false,
@@ -311,6 +320,7 @@ async function researchCandidate(candidate, icp, budget) {
       research_status: 'partial',
       failure_reason: 'budget_exhausted_after_identity',
       homepage_head_html: entity.headHtml,
+      tech_stack: techStack,
       findings: {
         ...identityFields,
         is_valid_marketing_agency: true,
@@ -358,7 +368,7 @@ async function researchCandidate(candidate, icp, budget) {
 
   const detailFields = sanitizeFindings(
     detail,
-    ['business_email', 'phone', 'key_clients', 'employee_count_range', 'founded_year'],
+    ['business_email', 'phone', 'key_clients', 'founded_year'],
     allUrls
   );
 
@@ -407,6 +417,7 @@ async function researchCandidate(candidate, icp, budget) {
     business_type: identity.business_type || null,
     has_clients: hasClients,
     homepage_head_html: entity.headHtml,
+    tech_stack: techStack,
     findings
   };
 }
@@ -482,8 +493,23 @@ class DeepResearcher {
 
     const withServices = dossiers.filter(d => Array.isArray(d.findings?.service_lines?.value) && d.findings.service_lines.value.length).length;
     const withClients = dossiers.filter(d => Array.isArray(d.findings?.key_clients?.value) && d.findings.key_clients.value.length).length;
-    const withTeamSize = dossiers.filter(d => d.findings?.employee_count_range?.value).length;
     const withHeadHtml = dossiers.filter(d => d.homepage_head_html).length;
+
+    // ── Tech stack availability — measures the claim instead of assuming it ──
+    const withTechStack = dossiers.filter(d => d.tech_stack && Array.isArray(d.tech_stack.all) && d.tech_stack.all.length).length;
+    const techFrequency = {};
+    const techByCategory = { cms: 0, analytics: 0, marketing: 0, framework: 0, commerce: 0, support: 0, infra: 0 };
+    dossiers.forEach(d => {
+      if (!d.tech_stack) return;
+      (d.tech_stack.all || []).forEach(label => {
+        techFrequency[label] = (techFrequency[label] || 0) + 1;
+      });
+      Object.keys(techByCategory).forEach(cat => {
+        if (Array.isArray(d.tech_stack[cat]) && d.tech_stack[cat].length) techByCategory[cat]++;
+      });
+    });
+    const topTech = Object.entries(techFrequency).sort((a, b) => b[1] - a[1]).slice(0, 10);
+    const techStackRate = dossiers.length ? Math.round((withTechStack / dossiers.length) * 100) : 0;
 
     const summary = {
       input_candidates: batch.length,
@@ -494,8 +520,11 @@ class DeepResearcher {
       failed: count('failed'),
       service_lines_found: withServices,
       key_clients_found: withClients,
-      team_size_metadata_found: withTeamSize,
       homepage_head_captured: withHeadHtml,
+      tech_stack_found: withTechStack,
+      tech_stack_rate_pct: techStackRate,
+      tech_stack_by_category: techByCategory,
+      top_technologies: topTech,
       rejection_reasons: rejectionReasons,
       credits_spent_total: budget.spent
     };
@@ -509,6 +538,13 @@ class DeepResearcher {
     };
 
     console.log('[DeepResearcher] Complete:', { jobId: job.jobId, ...summary });
+    console.log('[DeepResearcher] Tech stack coverage:', {
+      found: withTechStack,
+      of: dossiers.length,
+      rate: `${techStackRate}%`,
+      byCategory: techByCategory,
+      top: topTech
+    });
 
     await searchJobRepository.updateResearchResult(job.jobId, {
       researchResult: result, searchBudget: budget.toJSON()
