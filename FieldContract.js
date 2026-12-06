@@ -595,4 +595,284 @@ function assembleCompany(data = {}) {
       meta[name] = verified(incoming, null, 0.8);
     }
   }
-  company
+  company.optional_metadata = meta;
+
+  const enrichment = {};
+  for (const name of ENRICHMENT_FIELDS) {
+    const incoming = data[name];
+    if (incoming && typeof incoming === 'object' && 'value' in incoming) {
+      enrichment[name] = makeField(
+        incoming.value, incoming.status, incoming.source_url,
+        incoming.confidence, incoming.derived_from
+      );
+    } else if (hasValue(incoming)) {
+      enrichment[name] = derived(incoming, { method: 'enrichment_extraction' });
+    } else {
+      enrichment[name] = notFound();
+    }
+  }
+  company.enrichment = enrichment;
+
+  company.contract_version = CONTRACT_VERSION;
+  return company;
+}
+
+function deriveSeniority(titleField) {
+  if (!titleField || !hasValue(titleField.value)) return notFound();
+  const t = String(titleField.value).toLowerCase();
+
+  let band = 'unknown';
+  if (/\b(ceo|chief executive|president|owner)\b/.test(t)) band = 'c_level';
+  else if (/\b(founder|co-founder|cofounder)\b/.test(t)) band = 'founder';
+  else if (/\b(managing director|managing partner|principal|partner)\b/.test(t)) band = 'director';
+  else if (/\b(director|head of|vp|vice president)\b/.test(t)) band = 'director';
+  else if (/\b(manager|lead)\b/.test(t)) band = 'manager';
+
+  return makeField(band, 'derived', null, 0.9, {
+    method: 'mapped_from_title',
+    input_field: 'decision_maker_title',
+    input_value: titleField.value
+  });
+}
+
+function deriveProofTier(profileUrlField) {
+  if (!profileUrlField || !hasValue(profileUrlField.value)) return notFound();
+  const tier = profileUrlField.derived_from?.proof_tier
+    || classifyProfileProof(profileUrlField.value, null);
+  if (!tier) return notFound();
+  return makeField(tier, 'derived', null, 1, {
+    method: 'classified_from_url',
+    input_field: 'decision_maker_profile_url',
+    input_value: profileUrlField.value,
+    label: PROFILE_PROOF_TIERS[tier]?.label || tier
+  });
+}
+
+function classifyEmail(email) {
+  if (!hasValue(email)) return 'not_found';
+  const local = String(email).split('@')[0].toLowerCase();
+  return ROLE_PREFIXES.has(local) ? 'role_based' : 'named_verified';
+}
+
+function validateOutreachAngle(angleText, citedFields, contract) {
+  if (!hasValue(angleText)) return notFound();
+  const text = String(angleText).trim();
+  if (text.length < 30 || text.length > 400) return notFound();
+
+  const cited = Array.isArray(citedFields) ? citedFields.filter(f => typeof f === 'string') : [];
+  const validCitations = cited.filter(f => {
+    const field = contract?.[f];
+    if (field && hasValue(field.value)) return true;
+    // growth_signal moved to optional metadata — still citable
+    const metaField = contract?.optional_metadata?.[f];
+    return metaField && hasValue(metaField.value);
+  });
+
+  if (validCitations.length < 2) return notFound();
+
+  return makeField(text, 'derived', null, 0.8, {
+    method: 'synthesis_of_gated_evidence',
+    cited_fields: validCitations
+  });
+}
+
+function checkDeliverable(contract, candidateCount = 30) {
+  const tier = getDensityTier(candidateCount);
+  const requiredSourced = getRequiredSourcedFields(tier);
+  const relaxedSourced = SOURCED_FIELDS.filter(f => !requiredSourced.includes(f));
+
+  const blockingFields = [];
+  const reasons = [];
+  const relaxedFields = [];
+
+  for (const name of requiredSourced) {
+    const f = contract[name];
+    if (!f || !hasValue(f.value)) {
+      blockingFields.push(name);
+      reasons.push(`${name}: no real value (tier: ${tier})`);
+      continue;
+    }
+    if (!f.source_url) {
+      blockingFields.push(name);
+      reasons.push(`${name}: value present but no source_url (tier: ${tier})`);
+      continue;
+    }
+    let okStatuses = SOURCED_OK_STATUSES;
+    if (name === 'business_email') okStatuses = EMAIL_OK_STATUSES;
+    else if (name === 'decision_maker_profile_url') okStatuses = PROFILE_URL_OK_STATUSES;
+    if (!okStatuses.includes(f.status)) {
+      blockingFields.push(name);
+      reasons.push(`${name}: status "${f.status}" not acceptable (tier: ${tier})`);
+    }
+  }
+
+  for (const name of relaxedSourced) {
+    const f = contract[name];
+    if (!f || !hasValue(f.value)) {
+      relaxedFields.push(name);
+      contract[name] = notAvailableInMarket(name, tier);
+    }
+  }
+
+  for (const name of DERIVED_FIELDS) {
+    if (name === 'decision_maker_seniority') {
+      const t = contract.decision_maker_title;
+      if (!t || !hasValue(t.value)) continue;
+    }
+    if (name === 'decision_maker_proof_tier') {
+      const u = contract.decision_maker_profile_url;
+      if (!u || !hasValue(u.value)) continue;
+    }
+    if (name === 'outreach_angle') continue;
+
+    const f = contract[name];
+    if (!f || !hasValue(f.value)) {
+      blockingFields.push(name);
+      reasons.push(`${name}: derived value missing (tier: ${tier})`);
+    }
+  }
+
+  const email = contract.business_email?.value;
+  if (hasValue(email) && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(email))) {
+    if (!blockingFields.includes('business_email')) blockingFields.push('business_email');
+    reasons.push('business_email: invalid format');
+  }
+
+  if (requiredSourced.includes('decision_maker_profile_url')) {
+    const u = contract.decision_maker_profile_url;
+    if (u && hasValue(u.value)) {
+      const proof = classifyProfileProof(u.value, contract.company_domain?.value);
+      if (!proof) {
+        if (!blockingFields.includes('decision_maker_profile_url')) blockingFields.push('decision_maker_profile_url');
+        reasons.push('decision_maker_profile_url: not a valid profile/team/press URL');
+      }
+    }
+  }
+
+  const phone = contract.phone_number?.value;
+  if (hasValue(phone)) {
+    const digits = String(phone).replace(/\D/g, '');
+    if (digits.length < 8 || digits.length > 15) {
+      if (!blockingFields.includes('phone_number')) blockingFields.push('phone_number');
+      reasons.push('phone_number: digit count out of range');
+    }
+  }
+
+  const unique = Array.from(new Set(blockingFields));
+
+  return {
+    deliverable: unique.length === 0,
+    density_tier: tier,
+    required_sourced_fields: requiredSourced.length,
+    relaxed_fields: relaxedFields,
+    blocking_fields: unique,
+    blockingFields: unique,
+    missingHardFields: unique,
+    reasons,
+    total_fields: CONTRACT_FIELDS.length,
+    filled_fields: CONTRACT_FIELDS.length - unique.length,
+    contract_version: CONTRACT_VERSION
+  };
+}
+
+function summarizeCompany(contract) {
+  let sourcedFilled = 0, derivedFilled = 0, missing = 0, relaxed = 0;
+
+  for (const name of SOURCED_FIELDS) {
+    const f = contract[name];
+    if (f && f.status === 'not_available_in_market') { relaxed++; continue; }
+    if (f && hasValue(f.value) && f.source_url) sourcedFilled++;
+    else missing++;
+  }
+  for (const name of DERIVED_FIELDS) {
+    if (name === 'outreach_angle') continue;
+    const f = contract[name];
+    if (f && hasValue(f.value)) derivedFilled++;
+    else missing++;
+  }
+
+  const countedTotal = CONTRACT_FIELDS.length - 1;
+  const filled = sourcedFilled + derivedFilled;
+  const meta = contract.optional_metadata || {};
+  const metaCount = Object.keys(meta).length;
+  const enrichmentFilled = Object.values(contract.enrichment || {}).filter(f => hasValue(f?.value)).length;
+
+  return {
+    contract_version: CONTRACT_VERSION,
+    total_fields: CONTRACT_FIELDS.length,
+    counted_total: countedTotal,
+    sourced_filled: sourcedFilled,
+    sourced_total: SOURCED_FIELDS.length,
+    derived_filled: derivedFilled,
+    derived_total: DERIVED_FIELDS.length - 1,
+    relaxed_fields: relaxed,
+    filled_fields: filled,
+    missing_fields: missing,
+    optional_metadata_count: metaCount,
+    enrichment_filled: enrichmentFilled,
+    enrichment_total: ENRICHMENT_FIELDS.length,
+    has_outreach_angle: hasValue(contract.outreach_angle?.value),
+    has_tech_stack: hasValue(meta.tech_stack?.value),
+    has_growth_signal: hasValue(meta.growth_signal?.value),
+    growth_signal_inferred: meta.growth_signal?.derived_from?.method === 'inferred_from_tech_stack',
+    verifiedFields: sourcedFilled,
+    rangeOnlyFields: 0,
+    missingFields: missing,
+    completenessRatio: Number((filled / countedTotal).toFixed(2))
+  };
+}
+
+function isLegacyContract(contract) {
+  if (!contract || typeof contract !== 'object') return true;
+  if (contract.contract_version === CONTRACT_VERSION) return false;
+  if (['v5.3', 'v5.2', 'v5.1', 'v5', 'v4.2', 'v4.1', 'v4'].includes(contract.contract_version)) return true;
+  return 'annual_revenue_range' in contract
+    || 'employee_count' in contract
+    || 'employee_count_range' in contract
+    || 'decision_maker_linkedin' in contract;
+}
+
+module.exports = {
+  CONTRACT_VERSION,
+  CONTRACT_FIELDS,
+  SOURCED_FIELDS,
+  DERIVED_FIELDS,
+  ENRICHMENT_FIELDS,
+  OPTIONAL_METADATA_FIELDS,
+  CORE_SOURCED_FIELDS,
+  MEDIUM_RELAXED_FIELDS,
+  THIN_RELAXED_FIELDS,
+  SOURCED_OK_STATUSES,
+  EMAIL_OK_STATUSES,
+  PROFILE_URL_OK_STATUSES,
+  PROFILE_PROOF_TIERS,
+  TECH_SIGNATURES,
+  GROWTH_RULES,
+  getDensityTier,
+  getRequiredSourcedFields,
+  makeField,
+  verified,
+  rangeOnly,
+  derived,
+  notFound,
+  notAvailableInMarket,
+  hasValue,
+  isPlaceholder,
+  assembleCompany,
+  classifyProfileProof,
+  profileUrl,
+  normalizeServiceLines,
+  normalizeKeyClients,
+  parseTechStack,
+  techStackLabels,
+  deriveGrowthFromStack,
+  parseHeadEnrichment,
+  deriveEnrichment,
+  deriveSeniority,
+  deriveProofTier,
+  classifyEmail,
+  validateOutreachAngle,
+  checkDeliverable,
+  summarizeCompany,
+  isLegacyContract
+};
