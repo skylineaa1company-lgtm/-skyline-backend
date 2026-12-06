@@ -1,15 +1,18 @@
 // FieldContract.js
-// v5.3 — tech_stack replaces employee_count_range in optional metadata.
-//   26 contract fields (12 sourced + 14 derived) unchanged.
-//   20 enrichment fields still extracted and delivered (hidden in frontend only).
-//   tech_stack parsed from homepage HTML we already fetch — zero credits.
-//   Never blocks delivery. If parsing finds nothing, field is absent and nothing breaks.
+// v5.4 — growth_signal leaves the hard gate.
+//   25 contract fields (11 sourced + 14 derived).
+//   growth_signal now optional metadata, filled by deriveGrowthFromStack()
+//   when the detected tech stack supports an honest inference.
+//   Inference is TEMPLATED from observed tools, never free-written. No AI call.
+//   status is always 'derived', never 'verified'. Absent evidence -> absent field.
 
 'use strict';
 
-const CONTRACT_VERSION = 'v5.3';
+const CONTRACT_VERSION = 'v5.4';
 
-// ── 12 SOURCED fields: real value + source_url required ──
+// ── 11 SOURCED fields: real value + source_url required ──
+// growth_signal REMOVED — it was found on only 24% of one real market,
+// which made it a rejection engine rather than a quality filter.
 const SOURCED_FIELDS = [
   'company_name',
   'industry',
@@ -17,7 +20,6 @@ const SOURCED_FIELDS = [
   'country',
   'service_lines',
   'key_clients',
-  'growth_signal',
   'business_email',
   'phone_number',
   'decision_maker_name',
@@ -25,7 +27,7 @@ const SOURCED_FIELDS = [
   'decision_maker_profile_url'
 ];
 
-// ── 14 DERIVED fields: value + derivation label, no external source needed ──
+// ── 14 DERIVED fields ──
 const DERIVED_FIELDS = [
   'company_domain',
   'official_website',
@@ -45,7 +47,7 @@ const DERIVED_FIELDS = [
 
 const CONTRACT_FIELDS = [...SOURCED_FIELDS, ...DERIVED_FIELDS];
 
-// ── 20 ENRICHMENT fields: zero-cost, never gate, always optional ──
+// ── 20 ENRICHMENT fields: zero-cost, never gate ──
 const ENRICHMENT_FIELDS = [
   'meta_description',
   'og_title',
@@ -70,10 +72,10 @@ const ENRICHMENT_FIELDS = [
 ];
 
 // ── Optional metadata: captured when available, NEVER gates delivery ──
-// employee_count_range REMOVED — replaced by tech_stack.
-// Legacy leads may still carry it; isLegacyContract() detects those.
+// growth_signal joined this list in v5.4.
 const OPTIONAL_METADATA_FIELDS = [
   'tech_stack',
+  'growth_signal',
   'founded_year',
   'decision_maker_linkedin'
 ];
@@ -112,7 +114,7 @@ const CORE_SOURCED_FIELDS = [
   'service_lines', 'business_email', 'phone_number'
 ];
 const MEDIUM_RELAXED_FIELDS = ['key_clients', 'decision_maker_profile_url'];
-const THIN_RELAXED_FIELDS = ['growth_signal', 'decision_maker_name', 'decision_maker_title'];
+const THIN_RELAXED_FIELDS = ['decision_maker_name', 'decision_maker_title'];
 
 function getDensityTier(candidateCount) {
   if (candidateCount >= 30) return 'dense';
@@ -255,14 +257,9 @@ function normalizeKeyClients(input) {
   return out;
 }
 
-/* ═══════════ TECH STACK DETECTION ═══════════
-   Signature table. Each entry: display label, category, and regexes tested
-   against the raw homepage HTML we already fetched. No network calls.
-
-   Categories: cms | analytics | marketing | framework | commerce | support
-*/
+/* ═══════════ TECH STACK DETECTION ═══════════ */
 const TECH_SIGNATURES = [
-  // ── CMS / site builders ──
+  // CMS / site builders
   { label: 'WordPress',   category: 'cms', tests: [/wp-content\//i, /wp-includes\//i, /<meta[^>]+name=["']generator["'][^>]+content=["']WordPress/i] },
   { label: 'Webflow',     category: 'cms', tests: [/webflow\.(js|css)/i, /data-wf-page/i, /\.webflow\.io/i, /<html[^>]+data-wf-site/i] },
   { label: 'Squarespace', category: 'cms', tests: [/static\.squarespace\.com/i, /squarespace-cdn\.com/i, /<!-- This is Squarespace/i] },
@@ -274,14 +271,14 @@ const TECH_SIGNATURES = [
   { label: 'Contentful',  category: 'cms', tests: [/images\.ctfassets\.net/i, /contentful\.com\/spaces/i] },
   { label: 'Sanity',      category: 'cms', tests: [/cdn\.sanity\.io/i, /apicdn\.sanity\.io/i] },
 
-  // ── Commerce ──
+  // Commerce
   { label: 'Shopify',     category: 'commerce', tests: [/cdn\.shopify\.com/i, /Shopify\.theme/i, /myshopify\.com/i] },
   { label: 'WooCommerce', category: 'commerce', tests: [/woocommerce/i, /wc-blocks/i] },
   { label: 'BigCommerce', category: 'commerce', tests: [/bigcommerce\.com/i, /cdn\d*\.bigcommerce/i] },
   { label: 'Magento',     category: 'commerce', tests: [/\/skin\/frontend\//i, /Mage\.Cookies/i, /magento/i] },
   { label: 'Stripe',      category: 'commerce', tests: [/js\.stripe\.com/i, /checkout\.stripe\.com/i] },
 
-  // ── Analytics / tracking ──
+  // Analytics / tracking
   { label: 'Google Analytics 4', category: 'analytics', tests: [/gtag\/js\?id=G-/i, /googletagmanager\.com\/gtag\/js\?id=G-/i] },
   { label: 'Google Tag Manager', category: 'analytics', tests: [/googletagmanager\.com\/gtm\.js/i, /GTM-[A-Z0-9]{4,}/] },
   { label: 'Universal Analytics', category: 'analytics', tests: [/google-analytics\.com\/analytics\.js/i, /UA-\d{4,}-\d+/] },
@@ -296,7 +293,7 @@ const TECH_SIGNATURES = [
   { label: 'TikTok Pixel', category: 'analytics', tests: [/analytics\.tiktok\.com/i, /ttq\.load\(/i] },
   { label: 'Pinterest Tag', category: 'analytics', tests: [/s\.pinimg\.com\/ct\/core\.js/i, /pintrk\(/i] },
 
-  // ── Marketing / CRM / automation ──
+  // Marketing / CRM
   { label: 'HubSpot',      category: 'marketing', tests: [/js\.hs-scripts\.com/i, /js\.hubspot\.com/i, /hsforms\.net/i] },
   { label: 'Mailchimp',    category: 'marketing', tests: [/chimpstatic\.com/i, /list-manage\.com/i, /mc\.us\d+\.list-manage/i] },
   { label: 'Klaviyo',      category: 'marketing', tests: [/static\.klaviyo\.com/i, /klaviyo\.js/i, /a\.klaviyo\.com/i] },
@@ -308,7 +305,7 @@ const TECH_SIGNATURES = [
   { label: 'Typeform',     category: 'marketing', tests: [/embed\.typeform\.com/i, /form\.typeform\.com/i] },
   { label: 'ConvertKit',   category: 'marketing', tests: [/convertkit\.com/i, /f\.convertkit\.com/i] },
 
-  // ── Support / chat ──
+  // Support / chat
   { label: 'Intercom',     category: 'support', tests: [/widget\.intercom\.io/i, /intercomSettings/i] },
   { label: 'Drift',        category: 'support', tests: [/js\.driftt\.com/i, /drift\.load/i] },
   { label: 'Zendesk',      category: 'support', tests: [/static\.zdassets\.com/i, /zopim\.com/i] },
@@ -316,7 +313,7 @@ const TECH_SIGNATURES = [
   { label: 'Tawk.to',      category: 'support', tests: [/embed\.tawk\.to/i] },
   { label: 'LiveChat',     category: 'support', tests: [/cdn\.livechatinc\.com/i] },
 
-  // ── Frameworks ──
+  // Frameworks
   { label: 'Next.js',      category: 'framework', tests: [/__NEXT_DATA__/i, /\/_next\/static\//i] },
   { label: 'Nuxt',         category: 'framework', tests: [/__NUXT__/i, /\/_nuxt\//i] },
   { label: 'React',        category: 'framework', tests: [/react(-dom)?[@.-]/i, /data-reactroot/i, /__REACT_DEVTOOLS/i] },
@@ -326,21 +323,12 @@ const TECH_SIGNATURES = [
   { label: 'Astro',        category: 'framework', tests: [/astro-island/i, /data-astro-cid/i] },
   { label: 'Angular',      category: 'framework', tests: [/ng-version=/i, /angular[@.-]/i] },
 
-  // ── CDN / hosting (weak signal, kept last) ──
+  // CDN / hosting
   { label: 'Cloudflare',   category: 'infra', tests: [/cdnjs\.cloudflare\.com/i, /\/cdn-cgi\//i] },
   { label: 'Vercel',       category: 'infra', tests: [/vercel-insights/i, /\.vercel\.app/i] },
   { label: 'Netlify',      category: 'infra', tests: [/\.netlify\.app/i, /netlify-identity/i] }
 ];
 
-/**
- * Detect tech stack from homepage HTML already fetched by fetchEntitySignal.
- * Returns { cms, commerce, analytics, marketing, support, framework, infra, all }
- * or null when nothing matched.
- *
- * NOTE: only the first ~20KB of HTML is available, so <head> markers (CMS,
- * framework, GTM) are reliably caught while late-loading <body> scripts may
- * be missed. The DeepResearcher summary reports the real hit rate.
- */
 function parseTechStack(html) {
   if (!html || typeof html !== 'string') return null;
 
@@ -351,8 +339,7 @@ function parseTechStack(html) {
   const all = [];
 
   for (const sig of TECH_SIGNATURES) {
-    const hit = sig.tests.some(re => re.test(html));
-    if (!hit) continue;
+    if (!sig.tests.some(re => re.test(html))) continue;
     if (buckets[sig.category] && !buckets[sig.category].includes(sig.label)) {
       buckets[sig.category].push(sig.label);
     }
@@ -361,30 +348,16 @@ function parseTechStack(html) {
 
   if (all.length === 0) return null;
 
-  // Suppress React when a meta-framework already explains it
   if (buckets.framework.includes('Next.js') || buckets.framework.includes('Gatsby')) {
     buckets.framework = buckets.framework.filter(x => x !== 'React');
   }
-  // GA4 implies gtag; drop legacy UA duplicate noise if both present is fine to keep
-  const cleanedAll = [];
-  for (const label of all) {
-    if (label === 'React' && (buckets.framework.includes('Next.js') || buckets.framework.includes('Gatsby'))) continue;
-    cleanedAll.push(label);
-  }
+  const cleanedAll = all.filter(label =>
+    !(label === 'React' && (buckets.framework.includes('Next.js') || buckets.framework.includes('Gatsby')))
+  );
 
-  return {
-    cms: buckets.cms,
-    commerce: buckets.commerce,
-    analytics: buckets.analytics,
-    marketing: buckets.marketing,
-    support: buckets.support,
-    framework: buckets.framework,
-    infra: buckets.infra,
-    all: cleanedAll
-  };
+  return { ...buckets, all: cleanedAll };
 }
 
-/** Flat list for simple rendering. */
 function techStackLabels(techStackValue) {
   if (!techStackValue) return [];
   if (Array.isArray(techStackValue)) return techStackValue;
@@ -392,10 +365,131 @@ function techStackLabels(techStackValue) {
   return [];
 }
 
+/* ═══════════ GROWTH SIGNAL INFERENCE ═══════════
+   Rules fire ONLY on tools actually detected in the homepage HTML.
+   Summary text is templated from those tool names — no model, no invention.
+   Highest-priority match wins. Returns null when nothing qualifies.
+
+   Every rule states an observable fact and its direct commercial implication.
+   Nothing here claims hiring, funding, or expansion unless separately verified.
+*/
+const GROWTH_RULES = [
+  {
+    id: 'paid_acquisition',
+    signal_type: 'active_acquisition',
+    priority: 1,
+    requires_any: ['Meta Pixel', 'TikTok Pixel', 'Pinterest Tag', 'LinkedIn Insight'],
+    requires_all: [],
+    label: 'Paid acquisition active',
+    template: (tools) => `Running ${tools.join(' and ')} on their site — paid social acquisition is live and being tracked.`
+  },
+  {
+    id: 'marketing_automation',
+    signal_type: 'marketing_investment',
+    priority: 2,
+    requires_any: ['HubSpot', 'Marketo', 'Pardot', 'ActiveCampaign', 'Klaviyo', 'Salesforce'],
+    requires_all: [],
+    label: 'Marketing automation in place',
+    template: (tools) => `Paying for ${tools.join(' and ')} — recurring marketing spend and an established nurture operation.`
+  },
+  {
+    id: 'conversion_optimisation',
+    signal_type: 'optimisation_active',
+    priority: 3,
+    requires_any: ['Hotjar', 'Microsoft Clarity', 'Mixpanel', 'Segment'],
+    requires_all: [],
+    label: 'Conversion optimisation active',
+    template: (tools) => `Using ${tools.join(' and ')} to analyse visitor behaviour — actively working on conversion performance.`
+  },
+  {
+    id: 'tracked_measurement',
+    signal_type: 'measurement_mature',
+    priority: 4,
+    requires_any: [],
+    requires_all: ['Google Tag Manager', 'Google Analytics 4'],
+    label: 'Measurement stack mature',
+    template: () => 'Google Tag Manager and GA4 both deployed — measurement infrastructure is in place beyond basic analytics.'
+  },
+  {
+    id: 'sales_motion',
+    signal_type: 'sales_capacity',
+    priority: 5,
+    requires_any: ['Intercom', 'Drift', 'Calendly'],
+    requires_all: [],
+    label: 'Inbound sales motion',
+    template: (tools) => `Running ${tools.join(' and ')} for inbound conversations — staffed to handle live enquiries.`
+  },
+  {
+    id: 'modern_rebuild',
+    signal_type: 'recent_web_investment',
+    priority: 6,
+    requires_any: ['Webflow', 'Framer', 'Next.js', 'Astro', 'Sanity', 'Contentful'],
+    requires_all: [],
+    label: 'Modern web build',
+    template: (tools) => `Site built on ${tools.join(' and ')} — recent investment in web presence rather than a legacy template.`
+  },
+  {
+    id: 'commerce_live',
+    signal_type: 'commerce_active',
+    priority: 7,
+    requires_any: ['Shopify', 'BigCommerce', 'WooCommerce', 'Magento'],
+    requires_all: [],
+    label: 'Commerce operation live',
+    template: (tools) => `Selling through ${tools.join(' and ')} — transactional revenue running alongside service work.`
+  }
+];
+
 /**
- * Parse enrichment fields from the homepage <head> HTML.
- * Already fetched by fetchEntitySignal — zero additional requests.
+ * Infer a growth signal from the detected tech stack.
+ * @param {object|null} techStack - output of parseTechStack()
+ * @param {string|null} sourceUrl - the homepage the stack was read from
+ * @returns {object} field object with status 'derived', or notFound()
  */
+function deriveGrowthFromStack(techStack, sourceUrl = null) {
+  const labels = techStackLabels(techStack);
+  if (!labels.length) return notFound();
+
+  const present = new Set(labels);
+
+  for (const rule of GROWTH_RULES) {
+    const anyMatch = rule.requires_any.filter(t => present.has(t));
+    const allMatch = rule.requires_all.every(t => present.has(t));
+
+    const fires = rule.requires_all.length
+      ? allMatch
+      : anyMatch.length > 0;
+
+    if (!fires) continue;
+
+    const observed = rule.requires_all.length
+      ? [...rule.requires_all]
+      : anyMatch;
+
+    return makeField(
+      {
+        signal_type: rule.signal_type,
+        label: rule.label,
+        summary: rule.template(observed),
+        evidence_quote: null,
+        signal_date: null,
+        observed_tools: observed
+      },
+      'derived',
+      sourceUrl,
+      0.75,
+      {
+        method: 'inferred_from_tech_stack',
+        rule_id: rule.id,
+        input_field: 'tech_stack',
+        observed_tools: observed,
+        note: 'Inference from detected tools, not a published announcement.'
+      }
+    );
+  }
+
+  return notFound();
+}
+
 function parseHeadEnrichment(headHtml, website) {
   if (!headHtml || typeof headHtml !== 'string') return {};
   const out = {};
@@ -501,276 +595,4 @@ function assembleCompany(data = {}) {
       meta[name] = verified(incoming, null, 0.8);
     }
   }
-  company.optional_metadata = meta;
-
-  const enrichment = {};
-  for (const name of ENRICHMENT_FIELDS) {
-    const incoming = data[name];
-    if (incoming && typeof incoming === 'object' && 'value' in incoming) {
-      enrichment[name] = makeField(
-        incoming.value, incoming.status, incoming.source_url,
-        incoming.confidence, incoming.derived_from
-      );
-    } else if (hasValue(incoming)) {
-      enrichment[name] = derived(incoming, { method: 'enrichment_extraction' });
-    } else {
-      enrichment[name] = notFound();
-    }
-  }
-  company.enrichment = enrichment;
-
-  company.contract_version = CONTRACT_VERSION;
-  return company;
-}
-
-function deriveSeniority(titleField) {
-  if (!titleField || !hasValue(titleField.value)) return notFound();
-  const t = String(titleField.value).toLowerCase();
-
-  let band = 'unknown';
-  if (/\b(ceo|chief executive|president|owner)\b/.test(t)) band = 'c_level';
-  else if (/\b(founder|co-founder|cofounder)\b/.test(t)) band = 'founder';
-  else if (/\b(managing director|managing partner|principal|partner)\b/.test(t)) band = 'director';
-  else if (/\b(director|head of|vp|vice president)\b/.test(t)) band = 'director';
-  else if (/\b(manager|lead)\b/.test(t)) band = 'manager';
-
-  return makeField(band, 'derived', null, 0.9, {
-    method: 'mapped_from_title',
-    input_field: 'decision_maker_title',
-    input_value: titleField.value
-  });
-}
-
-function deriveProofTier(profileUrlField) {
-  if (!profileUrlField || !hasValue(profileUrlField.value)) return notFound();
-  const tier = profileUrlField.derived_from?.proof_tier
-    || classifyProfileProof(profileUrlField.value, null);
-  if (!tier) return notFound();
-  return makeField(tier, 'derived', null, 1, {
-    method: 'classified_from_url',
-    input_field: 'decision_maker_profile_url',
-    input_value: profileUrlField.value,
-    label: PROFILE_PROOF_TIERS[tier]?.label || tier
-  });
-}
-
-function classifyEmail(email) {
-  if (!hasValue(email)) return 'not_found';
-  const local = String(email).split('@')[0].toLowerCase();
-  return ROLE_PREFIXES.has(local) ? 'role_based' : 'named_verified';
-}
-
-function validateOutreachAngle(angleText, citedFields, contract) {
-  if (!hasValue(angleText)) return notFound();
-  const text = String(angleText).trim();
-  if (text.length < 30 || text.length > 400) return notFound();
-
-  const cited = Array.isArray(citedFields) ? citedFields.filter(f => typeof f === 'string') : [];
-  const validCitations = cited.filter(f => {
-    const field = contract?.[f];
-    return field && hasValue(field.value);
-  });
-
-  if (validCitations.length < 2) return notFound();
-
-  return makeField(text, 'derived', null, 0.8, {
-    method: 'synthesis_of_gated_evidence',
-    cited_fields: validCitations
-  });
-}
-
-function checkDeliverable(contract, candidateCount = 30) {
-  const tier = getDensityTier(candidateCount);
-  const requiredSourced = getRequiredSourcedFields(tier);
-  const relaxedSourced = SOURCED_FIELDS.filter(f => !requiredSourced.includes(f));
-
-  const blockingFields = [];
-  const reasons = [];
-  const relaxedFields = [];
-
-  for (const name of requiredSourced) {
-    const f = contract[name];
-    if (!f || !hasValue(f.value)) {
-      blockingFields.push(name);
-      reasons.push(`${name}: no real value (tier: ${tier})`);
-      continue;
-    }
-    if (!f.source_url) {
-      blockingFields.push(name);
-      reasons.push(`${name}: value present but no source_url (tier: ${tier})`);
-      continue;
-    }
-    let okStatuses = SOURCED_OK_STATUSES;
-    if (name === 'business_email') okStatuses = EMAIL_OK_STATUSES;
-    else if (name === 'decision_maker_profile_url') okStatuses = PROFILE_URL_OK_STATUSES;
-    if (!okStatuses.includes(f.status)) {
-      blockingFields.push(name);
-      reasons.push(`${name}: status "${f.status}" not acceptable (tier: ${tier})`);
-    }
-  }
-
-  for (const name of relaxedSourced) {
-    const f = contract[name];
-    if (!f || !hasValue(f.value)) {
-      relaxedFields.push(name);
-      contract[name] = notAvailableInMarket(name, tier);
-    }
-  }
-
-  for (const name of DERIVED_FIELDS) {
-    if (name === 'decision_maker_seniority') {
-      const t = contract.decision_maker_title;
-      if (!t || !hasValue(t.value)) continue;
-    }
-    if (name === 'decision_maker_proof_tier') {
-      const u = contract.decision_maker_profile_url;
-      if (!u || !hasValue(u.value)) continue;
-    }
-    if (name === 'outreach_angle') continue;
-
-    const f = contract[name];
-    if (!f || !hasValue(f.value)) {
-      blockingFields.push(name);
-      reasons.push(`${name}: derived value missing (tier: ${tier})`);
-    }
-  }
-
-  const email = contract.business_email?.value;
-  if (hasValue(email) && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(email))) {
-    if (!blockingFields.includes('business_email')) blockingFields.push('business_email');
-    reasons.push('business_email: invalid format');
-  }
-
-  if (requiredSourced.includes('decision_maker_profile_url')) {
-    const u = contract.decision_maker_profile_url;
-    if (u && hasValue(u.value)) {
-      const proof = classifyProfileProof(u.value, contract.company_domain?.value);
-      if (!proof) {
-        if (!blockingFields.includes('decision_maker_profile_url')) blockingFields.push('decision_maker_profile_url');
-        reasons.push('decision_maker_profile_url: not a valid profile/team/press URL');
-      }
-    }
-  }
-
-  const phone = contract.phone_number?.value;
-  if (hasValue(phone)) {
-    const digits = String(phone).replace(/\D/g, '');
-    if (digits.length < 8 || digits.length > 15) {
-      if (!blockingFields.includes('phone_number')) blockingFields.push('phone_number');
-      reasons.push('phone_number: digit count out of range');
-    }
-  }
-
-  const unique = Array.from(new Set(blockingFields));
-
-  return {
-    deliverable: unique.length === 0,
-    density_tier: tier,
-    required_sourced_fields: requiredSourced.length,
-    relaxed_fields: relaxedFields,
-    blocking_fields: unique,
-    blockingFields: unique,
-    missingHardFields: unique,
-    reasons,
-    total_fields: CONTRACT_FIELDS.length,
-    filled_fields: CONTRACT_FIELDS.length - unique.length,
-    contract_version: CONTRACT_VERSION
-  };
-}
-
-function summarizeCompany(contract) {
-  let sourcedFilled = 0, derivedFilled = 0, missing = 0, relaxed = 0;
-
-  for (const name of SOURCED_FIELDS) {
-    const f = contract[name];
-    if (f && f.status === 'not_available_in_market') { relaxed++; continue; }
-    if (f && hasValue(f.value) && f.source_url) sourcedFilled++;
-    else missing++;
-  }
-  for (const name of DERIVED_FIELDS) {
-    if (name === 'outreach_angle') continue;
-    const f = contract[name];
-    if (f && hasValue(f.value)) derivedFilled++;
-    else missing++;
-  }
-
-  const countedTotal = CONTRACT_FIELDS.length - 1;
-  const filled = sourcedFilled + derivedFilled;
-  const metaCount = Object.keys(contract.optional_metadata || {}).length;
-  const enrichmentFilled = Object.values(contract.enrichment || {}).filter(f => hasValue(f?.value)).length;
-
-  return {
-    contract_version: CONTRACT_VERSION,
-    total_fields: CONTRACT_FIELDS.length,
-    counted_total: countedTotal,
-    sourced_filled: sourcedFilled,
-    sourced_total: SOURCED_FIELDS.length,
-    derived_filled: derivedFilled,
-    derived_total: DERIVED_FIELDS.length - 1,
-    relaxed_fields: relaxed,
-    filled_fields: filled,
-    missing_fields: missing,
-    optional_metadata_count: metaCount,
-    enrichment_filled: enrichmentFilled,
-    enrichment_total: ENRICHMENT_FIELDS.length,
-    has_outreach_angle: hasValue(contract.outreach_angle?.value),
-    has_tech_stack: hasValue(contract.optional_metadata?.tech_stack?.value),
-    verifiedFields: sourcedFilled,
-    rangeOnlyFields: 0,
-    missingFields: missing,
-    completenessRatio: Number((filled / countedTotal).toFixed(2))
-  };
-}
-
-function isLegacyContract(contract) {
-  if (!contract || typeof contract !== 'object') return true;
-  if (contract.contract_version === CONTRACT_VERSION) return false;
-  if (['v5.2', 'v5.1', 'v5', 'v4.2', 'v4.1', 'v4'].includes(contract.contract_version)) return true;
-  return 'annual_revenue_range' in contract
-    || 'employee_count' in contract
-    || 'employee_count_range' in contract
-    || 'decision_maker_linkedin' in contract;
-}
-
-module.exports = {
-  CONTRACT_VERSION,
-  CONTRACT_FIELDS,
-  SOURCED_FIELDS,
-  DERIVED_FIELDS,
-  ENRICHMENT_FIELDS,
-  OPTIONAL_METADATA_FIELDS,
-  CORE_SOURCED_FIELDS,
-  MEDIUM_RELAXED_FIELDS,
-  THIN_RELAXED_FIELDS,
-  SOURCED_OK_STATUSES,
-  EMAIL_OK_STATUSES,
-  PROFILE_URL_OK_STATUSES,
-  PROFILE_PROOF_TIERS,
-  TECH_SIGNATURES,
-  getDensityTier,
-  getRequiredSourcedFields,
-  makeField,
-  verified,
-  rangeOnly,
-  derived,
-  notFound,
-  notAvailableInMarket,
-  hasValue,
-  isPlaceholder,
-  assembleCompany,
-  classifyProfileProof,
-  profileUrl,
-  normalizeServiceLines,
-  normalizeKeyClients,
-  parseTechStack,
-  techStackLabels,
-  parseHeadEnrichment,
-  deriveEnrichment,
-  deriveSeniority,
-  deriveProofTier,
-  classifyEmail,
-  validateOutreachAngle,
-  checkDeliverable,
-  summarizeCompany,
-  isLegacyContract
-};
+  company
