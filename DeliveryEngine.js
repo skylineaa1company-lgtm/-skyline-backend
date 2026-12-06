@@ -1,8 +1,8 @@
 // DeliveryEngine.js
-// v5.3 — tech_stack replaces employeeCountRange in output.
-//   Maps 26 contract fields + 20 enrichment fields + optional metadata.
-//   Enrichment still delivered (frontend hides it per Option A).
-//   Derived enrichment computed here so it reflects the final gated state.
+// v5.4 — growth_signal read from optional_metadata (moved out of the gate).
+//   Emits growthSignal plus growthSignalStatus and growthObservedTools so the
+//   frontend can distinguish an inference from a published announcement.
+//   Maps 25 contract fields + 20 enrichment + optional metadata.
 'use strict';
 
 const crypto = require('crypto');
@@ -32,9 +32,19 @@ function mapCompany(profile, userId) {
 
   const derivedEnr = FieldContract.deriveEnrichment(c);
 
-  // tech_stack: structured object + flat label list for easy rendering
+  // tech_stack
   const techStackRaw = gv(meta.tech_stack);
-  const techStackLabels = FieldContract.techStackLabels(techStackRaw);
+  const techLabels = FieldContract.techStackLabels(techStackRaw);
+
+  // growth_signal — lives in metadata as of v5.4.
+  // Fall back to the contract root so older saved leads still render.
+  const growthField = meta.growth_signal || c.growth_signal || null;
+  const growthRaw = gv(growthField);
+  const growthStatus = gs(growthField);
+  const growthInferred = growthField?.derived_from?.method === 'inferred_from_tech_stack';
+  const growthObservedTools = growthRaw?.observed_tools
+    || growthField?.derived_from?.observed_tools
+    || [];
 
   const mapped = {
     // Identity
@@ -48,7 +58,13 @@ function mapCompany(profile, userId) {
     // Offering & proof
     serviceLines: gv(c.service_lines),
     keyClients: gv(c.key_clients),
-    growthSignal: gv(c.growth_signal),
+
+    // Growth signal — now metadata, may be inferred
+    growthSignal: growthRaw,
+    growthSignalStatus: growthStatus,
+    growthSignalInferred: growthInferred,
+    growthObservedTools: growthObservedTools,
+    growthSignalSourceUrl: gsrc(growthField),
 
     // Contact
     email: gv(c.business_email),
@@ -77,15 +93,15 @@ function mapCompany(profile, userId) {
     sourceUrls: gv(c.source_urls),
     lastVerified: gv(c.last_verified),
 
-    // Optional metadata — tech_stack replaces employeeCountRange
+    // Optional metadata
     techStack: techStackRaw,
-    techStackLabels: techStackLabels,
-    techStackCount: techStackLabels.length,
+    techStackLabels: techLabels,
+    techStackCount: techLabels.length,
     foundedYear: gv(meta.founded_year),
     decisionMakerLinkedin: gv(meta.decision_maker_linkedin),
     optionalMetadata: meta,
 
-    // Enrichment (20) — still delivered, hidden in frontend
+    // Enrichment (20) — delivered, hidden in frontend
     metaDescription: gv(enr.meta_description),
     ogTitle: gv(enr.og_title),
     ogDescription: gv(enr.og_description),
@@ -185,8 +201,9 @@ class DeliveryEngine {
     const anglesPresent = mappedCompanies.filter(c => c.outreachAngle).length;
     const enrichmentPresent = mappedCompanies.filter(c => c.dataCompletenessPct > 0).length;
     const techStackPresent = mappedCompanies.filter(c => c.techStackCount > 0).length;
+    const growthPresent = mappedCompanies.filter(c => c.growthSignal).length;
+    const growthInferredCount = mappedCompanies.filter(c => c.growthSignalInferred).length;
 
-    // Which technologies showed up across the delivered set
     const techFrequency = {};
     mappedCompanies.forEach(c => {
       (c.techStackLabels || []).forEach(label => {
@@ -194,6 +211,12 @@ class DeliveryEngine {
       });
     });
     const topTech = Object.entries(techFrequency).sort((a, b) => b[1] - a[1]).slice(0, 8);
+
+    const growthTypes = {};
+    mappedCompanies.forEach(c => {
+      const t = c.growthSignal?.signal_type;
+      if (t) growthTypes[t] = (growthTypes[t] || 0) + 1;
+    });
 
     const result = {
       jobId: job.jobId,
@@ -209,6 +232,9 @@ class DeliveryEngine {
         tech_stack_rate_pct: mappedCompanies.length
           ? Math.round((techStackPresent / mappedCompanies.length) * 100) : 0,
         top_technologies: topTech,
+        growth_signals_present: growthPresent,
+        growth_signals_inferred: growthInferredCount,
+        growth_signal_types: growthTypes,
         credits_used: job.searchCreditsUsed || 0,
         contract_version: FieldContract.CONTRACT_VERSION,
         rejection_ledger_size: rejectionLedger.length
@@ -235,6 +261,9 @@ class DeliveryEngine {
       anglesPresent,
       enrichmentPresent,
       techStackPresent: `${techStackPresent}/${mappedCompanies.length}`,
+      growthPresent: `${growthPresent}/${mappedCompanies.length}`,
+      growthInferred: growthInferredCount,
+      growthTypes,
       topTechnologies: topTech,
       creditsUsed: job.searchCreditsUsed || 0
     });
