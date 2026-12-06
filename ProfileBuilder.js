@@ -1,12 +1,12 @@
 // ProfileBuilder.js
-// v5.3 — tech_stack replaces employee_count_range in optional metadata.
-//   26 contract fields + 20 enrichment fields unchanged.
-//   tech_stack comes from dossier.tech_stack (parsed in DeepResearcher, zero cost).
-//   Derived enrichment computed here post-assembly so it reflects final gated state.
+// v5.4 — growth_signal no longer gates delivery.
+//   GrowthSignalHunter phase REMOVED (saves ~22 searches per run).
+//   Signal inferred from detected tech stack after assembly, at zero cost.
+//   Inference is templated from observed tools; absent evidence means absent field.
+//   25 contract fields (11 sourced + 14 derived) + 20 enrichment + optional metadata.
 'use strict';
 
 const FieldContract = require('./FieldContract');
-const GrowthSignalHunter = require('./GrowthSignalHunter');
 const FieldRepairLoop = require('./FieldRepairLoop');
 const OutreachAngleBuilder = require('./OutreachAngleBuilder');
 
@@ -61,8 +61,10 @@ class ProfileBuilder {
       requiredSourced: requiredSourced.length
     });
 
-    // ── Phase 1: Assemble contracts ──
+    // ── Phase 1: Assemble contracts + infer growth signal from tech stack ──
     const allProfiles = [];
+    let growthInferred = 0;
+    const growthRuleHits = {};
 
     for (const dossier of eligible) {
       const companyName = dossier.company_name;
@@ -72,6 +74,18 @@ class ProfileBuilder {
 
       const fieldData = ProfileBuilder.buildFieldData(dossier, rescue, companyName);
       const contract = FieldContract.assembleCompany(fieldData);
+
+      // Infer growth signal from the tech stack already detected. Zero credits.
+      const techStackValue = contract.optional_metadata?.tech_stack?.value || null;
+      const website = dossier.website || `https://${dossier.domain}`;
+      const inferredGrowth = FieldContract.deriveGrowthFromStack(techStackValue, website);
+
+      if (FieldContract.hasValue(inferredGrowth.value)) {
+        contract.optional_metadata.growth_signal = inferredGrowth;
+        growthInferred++;
+        const ruleId = inferredGrowth.derived_from?.rule_id || 'unknown';
+        growthRuleHits[ruleId] = (growthRuleHits[ruleId] || 0) + 1;
+      }
 
       // Patch derived enrichment now that the contract exists
       const derivedEnr = FieldContract.deriveEnrichment(contract);
@@ -103,63 +117,22 @@ class ProfileBuilder {
       });
     }
 
-    // ── Phase 2: Growth signal hunt ──
-    const growthRequired = requiredSourced.includes('growth_signal');
-    const needsGrowth = growthRequired
-      ? allProfiles.filter(p =>
-          !p.deliverable &&
-          p.blocking_fields.includes('growth_signal') &&
-          p.blocking_fields.length <= 3
-        )
-      : [];
+    console.log('[ProfileBuilder] Growth signals inferred from tech stack', {
+      inferred: growthInferred,
+      of: allProfiles.length,
+      rate: allProfiles.length ? `${Math.round(growthInferred / allProfiles.length * 100)}%` : '0%',
+      byRule: growthRuleHits,
+      creditsSpent: 0
+    });
 
-    if (needsGrowth.length > 0 && budget?.canAfford(1)) {
-      console.log('[ProfileBuilder] Hunting growth signals for', needsGrowth.length, 'profiles');
-
-      const growthDossiers = needsGrowth
-        .map(p => eligible.find(d => d.candidate_id === p.candidate_id))
-        .filter(Boolean);
-
-      const signals = await GrowthSignalHunter.huntBatch(growthDossiers, budget);
-
-      for (const profile of needsGrowth) {
-        const signal = signals.get(profile.candidate_id);
-        if (signal && signal.signal_type && signal.source_url) {
-          profile.contract.growth_signal = FieldContract.makeField(
-            {
-              signal_type: signal.signal_type,
-              summary: signal.summary,
-              evidence_quote: signal.evidence_quote,
-              signal_date: signal.signal_date
-            },
-            'verified',
-            signal.source_url,
-            0.7
-          );
-
-          const gate = FieldContract.checkDeliverable(profile.contract, candidateCount);
-          profile.deliverable = gate.deliverable;
-          profile.blocking_fields = gate.blocking_fields;
-          profile.relaxed_fields = gate.relaxed_fields || [];
-          profile.filled_fields = gate.filled_fields;
-          profile.density_tier = gate.density_tier;
-          profile.contract_summary = FieldContract.summarizeCompany(profile.contract);
-
-          if (gate.deliverable) {
-            console.log('[ProfileBuilder] Growth signal resolved', { company: profile.company_name });
-          }
-        }
-      }
-    }
-
-    // ── Phase 3: Field repair ──
+    // ── Phase 2: Field repair for near-misses ──
     const stillBlocked = allProfiles.filter(p => !p.deliverable);
     if (stillBlocked.length > 0 && budget?.canAfford(1)) {
       const repaired = await FieldRepairLoop.repair(stillBlocked, budget, eligible, candidateCount);
       console.log('[ProfileBuilder] Field repair resolved', repaired.length, 'profiles');
     }
 
-    // ── Phase 4: Split deliverable vs reserve ──
+    // ── Phase 3: Split deliverable vs reserve ──
     const deliveredProfiles = [];
     const reserveProfiles = [];
 
@@ -172,7 +145,7 @@ class ProfileBuilder {
       }
     }
 
-    // ── Phase 5: Outreach angles ──
+    // ── Phase 4: Outreach angles ──
     const angleTargets = [...deliveredProfiles, ...reserveProfiles.filter(p => p.deliverable)];
     if (angleTargets.length > 0) {
       try {
@@ -188,7 +161,6 @@ class ProfileBuilder {
             );
             if (FieldContract.hasValue(profile.contract.outreach_angle.value)) attached++;
           }
-          profile.contract_summary = FieldContract.summarizeCompany(profile.contract);
         }
         console.log('[ProfileBuilder] Outreach angles attached', {
           attempted: angleTargets.length,
@@ -199,7 +171,7 @@ class ProfileBuilder {
       }
     }
 
-    // ── Final refresh of derived enrichment after all mutations ──
+    // ── Final refresh of derived enrichment + summaries after all mutations ──
     for (const profile of allProfiles) {
       const derivedEnr = FieldContract.deriveEnrichment(profile.contract);
       for (const [key, val] of Object.entries(derivedEnr)) {
@@ -217,6 +189,7 @@ class ProfileBuilder {
     const withAngles = allProfiles.filter(p => FieldContract.hasValue(p.contract.outreach_angle?.value)).length;
     const withMetadata = allProfiles.filter(p => Object.keys(p.contract.optional_metadata || {}).length > 0).length;
     const withTechStack = allProfiles.filter(p => FieldContract.hasValue(p.contract.optional_metadata?.tech_stack?.value)).length;
+    const withGrowth = allProfiles.filter(p => FieldContract.hasValue(p.contract.optional_metadata?.growth_signal?.value)).length;
     const withEnrichment = allProfiles.filter(p => {
       const e = p.contract.enrichment;
       return e && Object.values(e).some(f => FieldContract.hasValue(f?.value));
@@ -224,6 +197,9 @@ class ProfileBuilder {
 
     const deliveredTechStack = deliveredProfiles.filter(p =>
       FieldContract.hasValue(p.contract.optional_metadata?.tech_stack?.value)
+    ).length;
+    const deliveredGrowth = deliveredProfiles.filter(p =>
+      FieldContract.hasValue(p.contract.optional_metadata?.growth_signal?.value)
     ).length;
 
     console.log('[ProfileBuilder] FINAL', {
@@ -239,6 +215,8 @@ class ProfileBuilder {
       outreach_angles: withAngles,
       tech_stack_filled: withTechStack,
       tech_stack_on_delivered: `${deliveredTechStack}/${deliveredProfiles.length}`,
+      growth_signals: withGrowth,
+      growth_on_delivered: `${deliveredGrowth}/${deliveredProfiles.length}`,
       optional_metadata_present: withMetadata,
       enrichment_present: withEnrichment,
       ALL_MEET_GATE: deliveredProfiles.every(p => p.deliverable)
@@ -261,6 +239,9 @@ class ProfileBuilder {
         outreach_angles: withAngles,
         tech_stack_filled: withTechStack,
         tech_stack_on_delivered: deliveredTechStack,
+        growth_signals_inferred: withGrowth,
+        growth_on_delivered: deliveredGrowth,
+        growth_rule_hits: growthRuleHits,
         enrichment_present: withEnrichment,
         contract_version: FieldContract.CONTRACT_VERSION
       },
@@ -354,7 +335,7 @@ class ProfileBuilder {
     const firstQuery = dossier.search_logs?.[0]?.query || null;
 
     return {
-      // SOURCED (12)
+      // SOURCED (11) — growth_signal removed from this list in v5.4
       company_name: FieldContract.verified(companyName, website, 0.95),
       industry: fv(f, 'industry')
         ? FieldContract.verified(fv(f, 'industry').value, fv(f, 'industry').source_url, fv(f, 'industry').confidence)
@@ -367,7 +348,6 @@ class ProfileBuilder {
         : FieldContract.notFound(),
       service_lines: serviceLinesField,
       key_clients: keyClientsField,
-      growth_signal: FieldContract.notFound(),
       business_email: rescue?.email
         ? FieldContract.makeField(rescue.email, emailStatus, rescue.email_source_url, rescue.email_confidence_score || 0.7)
         : FieldContract.notFound(),
@@ -396,8 +376,9 @@ class ProfileBuilder {
       source_urls: FieldContract.derived(sources.length > 0 ? sources : [website], { method: 'aggregated_extraction_urls' }),
       last_verified: FieldContract.derived(dossier.researched_at || new Date().toISOString(), { method: 'extraction_timestamp' }),
 
-      // OPTIONAL METADATA — tech_stack replaces employee_count_range
+      // OPTIONAL METADATA
       tech_stack: techStackField,
+      growth_signal: null, // inferred in buildProfiles after assembly
       founded_year: foundedRaw
         ? FieldContract.verified(foundedRaw.value, foundedRaw.source_url, foundedRaw.confidence || 0.7)
         : null,
