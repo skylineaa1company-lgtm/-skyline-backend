@@ -1,9 +1,14 @@
+// User.js
+// v5.3 — Credit-Based Model. 1 Company = 1 Credit.
+// Migration: Old Search Count × 10 = New Credits
+// Free: 10 credits (lifetime) | Starter: 50/mo | Growth: 200/mo | Agency: 750/mo
+'use strict';
+
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
 // ═══════════════════════════════════════════
-// CREDIT LIMITS PER TIER (1 Credit = 1 Company)
-// Migration: Old Search Count × 10 = New Credits
+// CREDIT LIMITS PER TIER
 // ═══════════════════════════════════════════
 const CREDIT_LIMITS = {
   free:    10,   // Lifetime (was 1 search)
@@ -55,7 +60,6 @@ const userSchema = new mongoose.Schema({
     state:   { type: String, default: '', trim: true, maxlength: 100 },
     country: { type: String, default: '', trim: true, maxlength: 100 },
   },
-
   lastLogin: {
     type: Date,
     default: null
@@ -95,7 +99,7 @@ const userSchema = new mongoose.Schema({
   }],
 
   // ═══════════════════════════════════════════
-  // ✅ NEW: CREDIT USAGE TRACKING
+  // CREDIT USAGE TRACKING
   // ═══════════════════════════════════════════
   creditsUsed: {
     type: Number,
@@ -106,7 +110,6 @@ const userSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
-  // One-time Agency Credit Pack balance
   bonusCredits: {
     type: Number,
     default: 0,
@@ -116,7 +119,6 @@ const userSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
-
   createdAt: {
     type: Date,
     default: Date.now
@@ -140,7 +142,7 @@ userSchema.pre('save', function(next) {
 });
 
 // ═══════════════════════════════════════════
-// ✅ NEW: CREDIT HELPERS
+// CREDIT HELPERS
 // ═══════════════════════════════════════════
 
 function monthAnchor(d) {
@@ -149,7 +151,6 @@ function monthAnchor(d) {
 
 /**
  * Returns the current credit allowance state without mutating the document.
- * Monthly plans lazily reset when the calendar month changes.
  */
 userSchema.methods.getCreditState = function(now = new Date()) {
   const tier = this.subscriptionTier || 'free';
@@ -158,6 +159,7 @@ userSchema.methods.getCreditState = function(now = new Date()) {
   let used = this.creditsUsed || 0;
   let periodStart = this.creditPeriodStart || null;
 
+  // Lazy monthly reset
   if (tier !== 'free') {
     if (!periodStart || monthAnchor(periodStart).getTime() !== monthAnchor(now).getTime()) {
       used = 0;
@@ -170,7 +172,6 @@ userSchema.methods.getCreditState = function(now = new Date()) {
   const packValid = !!(this.bonusExpiresAt && this.bonusExpiresAt > now && (this.bonusCredits || 0) > 0);
   const packRemaining = packValid ? this.bonusCredits : 0;
 
-  // Next reset = first day of next month (monthly plans only)
   let resetsAt = null;
   if (tier !== 'free') {
     const anchor = monthAnchor(now);
@@ -194,20 +195,18 @@ userSchema.methods.getCreditState = function(now = new Date()) {
 /**
  * Consumes N credits. Monthly allowance first, then the credit pack.
  * Caller must await user.save().
- * @param {number} count - Number of credits to deduct (companies delivered)
  */
 userSchema.methods.consumeCredits = function(count = 1, now = new Date()) {
   if (count <= 0) return true;
 
   const state = this.getCreditState(now);
   if (state.totalRemaining < count) {
-    // Safety clamp: never go negative
-    count = state.totalRemaining;
+    count = state.totalRemaining; // Clamp to available
   }
   
   if (count === 0) return false;
 
-  // Persist any lazy month reset
+  // Persist lazy reset
   this.creditsUsed = state.used;
   this.creditPeriodStart = state.periodStart;
 
@@ -230,7 +229,7 @@ userSchema.methods.consumeCredits = function(count = 1, now = new Date()) {
   return true;
 };
 
-/** Grants a credit pack. Stacks on any unexpired balance and extends expiry. */
+/** Grants a credit pack. Stacks on any unexpired balance. */
 userSchema.methods.grantCreditPack = function(now = new Date()) {
   const stillValid = this.bonusExpiresAt && this.bonusExpiresAt > now;
   this.bonusCredits = (stillValid ? (this.bonusCredits || 0) : 0) + PACK_CREDITS;
