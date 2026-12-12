@@ -1,7 +1,5 @@
 // User.js
-// v5.3 — Credit-Based Model. 1 Company = 1 Credit.
-// Migration: Old Search Count × 10 = New Credits
-// Free: 10 credits (lifetime) | Starter: 50/mo | Growth: 200/mo | Agency: 750/mo
+// v5.3 — Credit-Based Model + Agency Branding Schema.
 'use strict';
 
 const mongoose = require('mongoose');
@@ -11,13 +9,13 @@ const bcrypt = require('bcryptjs');
 // CREDIT LIMITS PER TIER
 // ═══════════════════════════════════════════
 const CREDIT_LIMITS = {
-  free:    10,   // Lifetime (was 1 search)
-  starter: 50,   // Per month (was 5 searches)
-  growth:  200,  // Per month (was 20 searches)
-  agency:  750   // Per month (was 75 searches)
+  free:    10,   // Lifetime
+  starter: 50,   // Per month
+  growth:  200,  // Per month
+  agency:  750   // Per month
 };
 
-const PACK_CREDITS = 600;       // Was 60 searches
+const PACK_CREDITS = 600;       
 const PACK_VALIDITY_DAYS = 90;
 
 const userSchema = new mongoose.Schema({
@@ -97,6 +95,29 @@ const userSchema = new mongoose.Schema({
     subscriptionEndDate: { type: Date },
     type: { type: String, default: 'subscription' }
   }],
+
+  // ═══════════════════════════════════════════
+  // ✅ NEW: AGENCY BRANDING CONFIGURATION
+  // Only editable by 'agency' tier users
+  // ═══════════════════════════════════════════
+  agencyBranding: {
+    enabled: { type: Boolean, default: false },
+    logoUrl: { 
+      type: String, 
+      default: null,
+      validate: {
+        validator: function(v) {
+          return v === null || /^https?:\/\//.test(v);
+        },
+        message: props => `${props.value} is not a valid URL!`
+      }
+    },
+    primaryColor: { type: String, default: '#00DFFF' }, 
+    secondaryColor: { type: String, default: '#2ecc71' },
+    companyName: { type: String, default: '' },
+    website: { type: String, default: '' },
+    footerText: { type: String, default: 'Confidential Report' }
+  },
 
   // ═══════════════════════════════════════════
   // CREDIT USAGE TRACKING
