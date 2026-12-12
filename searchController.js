@@ -1,4 +1,8 @@
 // searchController.js
+// v5.3 — Credit-Based Charging. Passes req.creditBudget to orchestrator.
+// Charges exact number of delivered companies after successful completion.
+'use strict';
+
 const { generateFreeResponse } = require('./Free');
 const { resolveUserId } = require('./auth');
 const Lead = require('./Lead');
@@ -13,12 +17,13 @@ function buildSearchMessage(query, locations, industries, sizes) {
 }
 
 /**
- * ✅ NEW: Charge N credits based on actual companies delivered.
+ * Charge N credits based on actual companies delivered.
  * Called ONLY after a search is confirmed completed.
  */
 async function chargeCredits(req, companyCount) {
     try {
-        if (!companyCount || companyCount <= 0) return null; // No charge for failed/empty searches
+        // No charge for failed/empty searches (saves API cost waste protection)
+        if (!companyCount || companyCount <= 0) return null; 
 
         let user = req.searchUser || null;
 
