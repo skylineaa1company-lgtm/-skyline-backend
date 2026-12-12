@@ -1,4 +1,5 @@
 // searchLimits.js — Credit quota enforcement middleware
+// v5.3 — Calculates dynamic budget per search to prevent API waste.
 'use strict';
 
 const User = require('./User');
@@ -8,7 +9,7 @@ const MAX_COMPANIES_PER_SEARCH = 10;
 
 /**
  * Pre-flight check. Rejects with 429 if no credits remain.
- * Attaches req.searchUser and req.creditBudget (max companies allowed for THIS search).
+ * Attaches req.searchUser, req.searchState, and req.creditBudget.
  */
 async function enforceSearchLimit(req, res, next) {
   try {
@@ -66,7 +67,7 @@ async function enforceSearchLimit(req, res, next) {
 
     req.searchUser = user;
     req.searchState = state;
-    req.creditBudget = effectiveTarget; // Pass this to Free.js orchestrator
+    req.creditBudget = effectiveTarget; 
     
     console.log(`[searchLimits] User ${uid} budget set: Available=${availableCredits}, Target=${effectiveTarget}`);
     return next();
