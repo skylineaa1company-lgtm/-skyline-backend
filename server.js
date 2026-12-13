@@ -129,19 +129,23 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       });
     }
 
-    // 4. SECURE DATA FETCH (IDOR Guard) - FLEXIBLE QUERY
-    // Try to find by 'companyId' first
-    let leads = await Lead.find({
-      userId: req.user._id,
-      companyId: { $in: companyIds }
-    }).lean();
+    // 4. SECURE DATA FETCH (IDOR Guard) - SMART QUERY
+    let leads = [];
+    
+    // Check if the first ID looks like a MongoDB ObjectId (24 hex chars)
+    const isObjectIdFormat = companyIds.length > 0 && /^[0-9a-fA-F]{24}$/.test(companyIds[0]);
 
-    // If no results found, try searching by the Lead's own _id 
-    // (in case the frontend is sending Lead IDs instead of Company IDs)
-    if (!leads.length) {
+    if (isObjectIdFormat) {
+      // If they look like ObjectIds, search by _id
       leads = await Lead.find({
         userId: req.user._id,
         _id: { $in: companyIds }
+      }).lean();
+    } else {
+      // If they look like slugs/names, search by companyId
+      leads = await Lead.find({
+        userId: req.user._id,
+        companyId: { $in: companyIds }
       }).lean();
     }
 
