@@ -134,7 +134,7 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       });
     }
 
-    // 4. SECURE DATA FETCH (IDOR Guard) - SMART QUERY
+    // 4. SECURE DATA FETCH (IDOR Guard) - NESTED ARRAY QUERY
     let leads = [];
     
     // Check if the first ID looks like a MongoDB ObjectId (24 hex chars)
@@ -143,19 +143,34 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
     console.log('[ReportGen] Is ObjectId Format?', isObjectIdFormat);
 
     if (isObjectIdFormat) {
-      // If they look like ObjectIds, search by _id
-      console.log('[ReportGen] Searching by _id...');
+      // If they look like ObjectIds, search by Lead _id
+      console.log('[ReportGen] Searching by Lead _id...');
       leads = await Lead.find({
         userId: req.user._id,
         _id: { $in: companyIds }
       }).lean();
     } else {
-      // If they look like slugs/names, search by companyId
-      console.log('[ReportGen] Searching by companyId...');
-      leads = await Lead.find({
+      // If they look like slugs/candidateIds, search inside the companies array
+      console.log('[ReportGen] Searching by companies.candidateId...');
+      
+      // Find Leads that contain ANY of these candidateIds in their companies array
+      const matchingLeads = await Lead.find({
         userId: req.user._id,
-        companyId: { $in: companyIds }
+        'companies.candidateId': { $in: companyIds }
       }).lean();
+
+      // Now extract only the specific company objects from those leads
+      leads = [];
+      for (const lead of matchingLeads) {
+        for (const company of lead.companies) {
+          if (companyIds.includes(company.candidateId)) {
+            // Add the lead's metadata so we know which user/job it belongs to
+            company.userId = lead.userId;
+            company.jobId = lead.jobId;
+            leads.push(company);
+          }
+        }
+      }
     }
 
     console.log('[ReportGen] Leads Found:', leads.length);
