@@ -106,6 +106,11 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
   try {
     const { companyIds, whiteLabel, brandingOverride } = req.body;
 
+    // ✅ DEBUG LOGS
+    console.log('[ReportGen] Received Body:', JSON.stringify(req.body));
+    console.log('[ReportGen] User Tier:', req.user.subscriptionTier);
+    console.log('[ReportGen] Company IDs:', companyIds);
+
     // 1. TIER CHECK
     if (req.user.subscriptionTier !== 'agency') {
       return res.status(403).json({
@@ -135,19 +140,25 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
     // Check if the first ID looks like a MongoDB ObjectId (24 hex chars)
     const isObjectIdFormat = companyIds.length > 0 && /^[0-9a-fA-F]{24}$/.test(companyIds[0]);
 
+    console.log('[ReportGen] Is ObjectId Format?', isObjectIdFormat);
+
     if (isObjectIdFormat) {
       // If they look like ObjectIds, search by _id
+      console.log('[ReportGen] Searching by _id...');
       leads = await Lead.find({
         userId: req.user._id,
         _id: { $in: companyIds }
       }).lean();
     } else {
       // If they look like slugs/names, search by companyId
+      console.log('[ReportGen] Searching by companyId...');
       leads = await Lead.find({
         userId: req.user._id,
         companyId: { $in: companyIds }
       }).lean();
     }
+
+    console.log('[ReportGen] Leads Found:', leads.length);
 
     if (!leads.length) {
       return res.status(404).json({ error: 'NO_DATA', message: 'No valid companies found for this request.' });
