@@ -8,7 +8,7 @@ const authRoutes = require('./authRoutes');
 const locationRoutes = require('./locationRoutes');
 const industryRoutes = require('./industryRoutes');
 const searchRoutes = require('./searchRoutes');
-const leadRoutes = require('./leadRoutes'); 
+const leadRoutes = require('./leadRoutes');
 const historyRoutes = require('./historyRoutes');
 const adminRoutes = require('./adminRoutes');
 
@@ -16,7 +16,7 @@ const adminRoutes = require('./adminRoutes');
 const { handlePaddleWebhook } = require('./paddleWebhook');
 const subscriptionRoutes = require('./subscriptionRoutes');
 
-// ✅ NEW IMPORTS FOR STRATEGY 3
+// ✅ Strategy 3 Imports
 const ReportGenerator = require('./ReportGenerator');
 const User = require('./User');
 const Lead = require('./Lead');
@@ -25,7 +25,7 @@ const { USER_COOKIE, ADMIN_COOKIE } = require('./auth');
 
 const app = express();
 
-// ✅ CORS: allow Vercel frontend + localhost dev, with credentials + cookies
+// ✅ CORS
 app.use(cors({
   origin: [
     'https://skylineapp-frontend.vercel.app',
@@ -40,7 +40,7 @@ app.use(cors({
 }));
 
 // ═══════════════════════════════════════════
-// ⚠️ CRITICAL ORDER: Paddle webhook MUST be registered BEFORE express.json()
+// ⚠️ CRITICAL: Paddle webhook BEFORE express.json()
 // ═══════════════════════════════════════════
 app.post(
   '/api/webhooks/paddle',
@@ -49,12 +49,12 @@ app.post(
 );
 
 // ─── JSON parser (after webhook) ───
-// Increased limit to 5MB to accommodate Base64 logo uploads
+// Increased to 5mb for Base64 logo uploads in reports
 app.use(express.json({ limit: '5mb' }));
 app.use(cookieParser());
 app.use(passport.initialize());
 
-// ✅ FIX: Bridge BOTH separated cookie names → Authorization header
+// ✅ Bridge cookie names → Authorization header
 app.use((req, res, next) => {
   const token = req.cookies?.skyline_admin_token || req.cookies?.skyline_user_token;
   if (token && !req.headers.authorization) {
@@ -73,30 +73,28 @@ app.use('/api/auth', authRoutes);
 app.use('/api/locations', locationRoutes);
 app.use('/api/industries', industryRoutes);
 app.use('/api/search', searchRoutes);
-app.use('/api/leads', leadRoutes); 
+app.use('/api/leads', leadRoutes);
 app.use('/api/history', historyRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/subscription', subscriptionRoutes);
 
 // ═══════════════════════════════════════════
-// ✅ NEW ROUTE: STRATEGY 3 WHITE LABEL REPORTS
+// ✅ STRATEGY 3: WHITE LABEL REPORTS ROUTE
 // ═══════════════════════════════════════════
 
-// Simple Auth Middleware for this specific route to ensure req.user is populated
 async function authenticateToken(req, res, next) {
   try {
-    const token = req.cookies?.[USER_COOKIE] || req.cookies?.[ADMIN_COOKIE] || 
+    const token = req.cookies?.[USER_COOKIE] || req.cookies?.[ADMIN_COOKIE] ||
                   (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : null);
-    
+
     if (!token) return res.status(401).json({ ok: false, error: 'Not authenticated' });
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     const userId = decoded.userId;
-    
-    // Fetch full user doc (needed for consumeCredits method)
+
     const user = await User.findById(userId);
     if (!user) return res.status(401).json({ ok: false, error: 'User not found' });
-    
+
     req.user = user;
     next();
   } catch (err) {
@@ -106,24 +104,24 @@ async function authenticateToken(req, res, next) {
 
 app.post('/api/reports/generate', authenticateToken, async (req, res) => {
   try {
-    const { companyIds, whiteLabel, brandingOverride } = req.body; // ✅ Accept override
+    const { companyIds, whiteLabel, brandingOverride } = req.body;
 
-    // 1. TIER CHECK: Must be Agency
+    // 1. TIER CHECK
     if (req.user.subscriptionTier !== 'agency') {
-      return res.status(403).json({ 
-        error: 'FORBIDDEN', 
-        message: 'White-label reports are exclusive to Agency tier users.' 
+      return res.status(403).json({
+        error: 'FORBIDDEN',
+        message: 'White-label reports are exclusive to Agency tier users.'
       });
     }
 
-    // 2. CREDIT COST CALCULATION
+    // 2. CREDIT COST
     const cost = whiteLabel ? 5 : 0;
 
-    // 3. BALANCE CHECK (Pre-flight)
+    // 3. BALANCE CHECK
     const state = req.user.getCreditState();
     if (state.totalRemaining < cost) {
-      return res.status(402).json({ 
-        error: 'INSUFFICIENT_CREDITS', 
+      return res.status(402).json({
+        error: 'INSUFFICIENT_CREDITS',
         message: `You need ${cost} credits for this report. You have ${state.totalRemaining}.`,
         required: cost,
         available: state.totalRemaining,
@@ -132,31 +130,23 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
     }
 
     // 4. SECURE DATA FETCH (IDOR Guard)
-    // Ensure all requested IDs belong to THIS user
-    const leads = await Lead.find({ 
-      userId: req.user._id, 
-      companyId: { $in: companyIds } 
+    const leads = await Lead.find({
+      userId: req.user._id,
+      companyId: { $in: companyIds }
     }).lean();
 
     if (!leads.length) {
       return res.status(404).json({ error: 'NO_DATA', message: 'No valid companies found for this request.' });
     }
 
-    // Limit batch size to prevent server crash
     if (leads.length > 50) {
       return res.status(400).json({ error: 'LIMIT_EXCEEDED', message: 'Maximum 50 companies per report.' });
     }
 
-    // 5. DETERMINE FINAL BRANDING CONFIG
-    // Priority: Request Override > User Default > Fallback
+    // 5. DETERMINE FINAL BRANDING
     let finalBranding = req.user.agencyBranding || {};
-    
     if (whiteLabel && brandingOverride) {
-      // Merge override into default (so missing fields fall back to user prefs)
-      finalBranding = {
-        ...finalBranding,
-        ...brandingOverride
-      };
+      finalBranding = { ...finalBranding, ...brandingOverride };
     }
 
     // 6. GENERATE PDF
@@ -165,7 +155,6 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       pdfBuffer = await ReportGenerator.create(leads, finalBranding, whiteLabel);
     } catch (genErr) {
       console.error('[ReportGen] Generation Failed:', genErr);
-      // Do NOT deduct credits on failure
       return res.status(500).json({ error: 'GENERATION_FAILED', message: 'Server error generating PDF. No credits charged.' });
     }
 
@@ -173,7 +162,6 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
     if (cost > 0) {
       const consumed = req.user.consumeCredits(cost);
       if (!consumed) {
-        // Race condition safety net
         return res.status(409).json({ error: 'CONFLICT', message: 'Credit balance changed during generation. Please retry.' });
       }
       await req.user.save();
@@ -187,3 +175,33 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
 
   } catch (err) {
     console.error('[Reports] Critical Error:', err);
+    res.status(500).json({ error: 'SERVER_ERROR', message: 'Unexpected error processing report.' });
+  }
+});
+
+// Basic health check
+app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
+app.get('/api/health', (req, res) => res.status(200).json({ ok: true }));
+
+// ✅ 404 handler
+app.use('/api/*', (req, res) => {
+  res.status(404).json({ ok: false, error: 'Endpoint not found' });
+});
+
+// ✅ Global error handler
+app.use((err, req, res, _next) => {
+  console.error('[unhandled error]', err?.stack || err?.message || err);
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ ok: false, error: 'Invalid request format' });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ ok: false, error: 'Request too large' });
+  }
+  res.status(500).json({ ok: false, error: 'Something went wrong. Please try again.' });
+});
+
+// Start server
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`🚀 Server running on port ${PORT}`);
+});
