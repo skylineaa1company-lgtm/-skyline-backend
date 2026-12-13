@@ -2,26 +2,93 @@
 'use strict';
 
 const puppeteer = require('puppeteer');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+/**
+ * Finds the Puppeteer-bundled Chrome executable.
+ * When installed via `npx puppeteer browsers install chrome`,
+ * it lives in ~/.cache/puppeteer/chrome/
+ */
+function findBundledChrome() {
+  const cacheDir = path.join(os.homedir(), '.cache', 'puppeteer', 'chrome');
+  
+  if (!fs.existsSync(cacheDir)) return null;
+
+  // Walk the cache directory to find the chrome executable
+  try {
+    const versions = fs.readdirSync(cacheDir);
+    for (const version of versions) {
+      // Linux path: ~/.cache/puppeteer/chrome/linux-<version>/chrome-linux64/chrome
+      const linuxPath = path.join(cacheDir, version, 'chrome-linux64', 'chrome');
+      if (fs.existsSync(linuxPath)) return linuxPath;
+
+      // Alternative Linux path structure
+      const altLinuxPath = path.join(cacheDir, version, 'chrome-linux', 'chrome');
+      if (fs.existsSync(altLinuxPath)) return altLinuxPath;
+
+      // macOS path (for local dev)
+      const macPath = path.join(cacheDir, version, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium');
+      if (fs.existsSync(macPath)) return macPath;
+
+      // Windows path (for local dev)
+      const winPath = path.join(cacheDir, version, 'chrome-win', 'chrome.exe');
+      if (fs.existsSync(winPath)) return winPath;
+    }
+  } catch (err) {
+    console.warn('[ReportGen] Error searching for bundled Chrome:', err.message);
+  }
+
+  return null;
+}
 
 async function create(companies, branding, isWhiteLabel = false) {
   if (!companies || !companies.length) throw new Error('No companies provided for report.');
 
-  // ✅ Use system Chromium on Render, bundled Chrome locally
-  const executablePath = process.env.CHROMIUM_PATH || 
-                         '/usr/bin/chromium' || 
-                         undefined;
+  // ✅ Find Chrome: env var → system path → Puppeteer bundled
+  let executablePath = process.env.CHROMIUM_PATH || undefined;
 
-  const browser = await puppeteer.launch({
-    executablePath,
+  if (!executablePath) {
+    // Check common system paths
+    const systemPaths = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
+    for (const p of systemPaths) {
+      if (fs.existsSync(p)) {
+        executablePath = p;
+        break;
+      }
+    }
+  }
+
+  if (!executablePath) {
+    // Fall back to Puppeteer's bundled Chrome (installed via npx puppeteer browsers install chrome)
+    executablePath = findBundledChrome();
+  }
+
+  if (executablePath) {
+    console.log(`[ReportGen] Using Chrome at: ${executablePath}`);
+  } else {
+    console.log('[ReportGen] No Chrome found, letting Puppeteer auto-detect...');
+  }
+
+  const launchOptions = {
+    headless: 'new',
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
       '--disable-gpu',
-      '--single-process'
-    ],
-    headless: 'new'
-  });
+      '--single-process',
+      '--no-first-run',
+      '--no-zygote'
+    ]
+  };
+
+  if (executablePath) {
+    launchOptions.executablePath = executablePath;
+  }
+
+  const browser = await puppeteer.launch(launchOptions);
 
   try {
     const page = await browser.newPage();
