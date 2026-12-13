@@ -49,7 +49,8 @@ app.post(
 );
 
 // ─── JSON parser (after webhook) ───
-app.use(express.json({ limit: '10kb' }));
+// Increased limit to 5MB to accommodate Base64 logo uploads
+app.use(express.json({ limit: '5mb' }));
 app.use(cookieParser());
 app.use(passport.initialize());
 
@@ -105,7 +106,7 @@ async function authenticateToken(req, res, next) {
 
 app.post('/api/reports/generate', authenticateToken, async (req, res) => {
   try {
-    const { companyIds, whiteLabel } = req.body;
+    const { companyIds, whiteLabel, brandingOverride } = req.body; // ✅ Accept override
 
     // 1. TIER CHECK: Must be Agency
     if (req.user.subscriptionTier !== 'agency') {
@@ -132,7 +133,6 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
 
     // 4. SECURE DATA FETCH (IDOR Guard)
     // Ensure all requested IDs belong to THIS user
-    // Note: Adjust field name based on your actual Lead schema (companyId vs _id)
     const leads = await Lead.find({ 
       userId: req.user._id, 
       companyId: { $in: companyIds } 
@@ -147,17 +147,29 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'LIMIT_EXCEEDED', message: 'Maximum 50 companies per report.' });
     }
 
-    // 5. GENERATE PDF
+    // 5. DETERMINE FINAL BRANDING CONFIG
+    // Priority: Request Override > User Default > Fallback
+    let finalBranding = req.user.agencyBranding || {};
+    
+    if (whiteLabel && brandingOverride) {
+      // Merge override into default (so missing fields fall back to user prefs)
+      finalBranding = {
+        ...finalBranding,
+        ...brandingOverride
+      };
+    }
+
+    // 6. GENERATE PDF
     let pdfBuffer;
     try {
-      pdfBuffer = await ReportGenerator.create(leads, req.user.agencyBranding, whiteLabel);
+      pdfBuffer = await ReportGenerator.create(leads, finalBranding, whiteLabel);
     } catch (genErr) {
       console.error('[ReportGen] Generation Failed:', genErr);
       // Do NOT deduct credits on failure
       return res.status(500).json({ error: 'GENERATION_FAILED', message: 'Server error generating PDF. No credits charged.' });
     }
 
-    // 6. ATOMIC DEDUCTION (Only on Success)
+    // 7. ATOMIC DEDUCTION (Only on Success)
     if (cost > 0) {
       const consumed = req.user.consumeCredits(cost);
       if (!consumed) {
@@ -168,40 +180,10 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       console.log(`[ReportGen] User ${req.user._id} charged ${cost} credits for White Label report.`);
     }
 
-    // 7. SEND RESPONSE
+    // 8. SEND RESPONSE
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="Skyline_Report_${Date.now()}.pdf"`);
     res.send(pdfBuffer);
 
   } catch (err) {
     console.error('[Reports] Critical Error:', err);
-    res.status(500).json({ error: 'SERVER_ERROR', message: 'Unexpected error processing report.' });
-  }
-});
-
-// Basic health check
-app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
-app.get('/api/health', (req, res) => res.status(200).json({ ok: true }));
-
-// ✅ FIX O10: 404 handler for unknown API routes
-app.use('/api/*', (req, res) => {
-  res.status(404).json({ ok: false, error: 'Endpoint not found' });
-});
-
-// ✅ FIX C3: Global error handler
-app.use((err, req, res, _next) => {
-  console.error('[unhandled error]', err?.stack || err?.message || err);
-  if (err.type === 'entity.parse.failed') {
-    return res.status(400).json({ ok: false, error: 'Invalid request format' });
-  }
-  if (err.type === 'entity.too.large') {
-    return res.status(413).json({ ok: false, error: 'Request too large' });
-  }
-  res.status(500).json({ ok: false, error: 'Something went wrong. Please try again.' });
-});
-
-// Start server
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`🚀 Server running on port ${PORT}`);
-});
