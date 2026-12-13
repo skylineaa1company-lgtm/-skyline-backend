@@ -129,11 +129,21 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       });
     }
 
-    // 4. SECURE DATA FETCH (IDOR Guard)
-    const leads = await Lead.find({
+    // 4. SECURE DATA FETCH (IDOR Guard) - FLEXIBLE QUERY
+    // Try to find by 'companyId' first
+    let leads = await Lead.find({
       userId: req.user._id,
       companyId: { $in: companyIds }
     }).lean();
+
+    // If no results found, try searching by the Lead's own _id 
+    // (in case the frontend is sending Lead IDs instead of Company IDs)
+    if (!leads.length) {
+      leads = await Lead.find({
+        userId: req.user._id,
+        _id: { $in: companyIds }
+      }).lean();
+    }
 
     if (!leads.length) {
       return res.status(404).json({ error: 'NO_DATA', message: 'No valid companies found for this request.' });
