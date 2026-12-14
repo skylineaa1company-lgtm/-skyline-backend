@@ -20,8 +20,20 @@ const subscriptionRoutes = require('./subscriptionRoutes');
 const ReportGenerator = require('./ReportGenerator');
 const User = require('./User');
 const Lead = require('./Lead');
+// ❌ REMOVED: const SavedCompany = require('./SavedCompany'); // Causes crash due to embedded routes
 const jwt = require('jsonwebtoken');
 const { USER_COOKIE, ADMIN_COOKIE } = require('./auth');
+
+// ✅ DEFINE SAVED COMPANY MODEL LOCALLY (Safe from route conflicts)
+const SavedCompanySchema = new mongoose.Schema({
+    userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+    companyId: { type: String, required: true, index: true },
+    companyData: { type: mongoose.Schema.Types.Mixed, required: true },
+    savedAt: { type: Date, default: Date.now }
+}, { versionKey: false });
+
+SavedCompanySchema.index({ userId: 1, companyId: 1 }, { unique: true });
+const SavedCompany = mongoose.model('SavedCompany', SavedCompanySchema);
 
 const app = express();
 
@@ -49,7 +61,6 @@ app.post(
 );
 
 // ─── JSON parser (after webhook) ───
-// Increased to 5mb for Base64 logo uploads in reports
 app.use(express.json({ limit: '5mb' }));
 app.use(cookieParser());
 app.use(passport.initialize());
@@ -134,46 +145,24 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       });
     }
 
-    // 4. SECURE DATA FETCH (IDOR Guard) - NESTED ARRAY QUERY
+    // 4. SECURE DATA FETCH - Query savedcompanies collection
     let leads = [];
     
-    // Check if the first ID looks like a MongoDB ObjectId (24 hex chars)
-    const isObjectIdFormat = companyIds.length > 0 && /^[0-9a-fA-F]{24}$/.test(companyIds[0]);
+    console.log('[ReportGen] Searching in savedcompanies collection...');
+    
+    const savedCompanies = await SavedCompany.find({
+      userId: req.user._id,
+      companyId: { $in: companyIds }
+    }).lean();
 
-    console.log('[ReportGen] Is ObjectId Format?', isObjectIdFormat);
+    console.log('[ReportGen] Saved Companies Found:', savedCompanies.length);
 
-    if (isObjectIdFormat) {
-      // If they look like ObjectIds, search by Lead _id
-      console.log('[ReportGen] Searching by Lead _id...');
-      leads = await Lead.find({
-        userId: req.user._id,
-        _id: { $in: companyIds }
-      }).lean();
-    } else {
-      // If they look like slugs/candidateIds, search inside the companies array
-      console.log('[ReportGen] Searching by companies.candidateId...');
-      
-      // Find Leads that contain ANY of these candidateIds in their companies array
-      const matchingLeads = await Lead.find({
-        userId: req.user._id,
-        'companies.candidateId': { $in: companyIds }
-      }).lean();
-
-      // Now extract only the specific company objects from those leads
-      leads = [];
-      for (const lead of matchingLeads) {
-        for (const company of lead.companies) {
-          if (companyIds.includes(company.candidateId)) {
-            // Add the lead's metadata so we know which user/job it belongs to
-            company.userId = lead.userId;
-            company.jobId = lead.jobId;
-            leads.push(company);
-          }
-        }
-      }
-    }
-
-    console.log('[ReportGen] Leads Found:', leads.length);
+    // Transform to match ReportGenerator expectations
+    leads = savedCompanies.map(sc => ({
+      ...sc.companyData,
+      companyId: sc.companyId,
+      userId: sc.userId
+    }));
 
     if (!leads.length) {
       return res.status(404).json({ error: 'NO_DATA', message: 'No valid companies found for this request.' });
