@@ -1,52 +1,71 @@
-// ReportGenerator.js
-'use strict';
-
-const puppeteer = require('puppeteer');
+// ReportGenerator.js - Updated create function launch logic
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-/**
- * Generates a professional PDF report from company contracts.
- */
 async function create(companies, branding, isWhiteLabel = false) {
   if (!companies || !companies.length) throw new Error('No companies provided for report.');
 
-  // ✅ Robust Chrome detection for Render
   let executablePath = null;
-  
-  // 1. Check Render's specific cache path (from your logs)
-  const RENDER_CHROME_PATH = '/opt/render/.cache/puppeteer/chrome/linux-121.0.6167.85/chrome-linux64/chrome';
-  
-  if (fs.existsSync(RENDER_CHROME_PATH)) {
-    executablePath = RENDER_CHROME_PATH;
-    console.log(`[ReportGen] Using Render cached Chrome: ${executablePath}`);
-  } 
-  // 2. Fallback: Scan puppeteer cache dynamically
-  else {
-    const homeDir = os.homedir();
-    const puppeteerCache = path.join(homeDir, '.cache', 'puppeteer', 'chrome');
-    
-    if (fs.existsSync(puppeteerCache)) {
+
+  // ✅ METHOD 1: Use Puppeteer's built-in resolver (most reliable)
+  try {
+    executablePath = puppeteer.executablePath();
+    if (executablePath && fs.existsSync(executablePath)) {
+      console.log(`[ReportGen] Using Puppeteer resolved Chrome: ${executablePath}`);
+    } else {
+      executablePath = null; // Reset if file doesn't exist
+    }
+  } catch (err) {
+    console.warn('[ReportGen] Puppeteer.executablePath() failed:', err.message);
+  }
+
+  // ✅ METHOD 2: Scan common Render/cache paths dynamically
+  if (!executablePath) {
+    const searchPaths = [
+      // Render specific cache
+      '/opt/render/.cache/puppeteer',
+      // User home cache
+      path.join(os.homedir(), '.cache', 'puppeteer'),
+      // Node modules local chromium
+      path.join(__dirname, 'node_modules', 'puppeteer-core', '.local-chromium'),
+      path.join(__dirname, 'node_modules', 'puppeteer', '.local-chromium')
+    ];
+
+    for (const basePath of searchPaths) {
+      if (!fs.existsSync(basePath)) continue;
+      
       try {
-        const versions = fs.readdirSync(puppeteerCache);
-        for (const version of versions) {
-          const chromePath = path.join(puppeteerCache, version, 'chrome-linux64', 'chrome');
-          if (fs.existsSync(chromePath)) {
-            executablePath = chromePath;
-            console.log(`[ReportGen] Found Chrome in dynamic cache: ${executablePath}`);
-            break;
+        // Recursive search for 'chrome' executable
+        const findChrome = (dir) => {
+          const items = fs.readdirSync(dir, { withFileTypes: true });
+          for (const item of items) {
+            const fullPath = path.join(dir, item.name);
+            if (item.isDirectory()) {
+              const result = findChrome(fullPath);
+              if (result) return result;
+            } else if (item.name === 'chrome' || item.name === 'chromium') {
+              return fullPath;
+            }
           }
+          return null;
+        };
+
+        const found = findChrome(basePath);
+        if (found) {
+          executablePath = found;
+          console.log(`[ReportGen] Found Chrome via recursive scan: ${executablePath}`);
+          break;
         }
       } catch (err) {
-        console.warn('[ReportGen] Cache scan error:', err.message);
+        console.warn(`[ReportGen] Scan error in ${basePath}:`, err.message);
       }
     }
   }
 
-  // 3. Last resort: System Chromium
+  // ✅ METHOD 3: System Chromium fallback
   if (!executablePath) {
-    const systemPaths = ['/usr/bin/chromium-browser', '/usr/bin/chromium'];
+    const systemPaths = ['/usr/bin/chromium-browser', '/usr/bin/chromium', '/usr/bin/google-chrome-stable'];
     for (const p of systemPaths) {
       if (fs.existsSync(p)) {
         executablePath = p;
@@ -57,8 +76,9 @@ async function create(companies, branding, isWhiteLabel = false) {
   }
 
   if (!executablePath) {
-    console.error('[ReportGen] ❌ CRITICAL: No Chrome binary found!');
-    throw new Error('Chrome browser not found. Check Render build logs.');
+    console.error('[ReportGen] ❌ CRITICAL: No Chrome binary found after all attempts!');
+    console.error('[ReportGen] Searched paths: puppeteer.executablePath(), /opt/render/.cache, ~/.cache, node_modules, /usr/bin');
+    throw new Error('Chrome browser not found. Ensure "npx puppeteer browsers install chrome" runs in build command.');
   }
 
   const browser = await puppeteer.launch({
@@ -104,132 +124,4 @@ async function create(companies, branding, isWhiteLabel = false) {
   } finally {
     await browser.close();
   }
-}
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function buildHTMLTemplate(companies, branding, isWhiteLabel) {
-  const primaryColor = isWhiteLabel && branding.primaryColor ? branding.primaryColor : '#00DFFF';
-  const secondaryColor = isWhiteLabel && branding.secondaryColor ? branding.secondaryColor : '#2ecc71';
-
-  let logoHtml = '';
-  if (isWhiteLabel && branding.logoUrl) {
-    const safeSrc = String(branding.logoUrl).replace(/"/g, '%22').replace(/</g, '%3C').replace(/>/g, '%3E');
-    logoHtml = `<img src="${safeSrc}" alt="Logo" style="height:40px; max-width:150px; object-fit:contain;" />`;
-  } else if (!isWhiteLabel) {
-    logoHtml = `<div style="font-weight:bold; font-size:18px; color:${primaryColor};">SKYLINE AI</div>`;
-  } else {
-    logoHtml = `<div style="font-weight:bold; font-size:18px; color:${primaryColor};">${escapeHtml(branding.companyName || 'AGENCY')}</div>`;
-  }
-
-  const title = isWhiteLabel
-    ? `${escapeHtml(branding.companyName || 'Agency Name')} Lead Intelligence Report`
-    : 'Skyline AI Lead Intelligence Report';
-
-  const subtitle = isWhiteLabel
-    ? `Prepared for Client Review • ${new Date().toLocaleDateString()}`
-    : `Internal Analysis • ${new Date().toLocaleDateString()}`;
-
-  const companyCards = companies.map((c, index) => {
-    const d = c.contract || {};
-    const val = (key) => {
-      const v = d[key]?.value || c[key];
-      return v ? escapeHtml(String(v)) : 'N/A';
-    };
-    const statusBadge = (key) => {
-      const s = d[key]?.status || 'not_found';
-      const colors = { verified: '#2ecc71', named_verified: '#2ecc71', role_based: '#e67e22', derived: '#00B8D9', not_found: '#999' };
-      const bg = colors[s] || '#eee';
-      return `<span style="background:${bg}; color:white; padding:2px 6px; border-radius:4px; font-size:10px; text-transform:uppercase;">${s.replace('_', ' ')}</span>`;
-    };
-
-    return `
-      <div class="company-card" style="page-break-inside: avoid; margin-bottom: 20px; border: 1px solid #ddd; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.05);">
-        <div style="background: linear-gradient(90deg, ${primaryColor}22, transparent); padding: 15px; border-bottom: 1px solid #eee;">
-          <h3 style="margin:0; font-size:18px; color:#333;">${index + 1}. ${val('company_name')}</h3>
-          <div style="font-size:12px; color:#666; margin-top:4px;">
-            ${val('industry')} • ${val('city')}, ${val('country')}
-          </div>
-        </div>
-        <div style="padding: 15px; display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
-          <div>
-            <div style="margin-bottom:10px;">
-              <strong style="font-size:11px; color:#888; text-transform:uppercase;">Decision Maker</strong>
-              <div style="font-size:14px; margin-top:2px;">${val('decision_maker_name')} (${val('decision_maker_title')})</div>
-              <div style="font-size:11px; color:#666; margin-top:2px;">Proof: ${statusBadge('decision_maker_proof_tier')}</div>
-            </div>
-            <div style="margin-bottom:10px;">
-              <strong style="font-size:11px; color:#888; text-transform:uppercase;">Contact Info</strong>
-              <div style="font-size:13px; margin-top:2px;">📧 ${val('business_email')} ${statusBadge('email_status')}</div>
-              <div style="font-size:13px; margin-top:2px;">📞 ${val('phone_number')}</div>
-            </div>
-          </div>
-          <div>
-            <div style="margin-bottom:10px;">
-              <strong style="font-size:11px; color:#888; text-transform:uppercase;">Growth Signal</strong>
-              <div style="font-size:13px; margin-top:2px; background:#f9f9f9; padding:5px; border-radius:4px;">
-                ${val('growth_signal') !== 'N/A' ? JSON.stringify(d.growth_signal?.value || c.growth_signal || '').slice(0, 100) + '...' : 'None Detected'}
-              </div>
-            </div>
-            <div>
-              <strong style="font-size:11px; color:#888; text-transform:uppercase;">Outreach Angle</strong>
-              <div style="font-size:13px; margin-top:2px; font-style:italic; color:#555; border-left: 3px solid ${secondaryColor}; padding-left: 8px;">
-                "${val('outreach_angle') || 'No angle generated.'}"
-              </div>
-            </div>
-          </div>
-        </div>
-        <div style="background:#fafafa; padding: 10px 15px; font-size:10px; color:#999; border-top:1px solid #eee;">
-          Verified: ${val('last_verified')} | Completeness: ${Math.round((c.filledFields || 0) / 26 * 100)}%
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  return `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8">
-      <style>
-        body { font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #333; line-height: 1.5; margin: 0; padding: 0; }
-        .report-header { text-align: center; margin-bottom: 30px; padding-bottom: 20px; border-bottom: 2px solid ${primaryColor}; }
-        .report-title { font-size: 24px; font-weight: bold; color: #222; margin: 0; }
-        .report-subtitle { font-size: 14px; color: #666; margin-top: 5px; }
-        .summary-box { background: #f4f4f4; padding: 15px; border-radius: 8px; margin-bottom: 20px; display: flex; justify-content: space-around; text-align: center; }
-        .stat-item strong { display: block; font-size: 18px; color: ${primaryColor}; }
-        .stat-item span { font-size: 11px; color: #888; text-transform: uppercase; }
-      </style>
-    </head>
-    <body>
-      <div class="report-header">
-        <div style="margin-bottom:10px;">${logoHtml}</div>
-        <h1 class="report-title">${title}</h1>
-        <div class="report-subtitle">${subtitle}</div>
-      </div>
-      <div class="summary-box">
-        <div class="stat-item"><strong>${companies.length}</strong><span>Total Leads</span></div>
-        <div class="stat-item"><strong>${Math.round(companies.reduce((acc, c) => acc + (c.filledFields || 0), 0) / companies.length)}</strong><span>Avg Fields Filled</span></div>
-        <div class="stat-item"><strong>${new Date().toLocaleDateString()}</strong><span>Report Date</span></div>
-      </div>
-      ${companyCards}
-      <div style="margin-top:30px; font-size:10px; color:#aaa; text-align:center; border-top:1px solid #eee; padding-top:10px;">
-        ${isWhiteLabel
-          ? `© ${new Date().getFullYear()} ${escapeHtml(branding.companyName || 'Agency')}. All rights reserved.`
-          : `Data powered by Skyline AI. Confidential.`}
-      </div>
-    </body>
-    </html>
-  `;
-}
-
-// ✅ CRITICAL: Export the create function so server.js can use it
-module.exports = { create };
+    }
