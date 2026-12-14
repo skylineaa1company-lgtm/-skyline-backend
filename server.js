@@ -20,20 +20,28 @@ const subscriptionRoutes = require('./subscriptionRoutes');
 const ReportGenerator = require('./ReportGenerator');
 const User = require('./User');
 const Lead = require('./Lead');
-// ❌ REMOVED: const SavedCompany = require('./SavedCompany'); // Causes crash due to embedded routes
 const jwt = require('jsonwebtoken');
 const { USER_COOKIE, ADMIN_COOKIE } = require('./auth');
 
-// ✅ DEFINE SAVED COMPANY MODEL LOCALLY (Safe from route conflicts)
-const SavedCompanySchema = new mongoose.Schema({
-    userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
-    companyId: { type: String, required: true, index: true },
-    companyData: { type: mongoose.Schema.Types.Mixed, required: true },
-    savedAt: { type: Date, default: Date.now }
-}, { versionKey: false });
+// ❌ DO NOT IMPORT SavedCompany.js HERE - It has routes that crash on startup
+// const SavedCompany = require('./SavedCompany'); 
 
-SavedCompanySchema.index({ userId: 1, companyId: 1 }, { unique: true });
-const SavedCompany = mongoose.model('SavedCompany', SavedCompanySchema);
+// ✅ DEFINE SAVED COMPANY MODEL LOCALLY (Safe from route conflicts)
+// Using mongoose.models check prevents OverwriteModelError if other files load it first
+let SavedCompany;
+if (mongoose.models.SavedCompany) {
+  SavedCompany = mongoose.model('SavedCompany');
+} else {
+  const SavedCompanySchema = new mongoose.Schema({
+      userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+      companyId: { type: String, required: true, index: true },
+      companyData: { type: mongoose.Schema.Types.Mixed, required: true },
+      savedAt: { type: Date, default: Date.now }
+  }, { versionKey: false });
+
+  SavedCompanySchema.index({ userId: 1, companyId: 1 }, { unique: true });
+  SavedCompany = mongoose.model('SavedCompany', SavedCompanySchema);
+}
 
 const app = express();
 
