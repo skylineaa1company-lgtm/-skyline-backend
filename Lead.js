@@ -161,10 +161,15 @@ const LeadSchema = new mongoose.Schema(
     companiesDelivered: { type: Number, default: 0 },
     deliveryStatus: {
       type: String,
-      enum: ['pending', 'processing', 'completed', 'partial', 'failed', 'expired'],
+      enum: ['pending', 'processing', 'completed', 'partial', 'no_results', 'failed', 'expired'],
       default: 'pending'
     },
     completedAt: { type: Date, default: null },
+    deliveredAt: { type: Date, default: null },
+    contractVersion: { type: String, default: null },
+    densityTier: { type: String, default: null },
+    densityTierInfo: { type: mongoose.Schema.Types.Mixed, default: null },
+    rejectionLedger: { type: [mongoose.Schema.Types.Mixed], default: [] },
     exports: { type: Map, of: String, default: {} },
 
     // ✅ NEW v2: exact Tavily spend for this request (from SearchBudget)
