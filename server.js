@@ -48,7 +48,7 @@ const app = express();
 // ✅ CORS
 app.use(cors({
   origin: [
-    'https://skylineapp-frontend.vercel.app',
+    'https://www.skylinehq.app',
     process.env.FRONTEND_URL || 'https://skylineai-app.vercel.app',
     'https://controlsystem-roan.vercel.app',
     'http://localhost:3000',
