@@ -114,6 +114,12 @@ const SearchJobSchema = new mongoose.Schema(
       default: {}
     },
 
+    // Actual model calls and token usage per stage for this run.
+    leadGenUsage: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null
+    },
+
     // ✅ NEW v2: Smoke test results (zero-cost live-site filter)
     smokeTestResult: {
       type: mongoose.Schema.Types.Mixed,

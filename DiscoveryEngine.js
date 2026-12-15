@@ -8,8 +8,10 @@
 'use strict';
 
 const crypto = require('crypto');
+const LeadGenPolicy = require('./LeadGenPolicy');
+const { assessIcpFit } = require('./EvidenceExtractor');
 
-const CONCURRENT_LIMIT = 3;
+const CONCURRENT_LIMIT = 2;
 const DEFAULT_MAX_CANDIDATES = 60;
 
 // ── Blocked domains. Matched against the domain AND every parent suffix. ──
@@ -238,7 +240,10 @@ class DiscoveryEngine {
       return { status: 'failed', code: 'INVALID_SEARCH_PLAN', message: 'No valid search plan.' };
     }
 
-    const maxCandidates = Math.min(plan.max_candidates || DEFAULT_MAX_CANDIDATES, DEFAULT_MAX_CANDIDATES);
+    const policy = LeadGenPolicy.planFor(dependencies.targetCount || job.requestedCompanyCount || 10);
+    const maxCandidates = Math.min(plan.max_candidates || policy.discoveryPool, policy.discoveryPool, DEFAULT_MAX_CANDIDATES);
+    const earlyStop = Math.min(maxCandidates, policy.minimumDiscoveryPool);
+    const evidenceStore = dependencies.evidenceStore;
     const candidatesByDomain = new Map();
     const candidatesByUrl = new Map();
     const queryEvents = [];
@@ -250,7 +255,7 @@ class DiscoveryEngine {
     let rejected = 0;
 
     for (let i = 0; i < plan.queries.length; i += CONCURRENT_LIMIT) {
-      if (candidatesByDomain.size >= maxCandidates) break;
+      if (candidatesByDomain.size >= earlyStop) break;
 
       const batch = plan.queries.slice(i, i + CONCURRENT_LIMIT);
       const responses = await Promise.all(
@@ -265,7 +270,7 @@ class DiscoveryEngine {
         const q = batch[b];
         const resp = responses[b];
 
-        if (resp.ok) searchesUsed++;
+        if (resp.ok && !resp.cached) searchesUsed++;
         else failedSearches++;
 
         queryEvents.push({
@@ -284,20 +289,30 @@ class DiscoveryEngine {
 
           const candidate = extractCandidate(r, q, q.query_id);
           if (!candidate) { rejected++; continue; }
+          const fit = assessIcpFit({ icp: job.icp, text: candidate.source_snippet, snippet: candidate.source_snippet, candidateName: candidate.company_name, domain: candidate.domain });
+          if (fit.matched_exclusions.length) { rejected++; continue; }
+          candidate.discovery_fit = { score: fit.score, matched_terms: fit.matched_terms, evidence_excerpt: fit.evidence_excerpt };
 
-          if (candidatesByUrl.has(candidate.normalized_url) || candidatesByDomain.has(candidate.domain)) {
+          const existing = candidatesByDomain.get(candidate.domain) || candidatesByUrl.get(candidate.normalized_url);
+          if (existing) {
             duplicates++;
+            if (candidate.source_snippet && !existing.source_snippet.includes(candidate.source_snippet)) {
+              existing.source_snippet = `${existing.source_snippet}\n${candidate.source_snippet}`.slice(0, 2400);
+            }
+            existing.discovery_score = Math.max(existing.discovery_score || 0, candidate.discovery_score || 0);
+            evidenceStore?.addCandidate(existing);
             continue;
           }
 
           candidatesByUrl.set(candidate.normalized_url, candidate);
           candidatesByDomain.set(candidate.domain, candidate);
+          evidenceStore?.addCandidate(candidate);
         }
       }
     }
 
     const pool = Array.from(candidatesByDomain.values())
-      .sort((a, b) => (b.discovery_score || 0) - (a.discovery_score || 0))
+      .sort((a, b) => ((b.discovery_fit?.score || 0) + (b.discovery_score || 0) * 20) - ((a.discovery_fit?.score || 0) + (a.discovery_score || 0) * 20))
       .slice(0, maxCandidates);
 
     const discoveryResult = {

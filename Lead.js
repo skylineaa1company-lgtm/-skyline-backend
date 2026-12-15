@@ -3,6 +3,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
+const FieldContract = require('./FieldContract');
 
 const TTL_DAYS = 90;
 const TTL_SECONDS = TTL_DAYS * 24 * 60 * 60;
@@ -18,16 +19,31 @@ const ContractFieldSchema = new mongoose.Schema(
         'range_only',
         'estimated',
         'generic',
+        'derived',
+        'named_verified',
+        'role_based',
+        'not_available_in_market',
         'not_found',
         'not_publicly_available'
       ],
       default: 'not_publicly_available'
     },
     source_url: { type: String, default: null },
-    confidence: { type: Number, default: 0, min: 0, max: 1 }
+    confidence: { type: Number, default: 0, min: 0, max: 1 },
+    derived_from: { type: mongoose.Schema.Types.Mixed, default: null },
+    evidence: { type: String, default: null, maxlength: 500 }
   },
   { _id: false }
 );
+
+const contractShape = {};
+for (const name of FieldContract.CONTRACT_FIELDS) {
+  contractShape[name] = { type: ContractFieldSchema, default: null };
+}
+contractShape.optional_metadata = { type: Map, of: ContractFieldSchema, default: {} };
+contractShape.enrichment = { type: Map, of: ContractFieldSchema, default: {} };
+contractShape.contract_version = { type: String, default: null };
+const ContractSchema = new mongoose.Schema(contractShape, { _id: false });
 
 const CompanySchema = new mongoose.Schema(
   {
@@ -58,7 +74,7 @@ const CompanySchema = new mongoose.Schema(
     email: { type: String, default: null, lowercase: true, trim: true },
     emailStatus: {
       type: String,
-      enum: ['verified', 'domain_verified', 'generic', 'unverified', 'not_found', 'invalid'],
+      enum: ['verified', 'named_verified', 'role_based', 'domain_verified', 'generic', 'unverified', 'not_found', 'invalid'],
       default: 'not_found'
     },
     emailConfidenceScore: { type: Number, default: 0, min: 0, max: 1 },    // ✅ NEW
@@ -135,17 +151,55 @@ const CompanySchema = new mongoose.Schema(
     // guaranteed complete by FieldContract.assembleCompany().
     // ═══════════════════════════════════════════
     contract: {
-      type: Map,
-      of: ContractFieldSchema,
+      type: ContractSchema,
       default: {}
     },
 
-    contractSummary: {
-      totalFields: { type: Number, default: 24 },
-      verifiedFields: { type: Number, default: 0 },
-      unavailableFields: { type: Number, default: 0 },
-      completenessRatio: { type: Number, default: 0 }
-    }
+    // v5.4/efficiency pipeline fields emitted by DeliveryEngine. Declaring
+    // them prevents strict-mode stripping on saved leads.
+    serviceLines: { type: [String], default: [] },
+    keyClients: { type: mongoose.Schema.Types.Mixed, default: [] },
+    growthSignal: { type: mongoose.Schema.Types.Mixed, default: null },
+    growthSignalStatus: { type: String, default: null },
+    growthSignalInferred: { type: Boolean, default: false },
+    growthObservedTools: { type: [String], default: [] },
+    growthSignalSourceUrl: { type: String, default: null },
+    phone: { type: String, default: null },
+    decisionMakerProfileUrl: { type: String, default: null },
+    decisionMakerProofTier: { type: String, default: null },
+    outreachAngle: { type: String, default: null },
+    outreachCitedFields: { type: [String], default: [] },
+    techStack: { type: mongoose.Schema.Types.Mixed, default: null },
+    techStackLabels: { type: [String], default: [] },
+    techStackCount: { type: Number, default: 0 },
+    foundedYear: { type: mongoose.Schema.Types.Mixed, default: null },
+    optionalMetadata: { type: mongoose.Schema.Types.Mixed, default: {} },
+    metaDescription: { type: String, default: null },
+    ogTitle: { type: String, default: null },
+    ogDescription: { type: String, default: null },
+    twitterHandle: { type: String, default: null },
+    faviconUrl: { type: String, default: null },
+    canonicalUrl: { type: String, default: null },
+    language: { type: String, default: null },
+    themeColor: { type: String, default: null },
+    businessType: { type: String, default: null },
+    icpMatchEvidence: { type: [String], default: [] },
+    supportingSources: { type: [String], default: [] },
+    researchStatus: { type: String, default: null },
+    searchQueryMatched: { type: String, default: null },
+    emailDomainType: { type: String, default: null },
+    hasPhone: { type: Boolean, default: false },
+    hasDecisionMaker: { type: Boolean, default: false },
+    serviceLineCount: { type: Number, default: 0 },
+    keyClientCount: { type: Number, default: 0 },
+    dataCompletenessPct: { type: Number, default: 0 },
+    contractVersion: { type: String, default: null },
+    densityTier: { type: String, default: null },
+    relaxedFields: { type: [String], default: [] },
+    filledFields: { type: Number, default: 0 },
+    _fingerprint: { type: String, default: null },
+    _fpVersion: { type: String, default: null },
+    contractSummary: { type: mongoose.Schema.Types.Mixed, default: null }
   },
   { _id: false }
 );

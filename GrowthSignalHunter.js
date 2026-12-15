@@ -8,11 +8,11 @@ const SIGNAL_TYPES = ['hiring', 'funding', 'expansion', 'launch', 'client_win'];
 
 const HIRING_PATTERNS = [
   /\b(\d+)\s+(open|new|active)\s+(roles?|positions?|jobs?|vacancies?)\b/i,
-  /\bwe.re\s+(hiring|recruiting|growing|expanding)\s+(our\s+)?team\b/i,
+  /\bwe(?:\s+are|['’]re)\s+(hiring|recruiting|growing|expanding)\s+(our\s+)?team\b/i,
   /\bjoin\s+(our|the)\s+team\b/i,
   /\bcareers?\s*at\b/i,
   /\bnow\s+hiring\b/i,
-  /\bwe.re\s+looking\s+for\b/i
+  /\bwe(?:\s+are|['’]re)\s+looking\s+for\b/i
 ];
 
 const FUNDING_PATTERNS = [
@@ -46,7 +46,7 @@ const DATE_PATTERNS = [
   /\b\d{1,2}\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}\b/i,
   /\b\d{4}-\d{2}-\d{2}\b/,
   /\b(Q[1-4])\s+\d{4}\b/i,
-  /\b\d{4}\b/
+  /\b(?:in|during)\s+\d{4}\b/i
 ];
 
 function extractDate(text) {
@@ -92,7 +92,37 @@ class GrowthSignalHunter {
    * @param {object} budget - SearchBudget instance
    * @returns {object} { signal_type, summary, evidence_quote, source_url, signal_date, searches_used } or null
    */
-  static async hunt(dossier, budget) {
+  static fromEvidence(dossier, evidenceStore) {
+    const context = evidenceStore?.context(dossier);
+    if (!context) return null;
+    const documents = [
+      ...(context.pages || []).map(p => ({ url: p.url, text: p.text })),
+      ...(context.snippets || []).map(s => ({ url: s.url, text: s.text }))
+    ];
+    for (const doc of documents) {
+      if (!doc.url || !doc.text) continue;
+      const signalType = detectSignalType(doc.text);
+      if (!signalType) continue;
+      const evidenceQuote = extractEvidenceQuote(doc.text, signalType);
+      if (!evidenceQuote) continue;
+      // Dates must occur in/near the signal sentence, never a footer copyright.
+      const signalDate = extractDate(evidenceQuote);
+      return {
+        signal_type: signalType,
+        summary: evidenceQuote,
+        evidence_quote: evidenceQuote,
+        source_url: doc.url,
+        signal_date: signalDate,
+        freshness: signalDate || (signalType === 'hiring' ? 'current_page' : 'date_not_stated'),
+        searches_used: 0
+      };
+    }
+    return null;
+  }
+
+  static async hunt(dossier, budget, evidenceStore = null) {
+    const existing = GrowthSignalHunter.fromEvidence(dossier, evidenceStore);
+    if (existing) return existing;
     const name = dossier.company_name;
     const domain = dossier.domain;
     const isProduct = ['product_brand', 'retailer', 'manufacturer'].includes(dossier.business_type);
@@ -124,7 +154,7 @@ class GrowthSignalHunter {
 
       if (resp.refused) break;
       if (!resp.ok) continue;
-      searchesUsed++;
+      if (!resp.cached) searchesUsed++;
 
       for (const result of resp.results || []) {
         const blob = [result.title, result.content].filter(Boolean).join(' ');

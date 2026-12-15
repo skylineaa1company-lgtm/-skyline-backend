@@ -126,6 +126,32 @@ function mapCompany(profile, userId) {
     contractVersion: c.contract_version || FieldContract.CONTRACT_VERSION
   };
 
+  const fieldSources = {}, fieldEvidence = {}, fieldConfidence = {}, sourceReferences = [];
+  for (const [name, field] of Object.entries(c)) {
+    if (!field || typeof field !== 'object' || !('value' in field)) continue;
+    if (field.source_url) {
+      fieldSources[name] = field.source_url;
+      sourceReferences.push({ label: name.replace(/_/g, ' '), url: field.source_url });
+    }
+    const quote = field.evidence || field.derived_from?.evidence_quote;
+    if (quote) fieldEvidence[name] = String(quote).slice(0, 450);
+    if (FieldContract.hasValue(field.value)) fieldConfidence[name] = Number(field.confidence || 0);
+  }
+  mapped.candidateId = profile.candidate_id || null;
+  mapped.description = gv(enr.company_description) || '';
+  mapped.location = [mapped.city, mapped.country].filter(Boolean).join(', ');
+  mapped.decisionMakerStatus = FieldContract.hasValue(mapped.decisionMakerName) ? 'verified' : 'not_publicly_available';
+  mapped.decisionMakerSourceUrl = gsrc(c.decision_maker_name);
+  mapped.emailQuality = mapped.emailStatus === 'named_verified' && (mapped.emailConfidenceScore || 0) >= 0.8 ? 'HIGH' : (FieldContract.hasValue(mapped.email) ? 'MEDIUM' : null);
+  mapped.verificationStatus = profile.deliverable ? 'verified' : 'partial';
+  mapped.qualityScore = Number(((profile.lead_score ?? profile.lead_assessment?.score ?? 0) / 100).toFixed(3));
+  mapped.icpFitScore = Number(((profile.icp_fit_score ?? profile.lead_assessment?.icp_fit_score ?? 0) / 100).toFixed(3));
+  mapped.validationStatus = 'approved';
+  mapped.informationStatus = (profile.contract_summary?.sourced_filled || 0) >= 9 ? 'verified' : 'partial';
+  mapped.fieldSources = fieldSources;
+  mapped.fieldEvidence = fieldEvidence;
+  mapped.fieldConfidence = fieldConfidence;
+  mapped.sourceReferences = sourceReferences.slice(0, 30);
   mapped.contract = c;
   mapped.contractSummary = profile.contract_summary || null;
   mapped.densityTier = profile.density_tier || null;
