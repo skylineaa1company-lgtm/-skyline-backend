@@ -181,7 +181,7 @@ class DeliveryEngine {
         densityTier: validationSummary.density_tier || null,
         rejectionLedger,
         searchCreditsUsed: job.searchCreditsUsed || 0,
-        deliveredAt: new Date().toISOString()
+        deliveredAt: new Date(), completedAt: new Date()
       });
 
       console.log('[DeliveryEngine] Delivered', {
@@ -251,7 +251,7 @@ class DeliveryEngine {
       densityTier: validationSummary.density_tier || null,
       rejectionLedger,
       searchCreditsUsed: job.searchCreditsUsed || 0,
-      deliveredAt: new Date().toISOString()
+      deliveredAt: new Date(), completedAt: new Date()
     });
 
     console.log('[DeliveryEngine] Delivered', {
