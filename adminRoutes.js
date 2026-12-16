@@ -9,6 +9,7 @@ const Lead = require('./Lead');
 const SearchJob = require('./SearchJob');
 const CorrectionReport = require('./CorrectionReport');
 const SavedCompany = require('./SavedCompany');
+const CompanyEmailGuard = require('./CompanyEmailGuard');
 
 // All routes require admin
 router.use(requireAdmin);
@@ -345,12 +346,13 @@ router.get('/feedback/:jobId/companies', async (req, res) => {
       return res.status(404).json({ ok: false, error: 'Lead not found' });
     }
 
+    const safeLead = CompanyEmailGuard.sanitizeLeadForRead(lead);
     res.json({
       ok: true,
-      jobId: lead.jobId,
-      query: lead.query,
-      createdAt: lead.createdAt,
-      companies: lead.companies || []
+      jobId: safeLead.jobId,
+      query: safeLead.query,
+      createdAt: safeLead.createdAt,
+      companies: safeLead.companies
     });
   } catch (err) {
     console.error('[admin /feedback/:jobId/companies] error:', err?.message || err);

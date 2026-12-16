@@ -1,11 +1,20 @@
 // ReportGenerator.js
 'use strict';
 
-const puppeteer = require('puppeteer-core');
-const chromium = require('@sparticuz/chromium');
+const CompanyEmailGuard = require('./CompanyEmailGuard');
+
+function prepareSavedCompanies(savedCompanies = []) {
+  return (Array.isArray(savedCompanies) ? savedCompanies : []).map(sc => ({
+    ...CompanyEmailGuard.sanitizeCompanyForRead(sc?.companyData || {}),
+    companyId: sc?.companyId,
+    userId: sc?.userId
+  }));
+}
 
 async function create(companies, branding, isWhiteLabel = false) {
   if (!companies || !companies.length) throw new Error('No companies provided for report.');
+  const puppeteer = require('puppeteer-core');
+  const chromium = require('@sparticuz/chromium');
 
   console.log('[ReportGen] Launching browser with @sparticuz/chromium...');
   
@@ -52,6 +61,7 @@ function escapeHtml(str) {
 }
 
 function buildHTMLTemplate(companies, branding, isWhiteLabel) {
+  companies = (Array.isArray(companies) ? companies : []).map(company => CompanyEmailGuard.sanitizeCompanyForRead(company));
   const primaryColor = isWhiteLabel && branding.primaryColor ? branding.primaryColor : '#00DFFF';
   const secondaryColor = isWhiteLabel && branding.secondaryColor ? branding.secondaryColor : '#2ecc71';
 
@@ -90,6 +100,7 @@ function buildHTMLTemplate(companies, branding, isWhiteLabel) {
       <div class="company-card" style="page-break-inside: avoid; margin-bottom: 20px; border: 1px solid #ddd; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.05);">
         <div style="background: linear-gradient(90deg, ${primaryColor}22, transparent); padding: 15px; border-bottom: 1px solid #eee;">
           <h3 style="margin:0; font-size:18px; color:#333;">${index + 1}. ${val('company_name')}</h3>
+          ${c.deliverable === false ? '<div style="font-size:10px; color:#b94a48; font-weight:bold; margin-top:4px;">NOT DELIVERABLE — VALID BUSINESS EMAIL REQUIRED</div>' : ''}
           <div style="font-size:12px; color:#666; margin-top:4px;">
             ${val('industry')} • ${val('city')}, ${val('country')}
           </div>
@@ -103,7 +114,7 @@ function buildHTMLTemplate(companies, branding, isWhiteLabel) {
             </div>
             <div style="margin-bottom:10px;">
               <strong style="font-size:11px; color:#888; text-transform:uppercase;">Contact Info</strong>
-              <div style="font-size:13px; margin-top:2px;">📧 ${val('business_email')} ${statusBadge('email_status')}</div>
+              <div style="font-size:13px; margin-top:2px;">📧 ${val('business_email')} ${statusBadge('business_email')}</div>
               <div style="font-size:13px; margin-top:2px;">📞 ${val('phone_number')}</div>
             </div>
           </div>
@@ -151,7 +162,7 @@ function buildHTMLTemplate(companies, branding, isWhiteLabel) {
         <div class="report-subtitle">${subtitle}</div>
       </div>
       <div class="summary-box">
-        <div class="stat-item"><strong>${companies.length}</strong><span>Total Leads</span></div>
+        <div class="stat-item"><strong>${companies.length}</strong><span>Companies</span></div>
         <div class="stat-item"><strong>${Math.round(companies.reduce((acc, c) => acc + (c.filledFields || 0), 0) / companies.length)}</strong><span>Avg Fields Filled</span></div>
         <div class="stat-item"><strong>${new Date().toLocaleDateString()}</strong><span>Report Date</span></div>
       </div>
@@ -166,4 +177,4 @@ function buildHTMLTemplate(companies, branding, isWhiteLabel) {
   `;
 }
 
-module.exports = { create };
+module.exports = { create, prepareSavedCompanies, _private: { buildHTMLTemplate } };

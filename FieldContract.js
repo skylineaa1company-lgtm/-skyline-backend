@@ -8,6 +8,8 @@
 
 'use strict';
 
+const EmailHygiene = require('./EmailHygiene');
+
 const CONTRACT_VERSION = 'v5.4';
 
 // ── 11 SOURCED fields: real value + source_url required ──
@@ -100,14 +102,6 @@ const PLACEHOLDER_VALUES = new Set([
   'estimated', 'tbd', '-', '', 'no description.', 'no summary.'
 ]);
 
-const ROLE_PREFIXES = new Set([
-  'info', 'support', 'contact', 'hello', 'admin', 'office', 'enquiries',
-  'inquiries', 'sales', 'hi', 'hey', 'team', 'mail', 'reception', 'help',
-  'service', 'services', 'billing', 'accounts', 'press', 'media',
-  'marketing', 'careers', 'jobs', 'hr', 'legal', 'privacy', 'noreply',
-  'no-reply', 'donotreply', 'webmaster', 'postmaster'
-]);
-
 // ── Density tiers ──
 const CORE_SOURCED_FIELDS = [
   'company_name', 'industry', 'city', 'country',
@@ -149,15 +143,17 @@ function hasValue(value) {
   return !isPlaceholder(value);
 }
 
-function makeField(value, status, sourceUrl = null, confidence = 0, derivedFrom = null) {
+function makeField(value, status, sourceUrl = null, confidence = 0, derivedFrom = null, evidence = null) {
   const present = hasValue(value);
-  return {
+  const field = {
     value: present ? value : null,
     status: present ? (status || 'verified') : 'not_found',
     source_url: typeof sourceUrl === 'string' && sourceUrl.trim() ? sourceUrl.trim() : null,
     confidence: Math.min(Math.max(Number(confidence) || 0, 0), 1),
     derived_from: derivedFrom || null
   };
+  if (typeof evidence === 'string' && evidence.trim()) field.evidence = evidence.trim().slice(0, 500);
+  return field;
 }
 
 function verified(value, sourceUrl, confidence = 0.9) {
@@ -570,7 +566,7 @@ function assembleCompany(data = {}) {
     if (incoming && typeof incoming === 'object' && 'value' in incoming) {
       company[name] = makeField(
         incoming.value, incoming.status, incoming.source_url,
-        incoming.confidence, incoming.derived_from
+        incoming.confidence, incoming.derived_from, incoming.evidence
       );
     } else if (hasValue(incoming)) {
       company[name] = DERIVED_FIELDS.includes(name)
@@ -613,6 +609,7 @@ function assembleCompany(data = {}) {
   }
   company.enrichment = enrichment;
 
+  sanitizeContractEmail(company);
   company.contract_version = CONTRACT_VERSION;
   return company;
 }
@@ -649,9 +646,74 @@ function deriveProofTier(profileUrlField) {
 }
 
 function classifyEmail(email) {
-  if (!hasValue(email)) return 'not_found';
-  const local = String(email).split('@')[0].toLowerCase();
-  return ROLE_PREFIXES.has(local) ? 'role_based' : 'named_verified';
+  const parsed = EmailHygiene.inspectEmail(email, { allowReservedDomains: process.env.NODE_ENV === 'test' });
+  return parsed.ok ? (parsed.kind === 'role_based' ? 'role_based' : 'named_verified') : 'not_found';
+}
+
+// Sanitize the complete email claim, including derived metadata. Missing email
+// remains one repairable root blocker; valid repairs rebuild all projections.
+function sanitizeContractEmail(contract, companyDomain = null, options = {}) {
+  if (!contract || typeof contract !== 'object') return { rejected: false };
+  if (companyDomain && !hasValue(contract.company_domain?.value)) contract.company_domain = derived(companyDomain, { method: 'company_domain_normalization' });
+  const domain = companyDomain || contract.company_domain?.value || '';
+  const current = contract.business_email || {};
+  const raw = current.value;
+  if (!hasValue(raw)) {
+    const dependent = [current, contract.email_status, contract.email_confidence_score, contract.email_source_url];
+    const domainType = contract.enrichment instanceof Map ? contract.enrichment.get('email_domain_type') : contract.enrichment?.email_domain_type;
+    const hasStaleClaim = [...dependent, domainType].some(field => {
+      if (!field || typeof field !== 'object') return false;
+      if (field.source_url || field.evidence || Number(field.confidence) > 0) return true;
+      // Reset ProfileBuilder represents an ordinary absent email as derived
+      // not_found / 0 / null placeholders. Those are not stale claims.
+      if (!hasValue(field.value)) return false;
+      if (field.value === 'not_found' || Number(field.value) === 0) return false;
+      return field.status && !['not_found', 'not_available_in_market', 'not_publicly_available'].includes(field.status);
+    });
+    contract.business_email = notFound();
+    for (const key of ['email_status', 'email_confidence_score', 'email_source_url']) if (key in contract) contract[key] = notFound();
+    if (contract.enrichment instanceof Map && contract.enrichment.has('email_domain_type')) contract.enrichment.set('email_domain_type', notFound());
+    else if (contract.enrichment && 'email_domain_type' in contract.enrichment) contract.enrichment.email_domain_type = notFound();
+    return hasStaleClaim ? { rejected: true, reason: 'stale_email_claim' } : { rejected: false };
+  }
+  const parsed = EmailHygiene.inspectEmail(raw, {
+    companyDomain: domain || undefined,
+    requireDomainMatch: true,
+    allowPersonal: false,
+    ...options
+  });
+  if (parsed.ok) {
+    let sanitized = String(raw) !== parsed.email;
+    const nextStatus = parsed.kind === 'role_based' ? 'role_based' : 'named_verified';
+    if (current.status !== nextStatus) sanitized = true;
+    current.value = parsed.email;
+    current.status = nextStatus;
+    const evidenceKey = current.evidence ? 'evidence' : current.derived_from?.evidence_quote ? 'derived_from' : null;
+    if (evidenceKey) {
+      const quote = String(evidenceKey === 'evidence' ? current.evidence : current.derived_from.evidence_quote);
+      const candidates = EmailHygiene.extractEmailCandidates(quote);
+      const accepted = EmailHygiene.extractEmails(quote, { companyDomain: domain, requireDomainMatch: true, allowPersonal: false, ...options });
+      const allClean = candidates.length > 0 && candidates.every(candidate => EmailHygiene.parseEmailCandidate(candidate, { companyDomain: domain, requireDomainMatch: true, allowPersonal: false, ...options }).ok);
+      if (!allClean || !accepted.includes(parsed.email)) {
+        if (evidenceKey === 'evidence') current.evidence = null;
+        else delete current.derived_from.evidence_quote;
+        sanitized = true;
+      }
+    }
+    contract.business_email = current;
+    contract.email_status = derived(current.status, { method: 'email_hygiene_classification' });
+    contract.email_confidence_score = derived(Number(current.confidence) || 0, { method: 'computed_from_source_quality' });
+    contract.email_source_url = derived(current.source_url || null, { method: 'extraction_page' });
+    return { rejected: false, sanitized, email: parsed.email };
+  }
+
+  contract.business_email = notFound();
+  for (const key of ['email_status', 'email_confidence_score', 'email_source_url']) {
+    if (key in contract) contract[key] = notFound();
+  }
+  if (contract.enrichment instanceof Map && contract.enrichment.has('email_domain_type')) contract.enrichment.set('email_domain_type', notFound());
+  else if (contract.enrichment && 'email_domain_type' in contract.enrichment) contract.enrichment.email_domain_type = notFound();
+  return { rejected: true, reason: parsed.reason };
 }
 
 function validateOutreachAngle(angleText, citedFields, contract) {
@@ -677,6 +739,7 @@ function validateOutreachAngle(angleText, citedFields, contract) {
 }
 
 function checkDeliverable(contract, candidateCount = 30) {
+  sanitizeContractEmail(contract);
   const tier = getDensityTier(candidateCount);
   const requiredSourced = getRequiredSourcedFields(tier);
   const relaxedSourced = SOURCED_FIELDS.filter(f => !requiredSourced.includes(f));
@@ -715,6 +778,7 @@ function checkDeliverable(contract, candidateCount = 30) {
   }
 
   for (const name of DERIVED_FIELDS) {
+    if (['email_status', 'email_confidence_score', 'email_source_url'].includes(name) && !hasValue(contract.business_email?.value)) continue;
     if (name === 'decision_maker_seniority') {
       const t = contract.decision_maker_title;
       if (!t || !hasValue(t.value)) continue;
@@ -733,9 +797,16 @@ function checkDeliverable(contract, candidateCount = 30) {
   }
 
   const email = contract.business_email?.value;
-  if (hasValue(email) && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(email))) {
-    if (!blockingFields.includes('business_email')) blockingFields.push('business_email');
-    reasons.push('business_email: invalid format');
+  if (hasValue(email)) {
+    const parsed = EmailHygiene.inspectEmail(email, {
+      companyDomain: contract.company_domain?.value || undefined,
+      requireDomainMatch: true,
+      allowPersonal: false
+    });
+    if (!parsed.ok) {
+      if (!blockingFields.includes('business_email')) blockingFields.push('business_email');
+      reasons.push(`business_email: rejected by email hygiene (${parsed.reason})`);
+    }
   }
 
   if (requiredSourced.includes('decision_maker_profile_url')) {
@@ -871,6 +942,7 @@ module.exports = {
   deriveSeniority,
   deriveProofTier,
   classifyEmail,
+  sanitizeContractEmail,
   validateOutreachAngle,
   checkDeliverable,
   summarizeCompany,

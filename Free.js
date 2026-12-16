@@ -108,6 +108,7 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     const validation = await RequestValidator.validate(message || query, { id: userId, planId: 'free' }, { quotaService, jobRepository });
     jobId = validation.job?.jobId || null;
     if (validation.status !== 'valid') return { reply: validation.message, meta: { status: validation.status, jobId } };
+    if (jobId) progressEmitter.jobStarted(jobId);
 
     const searchBrief = validation.job.query;
     const jobData = validation.job.toObject();

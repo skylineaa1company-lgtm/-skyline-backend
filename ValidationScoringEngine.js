@@ -8,6 +8,7 @@ const FieldContract = require('./FieldContract');
 const ContactRescue = require('./ContactRescue');
 const GrowthSignalHunter = require('./GrowthSignalHunter');
 const OutreachAngleBuilder = require('./OutreachAngleBuilder');
+const CompanyEmailGuard = require('./CompanyEmailGuard');
 
 const TARGET = 10;
 
@@ -39,10 +40,21 @@ class ValidationScoringEngine {
       budgetRemaining: budget.remaining()
     });
 
-    const approved = [...profiles];
+    const approved = [];
+    const rejectionLedger = [];
+    for (const profile of profiles) {
+      const scrub = CompanyEmailGuard.sanitizeCompanyEmailInPlace(profile);
+      const gate = FieldContract.checkDeliverable(profile.contract || {}, candidateCount);
+      if (gate.deliverable && !profile.email_hygiene_rejected) approved.push(profile);
+      else rejectionLedger.push({
+        candidate_id: profile.candidate_id, company_name: profile.company_name, domain: profile.domain,
+        filled_fields: gate.filled_fields, blocking_fields: gate.blocking_fields,
+        reasons: scrub.reasons.length ? scrub.reasons.map(r => `email_hygiene:${r}`) : gate.reasons
+      });
+    }
     const seenDomains = new Set(approved.map(p => p.domain).filter(Boolean));
 
-    const rejectionLedger = reserveProfiles
+    rejectionLedger.push(...reserveProfiles
       .filter(p => !p.deliverable)
       .map(p => ({
         candidate_id: p.candidate_id,
@@ -53,7 +65,7 @@ class ValidationScoringEngine {
         reasons: p.contract
           ? FieldContract.checkDeliverable(p.contract, candidateCount).reasons
           : []
-      }));
+      })));
 
     let promoted = 0;
     const dossierLookup = new Map(dossiers.map(d => [d.candidate_id, d]));
@@ -63,7 +75,8 @@ class ValidationScoringEngine {
       if (approved.length >= TARGET) break;
       if (reserve.domain && seenDomains.has(reserve.domain)) continue;
 
-      if (reserve.deliverable) {
+      CompanyEmailGuard.sanitizeCompanyEmailInPlace(reserve);
+      if (reserve.deliverable && FieldContract.checkDeliverable(reserve.contract || {}, candidateCount).deliverable && !reserve.email_hygiene_rejected) {
         approved.push({ ...reserve, was_backfilled: true });
         if (reserve.domain) seenDomains.add(reserve.domain);
         promoted++;
@@ -86,9 +99,34 @@ class ValidationScoringEngine {
         const contract = reserve.contract;
         if (!contract) continue;
 
-        // Promote DM: runs the tiered profile-URL hunt.
-        if (rescueRecord) {
-          const upgradedRescue = await ContactRescue.promoteReserve(rescueRecord, dossier, budget);
+        // Promote contacts (including the bounded email recovery) and DM.
+        {
+          const upgradedRescue = await ContactRescue.promoteReserve(rescueRecord || {
+            candidate_id: reserve.candidate_id, company_name: reserve.company_name, domain: reserve.domain,
+            email: contract.business_email?.value || null,
+            email_source_url: contract.business_email?.source_url || null,
+            email_confidence_score: contract.business_email?.confidence || 0,
+            email_evidence: contract.business_email?.evidence || null,
+            email_recovery_attempted: Boolean(reserve.email_recovery_attempted)
+          }, dossier, budget);
+
+          if (upgradedRescue.email) {
+            contract.business_email = FieldContract.makeField(
+              upgradedRescue.email, upgradedRescue.email_status, upgradedRescue.email_source_url,
+              upgradedRescue.email_confidence_score, null, upgradedRescue.email_evidence
+            );
+            reserve.email_recovery_attempted = Boolean(upgradedRescue.email_recovery_attempted);
+            reserve.email_recovery_status = upgradedRescue.email_recovery_status;
+            reserve.email_rejection_reasons = upgradedRescue.email_rejection_reasons || [];
+          } else if (upgradedRescue.email_hygiene_rejected) {
+            contract.business_email = FieldContract.notFound();
+            reserve.email_hygiene_rejected = true;
+            reserve.email_rejection_reasons = upgradedRescue.email_rejection_reasons || [];
+          }
+          if (upgradedRescue.phone && !FieldContract.hasValue(contract.phone_number?.value)) {
+            contract.phone_number = FieldContract.makeField(upgradedRescue.phone, 'verified', upgradedRescue.phone_source_url, upgradedRescue.phone_confidence_score);
+          }
+          FieldContract.sanitizeContractEmail(contract, reserve.domain);
 
           if (upgradedRescue.decision_maker_name) {
             contract.decision_maker_name = FieldContract.verified(
@@ -143,9 +181,16 @@ class ValidationScoringEngine {
           }
         }
 
+        const derivedEnrichment = FieldContract.deriveEnrichment(contract);
+        for (const [key, value] of Object.entries(derivedEnrichment)) {
+          if (contract.enrichment && key in contract.enrichment) contract.enrichment[key] = FieldContract.derived(value, { method: 'computed_from_promoted_contract' });
+        }
         const gate = FieldContract.checkDeliverable(contract, candidateCount);
 
-        if (gate.deliverable) {
+        if (contract.business_email?.value) reserve.email_hygiene_rejected = false;
+        if (gate.deliverable && contract.business_email?.value && !reserve.email_hygiene_rejected) {
+          const priorRejection = rejectionLedger.findIndex(item => item.candidate_id === reserve.candidate_id);
+          if (priorRejection >= 0) rejectionLedger.splice(priorRejection, 1);
           const promotedProfile = {
             ...reserve,
             contract,
@@ -155,7 +200,9 @@ class ValidationScoringEngine {
             relaxed_fields: gate.relaxed_fields || [],
             filled_fields: gate.filled_fields,
             density_tier: gate.density_tier,
-            was_backfilled: true
+            was_backfilled: true,
+            email_hygiene_rejected: false,
+            email_rejection_reasons: []
           };
           approved.push(promotedProfile);
           newlyPromoted.push(promotedProfile);
@@ -166,7 +213,7 @@ class ValidationScoringEngine {
             approvedSoFar: approved.length
           });
         } else {
-          rejectionLedger.push({
+          const rejection = {
             candidate_id: reserve.candidate_id,
             company_name: reserve.company_name,
             domain: reserve.domain,
@@ -174,7 +221,10 @@ class ValidationScoringEngine {
             blocking_fields: gate.blocking_fields,
             reasons: gate.reasons,
             backfill_attempted: true
-          });
+          };
+          const priorIndex = rejectionLedger.findIndex(item => item.candidate_id === reserve.candidate_id);
+          if (priorIndex >= 0) rejectionLedger[priorIndex] = rejection;
+          else rejectionLedger.push(rejection);
         }
       } catch (err) {
         console.warn('[Validation] Promotion failed:', reserve.company_name, err.message);
@@ -182,6 +232,10 @@ class ValidationScoringEngine {
     }
 
     const finalCompanies = approved
+      .filter(profile => {
+        CompanyEmailGuard.sanitizeCompanyEmailInPlace(profile);
+        return !profile.email_hygiene_rejected && FieldContract.checkDeliverable(profile.contract || {}, candidateCount).deliverable;
+      })
       .sort((a, b) => (b.filled_fields || 0) - (a.filled_fields || 0))
       .slice(0, TARGET);
 

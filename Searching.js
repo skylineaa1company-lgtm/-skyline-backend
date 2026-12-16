@@ -4,6 +4,7 @@
 'use strict';
 
 const OpenAI = require('openai');
+const EmailHygiene = require('./EmailHygiene');
 
 // ────────────────────────────────────────────────────────────────
 // CONFIGURATION
@@ -61,17 +62,6 @@ const FALLBACK_COMPANY_SIZE = 'Not confirmed.';
 // REGEX PRE-SCAN FOR CONTACT CANDIDATES
 // ────────────────────────────────────────────────────────────────
 
-const EMAIL_REGEX_PLAIN = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-
-const EMAIL_REGEX_OBFUSCATED =
-    /[a-zA-Z0-9._%+-]+\s*[\[\(\{]\s*at\s*[\]\)\}]\s*[a-zA-Z0-9.-]+\s*[\[\(\{]\s*dot\s*[\]\)\}]\s*[a-zA-Z]{2,}/gi;
-
-const EMAIL_REGEX_HTML_ENTITY =
-    /[a-zA-Z0-9._%+-]+&#64;[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-
-const EMAIL_REGEX_MAILTO =
-    /mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi;
-
 const PHONE_REGEXES = [
     /\+?\d{1,3}[\s.-]?\(?\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,4}/g,
     /\(\d{3}\)\s*\d{3}[-.\s]?\d{4}/g,
@@ -80,19 +70,6 @@ const PHONE_REGEXES = [
 
 const VANITY_PHONE_REGEX =
     /\b(?:1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?[A-Za-z]{2,}[\s.-]?[A-Za-z]{2,}(?:[\s.-]?[A-Za-z]{2,})?\b/g;
-
-const EMAIL_BLACKLIST_SUBSTRINGS = [
-    'example.com',
-    'sentry.io',
-    'wixpress.com',
-    'placeholder',
-    'your-email',
-    'youremail',
-    'your.name',
-    'name@',
-    'email@',
-    'domain.com',
-];
 
 const PHONE_BLACKLIST_SUBSTRINGS = [
     '000-000-0000',
@@ -130,68 +107,44 @@ function convertVanityPhoneToDigits(phone) {
 // EMAIL NORMALIZATION
 // ────────────────────────────────────────────────────────────────
 
-function normalizeEmail(raw) {
-    if (typeof raw !== 'string' || raw.trim().length === 0) {
-        return null;
-    }
-
-    let email = raw.trim();
-
-    if (/^mailto:/i.test(email)) {
-        email = email.replace(/^mailto:/i, '');
-    }
-
-    email = email.replace(/\s*[\[\(\{]\s*at\s*[\]\)\}]\s*/gi, '@');
-    email = email.replace(/\s*[\[\(\{]\s*dot\s*[\]\)\}]\s*/gi, '.');
-    email = email.replace(/&#64;/g, '@');
-    email = email.replace(/\s+/g, '');
-
-    if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email)) {
-        return null;
-    }
-
-    return email.toLowerCase();
+function normalizeEmail(raw, companyDomain) {
+    const parsed = EmailHygiene.parseEmailCandidate(raw, {
+        companyDomain: companyDomain || undefined,
+        requireDomainMatch: true,
+        allowPersonal: false
+    });
+    return parsed.ok ? parsed.email : null;
 }
 
 // ────────────────────────────────────────────────────────────────
 // CONTACT SCAN
 // ────────────────────────────────────────────────────────────────
 
-function scanForContactCandidates(content) {
+function findEmailSource(content, email, companyDomain) {
+    const sections = String(content || '').split(/\n\n----- (.+?) -----\n/);
+    for (let i = 1; i < sections.length; i += 2) {
+        const url = sections[i];
+        const text = sections[i + 1] || '';
+        let official = false;
+        try { official = EmailHygiene.domainMatches(new URL(url).hostname, companyDomain); } catch (_) { continue; }
+        if (!official) continue;
+        const evidence = EmailHygiene.evidenceExcerpt(text, email, { companyDomain, requireDomainMatch: true, allowPersonal: false });
+        if (!evidence) continue;
+        return { source_url: url, evidence };
+    }
+    return { source_url: null, evidence: null };
+}
+
+function scanForContactCandidates(content, companyDomain) {
     if (typeof content !== 'string' || content.length === 0) {
         return { emails: [], phones: [] };
     }
 
-    const emailSet = new Set();
-
-    const emailPatterns = [
-        EMAIL_REGEX_PLAIN,
-        EMAIL_REGEX_OBFUSCATED,
-        EMAIL_REGEX_HTML_ENTITY,
-        EMAIL_REGEX_MAILTO,
-    ];
-
-    for (const pattern of emailPatterns) {
-        pattern.lastIndex = 0;
-        const matches = content.match(pattern) || [];
-
-        for (const raw of matches) {
-            const email = normalizeEmail(raw);
-
-            if (!email) continue;
-            if (email.length > 80) continue;
-
-            const isBlacklisted = EMAIL_BLACKLIST_SUBSTRINGS.some((b) =>
-                email.includes(b)
-            );
-            if (isBlacklisted) continue;
-
-            emailSet.add(email);
-            if (emailSet.size >= 15) break;
-        }
-
-        if (emailSet.size >= 15) break;
-    }
+    const emailSet = new Set(EmailHygiene.extractEmails(content, {
+        companyDomain: companyDomain || undefined,
+        requireDomainMatch: true,
+        allowPersonal: false
+    }).slice(0, 15));
 
     const phoneSet = new Set();
 
@@ -534,12 +487,8 @@ async function runTavilyEmailSearch(domain) {
         return null;
     }
 
-    let hostname;
-    try {
-        hostname = new URL(domain).hostname.replace(/^www\./i, '');
-    } catch (_) {
-        return null;
-    }
+    const hostname = EmailHygiene.normalizeDomain(domain);
+    if (!hostname) return null;
 
     for (let attempt = 1; attempt <= MAX_SEARCH_FALLBACK_ATTEMPTS; attempt++) {
         const startMs = Date.now();
@@ -611,7 +560,7 @@ async function extractCompanyData(
     whyMatchedFromFinder,
     sourceUrls
 ) {
-    const candidates = scanForContactCandidates(rawContent);
+    const candidates = scanForContactCandidates(rawContent, domainFromContactPages);
 
     console.log(
         `[Searching] Pre-scan candidates for ${companyName} — emails: ${candidates.emails.length}, phones: ${candidates.phones.length}`
@@ -659,7 +608,7 @@ async function extractCompanyData(
             });
 
             const output = completion.choices?.[0]?.message?.content;
-            console.log('[Searching] AI raw response:', output);
+            console.log(`[Searching] AI response received (${output.length} chars)`);
 
             if (!output) {
                 console.error('[Searching] AI returned empty content');
@@ -706,11 +655,13 @@ async function extractCompanyData(
                     ? parsed.companySize.trim()
                     : FALLBACK_COMPANY_SIZE;
 
-            const email =
-                typeof parsed?.email === 'string' &&
-                parsed.email.trim().length > 0
-                    ? parsed.email.trim()
-                    : null;
+            const normalizedAiEmail = normalizeEmail(parsed?.email, officialWebsite || domainFromContactPages);
+            // The model may select a pre-scanned candidate, never invent an
+            // own-domain permutation that was absent from the fetched source.
+            const email = (normalizedAiEmail && candidates.emails.includes(normalizedAiEmail)
+                ? normalizedAiEmail
+                : null) || candidates.emails.find(candidate => !EmailHygiene.isRoleEmail(candidate)) || candidates.emails[0] || null;
+            const emailAttribution = email ? findEmailSource(rawContent, email, officialWebsite || domainFromContactPages) : { source_url: null, evidence: null };
 
             const emailStatus = email ? 'verified' : 'not_found';
 
@@ -763,6 +714,9 @@ async function extractCompanyData(
                 companySize,
                 email,
                 emailStatus,
+                emailType: email ? (EmailHygiene.isRoleEmail(email) ? 'role_based' : 'named_verified') : 'not_found',
+                emailSourceUrl: emailAttribution.source_url,
+                emailEvidence: emailAttribution.evidence,
                 companyInformation,
                 informationStatus,
                 phoneNumber,
@@ -936,7 +890,7 @@ async function searchingRequest(contactPagesOutput) {
             continue;
         }
 
-        const initialCandidates = scanForContactCandidates(combinedContent);
+        const initialCandidates = scanForContactCandidates(combinedContent, page.domain);
 
         if (initialCandidates.emails.length === 0) {
             console.log(
@@ -955,15 +909,19 @@ async function searchingRequest(contactPagesOutput) {
                     : [];
 
                 for (const r of emailSearchResults) {
-                    const raw =
-                        typeof r.raw_content === 'string' ? r.raw_content : '';
+                    let official = false;
+                    try { official = EmailHygiene.domainMatches(new URL(r.url).hostname, page.domain); } catch (_) { continue; }
+                    if (!official) continue;
+                    const raw = [r.title, r.content, r.raw_content].filter(value => typeof value === 'string' && value.trim()).join('\n');
                     if (raw.trim().length > 0) {
-                        combinedContent += `\n\n----- ${r.url || 'email search result'} -----\n${raw}`;
+                        combinedContent += `\n\n----- ${r.url} -----\n${raw}`;
+                        urls.push(r.url);
                     }
                 }
 
                 const secondCandidates = scanForContactCandidates(
-                    combinedContent
+                    combinedContent,
+                    page.domain
                 );
 
                 console.log(
@@ -1028,4 +986,5 @@ async function searchingRequest(contactPagesOutput) {
 // EXPORTS
 // ────────────────────────────────────────────────────────────────
 
+searchingRequest._private = { normalizeEmail, scanForContactCandidates, extractCompanyData };
 module.exports = searchingRequest;

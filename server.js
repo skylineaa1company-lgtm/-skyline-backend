@@ -166,11 +166,7 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
     console.log('[ReportGen] Saved Companies Found:', savedCompanies.length);
 
     // Transform to match ReportGenerator expectations
-    leads = savedCompanies.map(sc => ({
-      ...sc.companyData,
-      companyId: sc.companyId,
-      userId: sc.userId
-    }));
+    leads = ReportGenerator.prepareSavedCompanies(savedCompanies);
 
     if (!leads.length) {
       return res.status(404).json({ error: 'NO_DATA', message: 'No valid companies found for this request.' });

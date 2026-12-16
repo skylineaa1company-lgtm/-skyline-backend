@@ -2,6 +2,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
+const CompanyEmailGuard = require('./CompanyEmailGuard');
 
 const SavedCompanySchema = new mongoose.Schema({
     userId: {
@@ -31,5 +32,17 @@ const SavedCompanySchema = new mongoose.Schema({
 
 // Compound index to prevent saving the same company twice for the same user
 SavedCompanySchema.index({ userId: 1, companyId: 1 }, { unique: true });
+
+SavedCompanySchema.pre('validate', function() {
+    if (CompanyEmailGuard.sanitizeCompanyEmailInPlace(this.companyData, { alwaysGate: true }).sanitized) {
+        this.markModified('companyData');
+    }
+});
+SavedCompanySchema.pre(['findOneAndUpdate', 'updateOne'], function() {
+    const update = this.getUpdate() || {};
+    if (update.companyData) CompanyEmailGuard.sanitizeCompanyEmailInPlace(update.companyData, { alwaysGate: true });
+    if (update.$set?.companyData) CompanyEmailGuard.sanitizeCompanyEmailInPlace(update.$set.companyData, { alwaysGate: true });
+    if (update.$setOnInsert?.companyData) CompanyEmailGuard.sanitizeCompanyEmailInPlace(update.$setOnInsert.companyData, { alwaysGate: true });
+});
 
 module.exports = mongoose.model('SavedCompany', SavedCompanySchema);

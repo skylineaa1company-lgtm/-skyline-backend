@@ -4,6 +4,7 @@ const router = express.Router();
 const SavedCompany = require('./SavedCompany');
 const jwt = require('jsonwebtoken');
 const { USER_COOKIE, ADMIN_COOKIE } = require('./auth');
+const CompanyEmailGuard = require('./CompanyEmailGuard');
 
 // Auth middleware (reuse your existing authenticateToken or create a simple one)
 async function authenticateToken(req, res, next) {
@@ -32,7 +33,12 @@ async function authenticateToken(req, res, next) {
 router.get('/api/saved-companies', authenticateToken, async (req, res) => {
   try {
     const companies = await SavedCompany.find({ userId: req.user._id }).lean();
-    res.json({ companies });
+    res.json({
+      companies: companies.map(row => ({
+        ...row,
+        companyData: CompanyEmailGuard.sanitizeCompanyForRead(row.companyData || {})
+      }))
+    });
   } catch (err) {
     console.error('[SavedCompanies] Error:', err);
     res.status(500).json({ error: 'Failed to fetch saved companies' });

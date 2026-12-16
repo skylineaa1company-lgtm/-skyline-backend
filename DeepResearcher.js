@@ -7,6 +7,7 @@
 
 const OpenAI = require('openai');
 const FieldContract = require('./FieldContract');
+const EmailHygiene = require('./EmailHygiene');
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 const MODEL = 'gpt-4o-mini';
 
@@ -125,6 +126,69 @@ function sanitizeFindings(raw, keys, allowedUrls) {
     out[key] = f;
   }
   return out;
+}
+
+function officialResult(url, domain) {
+  const host = domainOf(url);
+  const expected = EmailHygiene.normalizeDomain(domain);
+  return Boolean(host && expected && (host === expected || host.endsWith(`.${expected}`)));
+}
+function sourceExcerpt(text, raw, email, companyDomain) {
+  return EmailHygiene.evidenceExcerpt(text, email, { companyDomain, requireDomainMatch: true, allowPersonal: false }) || '';
+}
+
+// Deterministically pre-scan every supplied result. AI may select only an
+// address that appears in a supplied document; its source is re-attributed to
+// the exact document containing the accepted candidate.
+function groundBusinessEmail(aiFinding, results, companyDomain) {
+  const domain = EmailHygiene.normalizeDomain(companyDomain);
+  const rejectionReasons = new Set();
+  const candidates = [];
+  for (const result of Array.isArray(results) ? results : []) {
+    if (!result?.url) continue;
+    const text = [result.title, result.content, result.raw_content].filter(Boolean).join('\n');
+    const official = officialResult(result.url, domain);
+    for (const raw of EmailHygiene.extractEmailCandidates(text)) {
+      const parsed = EmailHygiene.parseEmailCandidate(raw, { companyDomain: domain || undefined, requireDomainMatch: true, allowPersonal: false });
+      if (!parsed.ok) {
+        if (official) rejectionReasons.add(parsed.reason);
+        continue;
+      }
+      const status = parsed.kind === 'role_based' ? 'role_based' : 'named_verified';
+      candidates.push({
+        value: parsed.email, status, official,
+        confidence: status === 'named_verified' ? (official ? 0.95 : 0.8) : (official ? 0.88 : 0.7),
+        source_url: result.url,
+        evidence: sourceExcerpt(text, raw, parsed.email, domain)
+      });
+    }
+  }
+  candidates.sort((a, b) => Number(b.status === 'named_verified') - Number(a.status === 'named_verified') || Number(b.official) - Number(a.official) || b.confidence - a.confidence);
+
+  const rawAi = aiFinding?.value;
+  if (rawAi) {
+    const parsed = EmailHygiene.inspectEmail(rawAi, { companyDomain: domain || undefined, requireDomainMatch: true, allowPersonal: false });
+    if (!parsed.ok) rejectionReasons.add(parsed.reason);
+    else {
+      const exact = candidates.find(c => c.value === parsed.email && c.source_url === aiFinding.source_url)
+        || candidates.find(c => c.value === parsed.email);
+      if (exact) return { finding: { value: exact.value, confidence: Math.max(exact.confidence, Number(aiFinding.confidence) || 0), source_url: exact.source_url, evidence: exact.evidence }, rejectionReasons: [...rejectionReasons].slice(0, 8) };
+      rejectionReasons.add('not_grounded_in_source');
+    }
+  }
+
+  const best = candidates[0];
+  if (best) {
+    return {
+      finding: { value: best.value, confidence: best.confidence, source_url: best.source_url, evidence: best.evidence },
+      rejectionReasons: [...rejectionReasons].slice(0, 8)
+    };
+  }
+  const reasons = [...rejectionReasons].slice(0, 8);
+  return {
+    finding: { value: null, confidence: 0, source_url: null, evidence: reasons.length ? `email_rejected:${reasons[0]}` : '' },
+    rejectionReasons: reasons
+  };
 }
 
 /**
@@ -372,10 +436,8 @@ async function researchCandidate(candidate, icp, budget) {
     allUrls
   );
 
-  if (detailFields.business_email.value &&
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(detailFields.business_email.value))) {
-    detailFields.business_email = { value: null, confidence: 0, source_url: null, evidence: 'invalid_format' };
-  }
+  const groundedEmail = groundBusinessEmail(detailFields.business_email, allResults, domain);
+  detailFields.business_email = groundedEmail.finding;
   if (detailFields.phone.value) {
     const digits = String(detailFields.phone.value).replace(/\D/g, '');
     if (digits.length < 8 || digits.length > 15 || /^(19|20)\d{2}$/.test(digits)) {
@@ -415,6 +477,8 @@ async function researchCandidate(candidate, icp, budget) {
     ...base,
     research_status: status,
     business_type: identity.business_type || null,
+    email_hygiene_rejected: groundedEmail.rejectionReasons.length > 0,
+    email_rejection_reasons: groundedEmail.rejectionReasons,
     has_clients: hasClients,
     homepage_head_html: entity.headHtml,
     tech_stack: techStack,
@@ -560,4 +624,5 @@ class DeepResearcher {
   }
 }
 
+DeepResearcher._private = { groundBusinessEmail, researchCandidate, sanitizeFindings };
 module.exports = DeepResearcher;

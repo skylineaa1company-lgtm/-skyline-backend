@@ -10,6 +10,7 @@ const Lead = require('./Lead');
 const SavedCompany = require('./SavedCompany');
 const CorrectionReport = require('./CorrectionReport');
 const { requireUserId } = require('./auth');
+const CompanyEmailGuard = require('./CompanyEmailGuard');
 
 const router = express.Router();
 
@@ -162,13 +163,20 @@ router.get('/', async (req, res) => {
             count: leads.length,
             ttlDays: Lead.TTL_DAYS,
             savedCompanyIds,
-            leads: leads.map(l => ({
-                id: String(l._id),
-                query: l.query,
-                companies: l.companies || [],
-                createdAt: l.createdAt,
-                expiresAt: l.expiresAt,
-            })),
+            leads: leads.map(l => {
+                const safeLead = CompanyEmailGuard.sanitizeLeadForRead(l);
+                return {
+                    id: String(l._id),
+                    query: safeLead.query,
+                    companies: safeLead.companies,
+                    companiesRequested: safeLead.companiesRequested,
+                    companiesDelivered: safeLead.companiesDelivered,
+                    deliveryStatus: safeLead.deliveryStatus,
+                    blockers: safeLead.blockers,
+                    createdAt: safeLead.createdAt,
+                    expiresAt: safeLead.expiresAt,
+                };
+            }),
         });
     } catch (err) {
         console.error('[Leads GET] error:', err?.message || err);
@@ -193,7 +201,8 @@ router.get('/history-paginated', async (req, res) => {
 
         const allCompanies = [];
         for (const lead of leads) {
-            for (const company of (lead.companies || [])) {
+            const safeLead = CompanyEmailGuard.sanitizeLeadForRead(lead);
+            for (const company of safeLead.companies) {
                 allCompanies.push({
                     ...company,
                     _sourceQuery: lead.query,
@@ -243,7 +252,7 @@ router.get('/saved-companies', async (req, res) => {
             companies: saved.map(s => ({
                 companyId: s.companyId,
                 savedAt: s.savedAt,
-                ...(s.companyData || {}),
+                ...CompanyEmailGuard.sanitizeCompanyForRead(s.companyData || {}),
             })),
         });
     } catch (err) {
@@ -267,17 +276,30 @@ router.post('/', async (req, res) => {
         return res.status(400).json({ ok: false, error: 'companies must be an array' });
     }
 
+    const prepared = [];
+    for (const item of companies) {
+        const validPayload = sanitizeCompanyPayload(item);
+        if (!validPayload.ok) return res.status(400).json({ ok: false, error: validPayload.error });
+        prepared.push(CompanyEmailGuard.scrubCompanyForWrite(validPayload.company).company);
+    }
+    const companiesRequested = prepared.length;
+    const companiesDelivered = prepared.filter(CompanyEmailGuard.evaluateCompanyDeliverability).length;
+    const deliveryStatus = companiesDelivered === 0 ? 'no_results' : companiesDelivered < companiesRequested ? 'partial' : 'completed';
+
     try {
         const existing = await Lead.findOne({ userId: uid, query: query.trim() });
         if (existing) {
-            existing.companies = companies;
+            existing.companies = prepared;
+            existing.companiesRequested = companiesRequested;
+            existing.companiesDelivered = companiesDelivered;
+            existing.deliveryStatus = deliveryStatus;
             existing.createdAt = new Date();
             existing.expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
             await existing.save();
             return res.json({ ok: true, lead: { id: String(existing._id) } });
         }
 
-        const lead = await Lead.create({ userId: uid, query: query.trim(), companies });
+        const lead = await Lead.create({ userId: uid, query: query.trim(), companies: prepared, companiesRequested, companiesDelivered, deliveryStatus });
         res.status(201).json({ ok: true, lead: { id: String(lead._id) } });
     } catch (err) {
         console.error('[Leads POST] error:', err?.message || err);
@@ -335,17 +357,18 @@ router.post('/save-company', async (req, res) => {
         return res.status(400).json({ ok: false, error: sanitized.error });
     }
 
-    const companyId = generateCompanyId(sanitized.company);
+    const scrubbed = CompanyEmailGuard.scrubCompanyForWrite(sanitized.company);
+    const companyId = generateCompanyId(scrubbed.company);
 
     console.log('[Save] user:', String(uid), 'companyId:', JSON.stringify(companyId));
 
     try {
         await SavedCompany.findOneAndUpdate(
             { userId: uid, companyId },
-            { $set: { companyData: sanitized.company, savedAt: new Date() } },
-            { upsert: true, new: true }
+            { $set: { companyData: scrubbed.company, savedAt: new Date() } },
+            { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
         );
-        res.json({ ok: true, companyId });
+        res.json({ ok: true, companyId, emailRemoved: scrubbed.scrub.changed, emailSanitized: scrubbed.scrub.sanitized });
     } catch (err) {
         console.error('[Save Company] error:', err?.message || err);
         res.status(500).json({ ok: false, error: 'Failed to save company' });

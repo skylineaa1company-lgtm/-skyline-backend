@@ -38,6 +38,9 @@ const SearchJobSchema = new mongoose.Schema(
       enum: [
         'queued',
         'processing',
+        'ready',
+        'needs_clarification',
+        'needs_location',
         'completed',
         'failed',
         'rejected'

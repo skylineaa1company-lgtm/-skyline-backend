@@ -6,6 +6,8 @@
 'use strict';
 
 const FieldContract = require('./FieldContract');
+const EmailHygiene = require('./EmailHygiene');
+const ContactRescue = require('./ContactRescue');
 
 const MAX_REPAIR_CREDITS_PER_CANDIDATE = 2;
 const MAX_TOTAL_REPAIR_CREDITS = 25;
@@ -25,7 +27,7 @@ const REPAIR_QUERIES = {
   service_lines: (name, domain) => `site:${domain} services what we do capabilities`,
   key_clients: (name, domain) => `site:${domain} clients case studies work portfolio`,
   growth_signal: (name, domain) => `"${name}" hiring careers new office launched funding`,
-  business_email: (name, domain) => `"${name}" ${domain} email contact "@${domain}"`,
+  business_email: (name, domain) => EmailHygiene.companyEmailSearchQuery(domain),
   phone_number: (name, domain) => `"${name}" ${domain} phone tel contact number`,
   decision_maker_name: (name) => `"${name}" founder CEO managing director owner`,
   decision_maker_title: (name, domain, dmName) => dmName
@@ -94,6 +96,15 @@ class FieldRepairLoop {
       let candidateCredits = 0;
 
       for (const missingField of [...profile.blocking_fields]) {
+        // ContactRescue owns the one-per-company email attempt, including for
+        // reserves. Do not purchase a second variant of the same recovery.
+        if (missingField === 'business_email' && profile.email_recovery_attempted) continue;
+        if (missingField === 'business_email' && typeof budget.claimCompanyEmailRecovery === 'function' &&
+            !budget.claimCompanyEmailRecovery(profile.domain || dossier.domain)) {
+          profile.email_recovery_attempted = true;
+          profile.email_recovery_status = 'not_retried';
+          continue;
+        }
         if (candidateCredits >= MAX_REPAIR_CREDITS_PER_CANDIDATE) break;
         if (totalRepairCredits >= MAX_TOTAL_REPAIR_CREDITS) break;
         if (!budget.canAfford(1)) break;
@@ -102,11 +113,18 @@ class FieldRepairLoop {
         if (!queryFn) continue;
 
         const query = queryFn(name, domain, dmName);
-        const resp = await budget.runSearch({ query, phase: 'field_repair', maxResults: 5 });
-        if (resp.refused || !resp.ok) continue;
+        if (!query) continue;
+        if (missingField === 'business_email') profile.email_recovery_attempted = true;
+        const resp = await budget.runSearch({
+          query, phase: 'field_repair', maxResults: missingField === 'business_email' ? 8 : 5,
+          ...(missingField === 'business_email' ? { includeDomains: [EmailHygiene.normalizeDomain(domain)], useCache: true } : {})
+        });
+        if (resp.refused || !resp.ok) {
+          if (missingField === 'business_email') profile.email_recovery_status = resp.refused ? 'budget_refused' : 'not_found';
+          continue;
+        }
 
-        candidateCredits++;
-        totalRepairCredits++;
+        if (!resp.cached) { candidateCredits++; totalRepairCredits++; }
         fieldAttempts[missingField] = (fieldAttempts[missingField] || 0) + 1;
 
         const extracted = FieldRepairLoop.extractFieldValue(
@@ -119,8 +137,14 @@ class FieldRepairLoop {
             extracted.status || 'verified',
             extracted.source_url,
             extracted.confidence || 0.7,
-            extracted.derived_from || null
+            extracted.derived_from || null,
+            extracted.evidence || null
           );
+
+          if (missingField === 'business_email') {
+            profile.email_recovery_status = 'recovered';
+            FieldContract.sanitizeContractEmail(profile.contract, domain);
+          }
 
           if (missingField === 'decision_maker_title') {
             profile.contract.decision_maker_seniority =
@@ -140,6 +164,13 @@ class FieldRepairLoop {
         }
       }
 
+      FieldContract.sanitizeContractEmail(profile.contract, domain);
+      const derivedEnrichment = FieldContract.deriveEnrichment(profile.contract);
+      for (const [key, value] of Object.entries(derivedEnrichment)) {
+        if (profile.contract.enrichment && key in profile.contract.enrichment) {
+          profile.contract.enrichment[key] = FieldContract.derived(value, { method: 'computed_from_repaired_contract' });
+        }
+      }
       const gate = FieldContract.checkDeliverable(profile.contract, candidateCount);
       profile.deliverable = gate.deliverable;
       profile.blocking_fields = gate.blocking_fields;
@@ -171,8 +202,6 @@ class FieldRepairLoop {
    */
   static extractFieldValue(fieldName, results, companyDomain, contract) {
     if (!results.length) return null;
-    const blob = results.map(r => [r.title, r.content, r.url].filter(Boolean).join('\n')).join('\n\n');
-
     switch (fieldName) {
       case 'service_lines': {
         const src = results.find(r => onDomain(r.url, companyDomain) &&
@@ -217,27 +246,27 @@ class FieldRepairLoop {
       }
 
       case 'business_email': {
-        const emails = (blob.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [])
-          .map(e => e.toLowerCase().trim())
-          .filter(e => {
-            const d = e.split('@')[1];
-            return companyDomain && (d === companyDomain || d.endsWith(`.${companyDomain}`));
-          })
-          .filter(e => !/\.(png|jpg|jpeg|gif|svg|webp|css|js)$/i.test(e));
-        if (!emails.length) return null;
-
-        const named = emails.filter(e => FieldContract.classifyEmail(e) === 'named_verified');
-        const chosen = named[0] || emails[0];
-        const src = results.find(r => String(r.content || '').toLowerCase().includes(chosen))
-          || results.find(r => onDomain(r.url, companyDomain));
-        if (!src) return null;
-
-        return {
-          value: chosen,
-          status: FieldContract.classifyEmail(chosen),
-          source_url: src.url,
-          confidence: named.length ? 0.7 : 0.6
-        };
+        const named = [], roles = [];
+        for (const src of results) {
+          if (!ContactRescue._private.isOfficialSource(src.url, companyDomain)) continue;
+          const text = [src.title, src.content, src.raw_content].filter(Boolean).join('\n');
+          for (const raw of EmailHygiene.extractEmailCandidates(text)) {
+            const parsed = EmailHygiene.parseEmailCandidate(raw, { companyDomain, requireDomainMatch: true, allowPersonal: false });
+            if (!parsed.ok) continue;
+            const evidence = ContactRescue._private.excerptForEmail(text, parsed.email, companyDomain);
+            if (!evidence) continue;
+            const candidate = {
+              value: parsed.email,
+              status: parsed.kind === 'role_based' ? 'role_based' : 'named_verified',
+              source_url: src.url,
+              confidence: parsed.kind === 'role_based' ? 0.88 : 0.95,
+              evidence
+            };
+            const bucket = parsed.kind === 'role_based' ? roles : named;
+            if (!bucket.some(item => item.value === candidate.value)) bucket.push(candidate);
+          }
+        }
+        return named[0] || roles[0] || null;
       }
 
       case 'phone_number': {

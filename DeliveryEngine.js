@@ -7,6 +7,7 @@
 
 const crypto = require('crypto');
 const FieldContract = require('./FieldContract');
+const CompanyEmailGuard = require('./CompanyEmailGuard');
 
 const FINGERPRINT_SECRET = process.env.FINGERPRINT_SECRET || 'skyline_fp_default_change_in_prod';
 
@@ -126,6 +127,34 @@ function mapCompany(profile, userId) {
     contractVersion: c.contract_version || FieldContract.CONTRACT_VERSION
   };
 
+  const fieldSources = {}, fieldEvidence = {}, fieldConfidence = {}, sourceReferences = [];
+  for (const [name, field] of Object.entries(c)) {
+    if (!field || typeof field !== 'object' || !('value' in field)) continue;
+    if (field.source_url) {
+      fieldSources[name] = field.source_url;
+      sourceReferences.push({ label: name.replace(/_/g, ' '), url: field.source_url });
+    }
+    const quote = field.evidence || field.derived_from?.evidence_quote;
+    if (quote) fieldEvidence[name] = String(quote).slice(0, 450);
+    if (FieldContract.hasValue(field.value)) fieldConfidence[name] = Number(field.confidence || 0);
+  }
+  mapped.candidateId = profile.candidate_id || null;
+  mapped.qualityScore = Number(profile.contract_summary?.completenessRatio ?? FieldContract.summarizeCompany(c).completenessRatio ?? 0);
+  mapped.emailQuality = mapped.emailStatus === 'named_verified' && (mapped.emailConfidenceScore || 0) >= 0.8 ? 'HIGH' : (FieldContract.hasValue(mapped.email) ? 'MEDIUM' : null);
+  mapped.verificationStatus = 'verified';
+  mapped.validationStatus = 'approved';
+  mapped.informationStatus = (profile.contract_summary?.sourced_filled || 0) >= 9 ? 'verified' : 'partial';
+  mapped.fieldSources = fieldSources;
+  mapped.fieldEvidence = fieldEvidence;
+  mapped.fieldConfidence = fieldConfidence;
+  mapped.sourceReferences = sourceReferences.slice(0, 30);
+  mapped.deliverable = true;
+  mapped.contactReady = Boolean(mapped.email && mapped.phoneNumber);
+  mapped.researchReady = Boolean(profile.deliverable);
+  mapped.blockingFields = [];
+  mapped.deliveryGateReasons = [];
+  mapped.emailHygieneRejected = false;
+  mapped.emailHygieneReasons = [];
   mapped.contract = c;
   mapped.contractSummary = profile.contract_summary || null;
   mapped.densityTier = profile.density_tier || null;
@@ -143,9 +172,32 @@ class DeliveryEngine {
     const { leadRepository } = dependencies;
     if (!leadRepository) throw new Error('leadRepository is required.');
 
-    const finalCompanies = job?.validationResult?.final_companies || [];
-    const rejectionLedger = job?.validationResult?.rejection_ledger || [];
+    const rawFinalCompanies = job?.validationResult?.final_companies || [];
     const validationSummary = job?.validationResult?.validation_summary || {};
+    const candidateCount = validationSummary.candidate_count || (validationSummary.density_tier === 'thin' ? 1 : validationSummary.density_tier === 'medium' ? 15 : 30);
+    const hygieneRejections = [];
+    const finalCompanies = rawFinalCompanies.filter(profile => {
+      const scrub = CompanyEmailGuard.sanitizeCompanyEmailInPlace(profile);
+      const gate = FieldContract.checkDeliverable(profile.contract || {}, candidateCount);
+      if (gate.deliverable && !profile.email_hygiene_rejected) return true;
+      if (scrub.changed || profile.email_hygiene_rejected || gate.blocking_fields.includes('business_email')) {
+        hygieneRejections.push({
+          candidate_id: profile.candidate_id,
+          company_name: profile.company_name,
+          domain: profile.domain || profile.contract?.company_domain?.value || null,
+          blocking_fields: gate.blocking_fields,
+          reasons: scrub.reasons.length ? scrub.reasons.map(r => `email_hygiene:${r}`) : gate.reasons,
+          backfill_attempted: Boolean(profile.email_recovery_attempted)
+        });
+        return false;
+      }
+      return true;
+    });
+    const seenRejections = new Set((job?.validationResult?.rejection_ledger || []).map(r => r.candidate_id).filter(Boolean));
+    const rejectionLedger = [...(job?.validationResult?.rejection_ledger || []), ...hygieneRejections.filter(r => !seenRejections.has(r.candidate_id))].slice(0, 50);
+    if (hygieneRejections.length) {
+      validationSummary.top_blocking_fields = { ...(validationSummary.top_blocking_fields || {}), email_hygiene: hygieneRejections.length };
+    }
     const userId = job.userId;
     const requestedCount = job.requestedCompanyCount || 10;
 
@@ -180,8 +232,9 @@ class DeliveryEngine {
         contractVersion: FieldContract.CONTRACT_VERSION,
         densityTier: validationSummary.density_tier || null,
         rejectionLedger,
+        blockers: validationSummary.top_blocking_fields || {},
         searchCreditsUsed: job.searchCreditsUsed || 0,
-        deliveredAt: new Date().toISOString()
+        deliveredAt: new Date(), completedAt: new Date()
       });
 
       console.log('[DeliveryEngine] Delivered', {
@@ -250,8 +303,9 @@ class DeliveryEngine {
       contractVersion: FieldContract.CONTRACT_VERSION,
       densityTier: validationSummary.density_tier || null,
       rejectionLedger,
+      blockers: validationSummary.top_blocking_fields || {},
       searchCreditsUsed: job.searchCreditsUsed || 0,
-      deliveredAt: new Date().toISOString()
+      deliveredAt: new Date(), completedAt: new Date()
     });
 
     console.log('[DeliveryEngine] Delivered', {

@@ -111,8 +111,12 @@ class ProfileBuilder {
         blocking_fields: gate.blocking_fields,
         relaxed_fields: gate.relaxed_fields || [],
         density_tier: gate.density_tier,
-        missing_hard_fields: gate.blockingFields,
+        missing_hard_fields: gate.blocking_fields,
         research_status: dossier.research_status,
+        email_hygiene_rejected: Boolean(rescue?.email_hygiene_rejected || dossier.email_hygiene_rejected),
+        email_rejection_reasons: [...new Set([...(rescue?.email_rejection_reasons || []), ...(dossier.email_rejection_reasons || [])])].slice(0, 8),
+        email_recovery_attempted: Boolean(rescue?.email_recovery_attempted),
+        email_recovery_status: rescue?.email_recovery_status || 'not_needed',
         is_reserve: Boolean(rescue?.is_reserve)
       });
     }
@@ -179,7 +183,27 @@ class ProfileBuilder {
           profile.contract.enrichment[key] = FieldContract.derived(val, { method: 'computed_from_contract' });
         }
       }
+      FieldContract.sanitizeContractEmail(profile.contract, profile.domain);
+      const gate = FieldContract.checkDeliverable(profile.contract, candidateCount);
       profile.contract_summary = FieldContract.summarizeCompany(profile.contract);
+      profile.deliverable = gate.deliverable;
+      profile.filled_fields = gate.filled_fields;
+      profile.blocking_fields = gate.blocking_fields;
+      profile.missing_hard_fields = gate.blocking_fields;
+      profile.relaxed_fields = gate.relaxed_fields || [];
+      if (profile.deliverable && profile.contract.business_email?.value) {
+        profile.email_hygiene_rejected = false;
+        profile.email_rejection_reasons = [];
+      }
+    }
+
+    // Re-partition only after the final hygiene/gate refresh so a stale
+    // pre-repair deliverable flag can never leak into delivery or charging.
+    deliveredProfiles.length = 0;
+    reserveProfiles.length = 0;
+    for (const profile of allProfiles) {
+      if (profile.deliverable && !profile.is_reserve && !profile.email_hygiene_rejected) deliveredProfiles.push(profile);
+      else reserveProfiles.push({ ...profile, is_reserve: true });
     }
 
     const withServices = allProfiles.filter(p => FieldContract.hasValue(p.contract.service_lines?.value)).length;
@@ -349,7 +373,7 @@ class ProfileBuilder {
       service_lines: serviceLinesField,
       key_clients: keyClientsField,
       business_email: rescue?.email
-        ? FieldContract.makeField(rescue.email, emailStatus, rescue.email_source_url, rescue.email_confidence_score || 0.7)
+        ? FieldContract.makeField(rescue.email, emailStatus, rescue.email_source_url, rescue.email_confidence_score || 0.7, null, rescue.email_evidence || fv(f, 'business_email')?.evidence)
         : FieldContract.notFound(),
       phone_number: rescue?.phone
         ? FieldContract.makeField(rescue.phone, rescue.phone_status || 'verified', rescue.phone_source_url, rescue.phone_confidence_score || 0.7)

@@ -7,6 +7,8 @@
 
 const OpenAI = require('openai');
 const dns = require('node:dns/promises');
+const EmailHygiene = require('./EmailHygiene');
+const FieldContract = require('./FieldContract');
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 const MODEL = 'gpt-4o-mini';
@@ -16,23 +18,6 @@ const RESERVE_N = 12;
 const CONCURRENCY_LIMIT = 3;
 const MAX_CONTACT_SEARCHES = 4;
 
-const ROLE_PREFIXES = new Set([
-  'info', 'support', 'contact', 'hello', 'admin', 'office', 'enquiries',
-  'inquiries', 'sales', 'hi', 'hey', 'team', 'mail', 'reception',
-  'help', 'service', 'services', 'billing', 'accounts', 'press',
-  'media', 'marketing', 'careers', 'jobs', 'hr', 'legal', 'privacy',
-  'noreply', 'no-reply', 'donotreply', 'webmaster', 'postmaster'
-]);
-
-const JUNK_EMAIL_DOMAINS = [
-  'example.com', 'sentry.io', 'wixpress.com', 'domain.com', 'email.com',
-  'yourdomain.com', 'sentry-next.wixpress.com', 'godaddy.com', 'schema.org'
-];
-
-const PERSONAL_EMAIL_DOMAINS = [
-  'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'aol.com', 'mail.ru', 'icloud.com'
-];
-
 const SENIORITY_MAP = [
   { match: ['ceo', 'chief executive', 'president', 'owner'], seniority: 'c_level' },
   { match: ['founder', 'co-founder', 'cofounder'], seniority: 'founder' },
@@ -40,32 +25,6 @@ const SENIORITY_MAP = [
   { match: ['director', 'head of', 'vp', 'vice president'], seniority: 'director' },
   { match: ['manager', 'lead'], seniority: 'manager' }
 ];
-
-function isValidEmail(v) {
-  return typeof v === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim());
-}
-
-function isJunkEmail(email) {
-  const lower = String(email || '').toLowerCase().trim();
-  const parts = lower.split('@');
-  if (parts.length !== 2) return true;
-  const [local, domain] = parts;
-  if (JUNK_EMAIL_DOMAINS.some(d => domain.includes(d))) return true;
-  if (/^[0-9a-f]{12,}$/i.test(local)) return true;
-  if (lower.includes('***') || lower.includes('example')) return true;
-  if (/\.(png|jpg|jpeg|gif|svg|webp|css|js)$/i.test(lower)) return true;
-  return false;
-}
-
-function isRoleBased(email) {
-  const local = String(email || '').split('@')[0].toLowerCase();
-  return ROLE_PREFIXES.has(local);
-}
-
-function isPersonalDomain(email) {
-  const domain = String(email || '').split('@')[1]?.toLowerCase() || '';
-  return PERSONAL_EMAIL_DOMAINS.some(d => domain === d);
-}
 
 const mxCache = new Map();
 async function hasMx(domain) {
@@ -81,19 +40,24 @@ async function hasMx(domain) {
   return ok;
 }
 
-function extractEmails(text) {
-  if (typeof text !== 'string') return [];
-  const decoded = text
-    .replace(/\s*\[\s*at\s*\]\s*/gi, '@')
-    .replace(/\s*\(\s*at\s*\)\s*/gi, '@')
-    .replace(/\s*\[\s*dot\s*\]\s*/gi, '.')
-    .replace(/\s*\(\s*dot\s*\)\s*/gi, '.')
-    .replace(/\s+at\s+(?=[a-z0-9-]+\s+dot\s+)/gi, '@')
-    .replace(/\s+dot\s+(?=[a-z]{2,})/gi, '.');
-  const matches = decoded.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
-  return Array.from(new Set(
-    matches.map(e => e.toLowerCase().trim()).filter(isValidEmail).filter(e => !isJunkEmail(e))
-  ));
+function extractEmails(text, companyDomain) {
+  return EmailHygiene.extractEmails(text, {
+    companyDomain: companyDomain || undefined,
+    requireDomainMatch: Boolean(companyDomain),
+    allowPersonal: false
+  });
+}
+
+function excerptForEmail(text, email, companyDomain) {
+  return EmailHygiene.evidenceExcerpt(text, email, { companyDomain, requireDomainMatch: Boolean(companyDomain), allowPersonal: false });
+}
+
+function isOfficialSource(sourceUrl, companyDomain) {
+  try {
+    const parsed = new URL(sourceUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return false;
+    return EmailHygiene.domainMatches(parsed.hostname, companyDomain);
+  } catch { return false; }
 }
 
 function extractPhones(text) {
@@ -121,27 +85,27 @@ function extractPhones(text) {
 }
 
 function rankEmails(emails, companyDomain) {
+  const seen = new Set();
   return emails
-    .filter(e => !isPersonalDomain(e))
-    .map(e => {
-      const domain = e.split('@')[1] || '';
-      const onDomain = companyDomain && (domain === companyDomain || domain.endsWith(`.${companyDomain}`));
-      const named = !isRoleBased(e);
-      let score = 0;
-      if (onDomain) score += 40;
-      if (named) score += 30;
-      return { email: e, onDomain, named, score };
+    .map(raw => EmailHygiene.inspectEmail(raw, { companyDomain, requireDomainMatch: true, allowPersonal: false }))
+    .filter(parsed => {
+      if (!parsed.ok || seen.has(parsed.email)) return false;
+      seen.add(parsed.email);
+      return true;
     })
-    .sort((a, b) => b.score - a.score);
+    .map(parsed => ({
+      email: parsed.email,
+      onDomain: true,
+      named: parsed.kind !== 'role_based',
+      score: parsed.kind === 'role_based' ? 40 : 70
+    }))
+    .sort((a, b) => b.score - a.score || a.email.localeCompare(b.email));
 }
 
 function emailConfidence(entry, sourceUrl, companyDomain) {
-  let score = 0.35;
-  if (entry.onDomain) score += 0.3;
-  if (entry.named) score += 0.2;
-  const srcHost = (() => { try { return new URL(sourceUrl).hostname.replace(/^www\./, ''); } catch { return ''; } })();
-  if (companyDomain && srcHost.includes(companyDomain)) score += 0.15;
-  return Number(Math.min(score, 1).toFixed(2));
+  const official = isOfficialSource(sourceUrl, companyDomain);
+  if (entry.named) return official ? 0.95 : 0.8;
+  return official ? 0.88 : 0.7;
 }
 
 function classifySeniority(title) {
@@ -157,51 +121,85 @@ function classifySeniority(title) {
  * Returns 'linkedin' | 'company_team_page' | 'third_party' | null
  */
 function classifyProofTier(url, companyDomain) {
-  if (!url || typeof url !== 'string') return null;
-  const s = url.trim();
-  if (!/^https?:\/\//i.test(s)) return null;
-  if (/^https?:\/\/([a-z]{2,3}\.)?linkedin\.com\/in\//i.test(s)) return 'linkedin';
-
-  let host = null;
-  try { host = new URL(s).hostname.toLowerCase().replace(/^www\./, ''); } catch { return null; }
-  if (!host) return null;
-
-  const cd = String(companyDomain || '').toLowerCase().replace(/^www\./, '');
-  if (cd && (host === cd || host.endsWith(`.${cd}`))) return 'company_team_page';
-
-  // Reject obvious non-profile aggregators as third-party proof.
-  const badHosts = ['facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'pinterest.com', 'youtube.com'];
-  if (badHosts.some(h => host === h || host.endsWith(`.${h}`))) return null;
-
-  return 'third_party';
+  return FieldContract.classifyProfileProof(url, companyDomain);
 }
 
 function emptyContacts() {
   return {
-    email: null, email_status: 'not_found', email_confidence_score: 0, email_source_url: null,
+    email: null, email_status: 'not_found', email_confidence_score: 0, email_source_url: null, email_evidence: null,
+    email_hygiene_rejected: false, email_rejection_reasons: [],
+    email_recovery_attempted: false, email_recovery_status: 'not_needed', email_recovery_searches: 0,
     phone: null, phone_status: 'not_found', phone_confidence_score: 0, phone_source_url: null,
     searches_used: 0
   };
 }
 
-async function huntContacts(dossier, budget) {
+// One exact, official-domain-only replacement search per company/dossier. The
+// same deterministic query is also cached by SearchBudget, so later repair or
+// reserve promotion cannot purchase it twice. Never synthesize an address.
+async function recoverOfficialEmail(dossier, budget, options = {}) {
+  const domain = EmailHygiene.normalizeDomain(dossier.domain);
+  const query = EmailHygiene.companyEmailSearchQuery(domain);
+  const result = { attempted: true, recovered: false, refused: false, searchesUsed: 0, reasons: [] };
+  if (!query || !budget?.runSearch) return { ...result, refused: true, reasons: ['missing_company_domain'] };
+  const resp = await budget.runSearch({ query, phase: 'contact_rescue', includeDomains: [domain], maxResults: 8, useCache: true });
+  if (resp.refused) return { ...result, refused: true, reasons: [resp.reason || 'refused_budget'] };
+  if (!resp.ok) return { ...result, reasons: ['search_failed'] };
+  result.searchesUsed = resp.cached ? 0 : 1;
+
+  const named = [], roles = [];
+  const checkMx = options.checkMx || hasMx;
+  for (const page of resp.results || []) {
+    if (!page?.url || !isOfficialSource(page.url, domain)) continue;
+    const text = [page.title, page.content, page.raw_content].filter(Boolean).join('\n');
+    for (const raw of EmailHygiene.extractEmailCandidates(text)) {
+      const parsed = EmailHygiene.parseEmailCandidate(raw, { companyDomain: domain, requireDomainMatch: true, allowPersonal: false });
+      if (!parsed.ok) { result.reasons.push(parsed.reason); continue; }
+      if (!(await checkMx(parsed.domain))) { result.reasons.push('no_mx'); continue; }
+      const candidate = {
+        email: parsed.email,
+        email_status: parsed.kind === 'role_based' ? 'role_based' : 'named_verified',
+        email_confidence_score: parsed.kind === 'role_based' ? 0.88 : 0.95,
+        email_source_url: page.url,
+        email_evidence: excerptForEmail(text, parsed.email, domain),
+        source_type: 'official_company_domain'
+      };
+      if (!candidate.email_evidence) continue;
+      if (parsed.kind === 'role_based') {
+        if (!roles.some(c => c.email === candidate.email)) roles.push(candidate);
+      } else {
+        if (!named.some(c => c.email === candidate.email)) named.push(candidate);
+      }
+    }
+    // Named-first within and across official results; never take a role inbox
+    // from an early result when a later official page has a named contact.
+  }
+  const best = named[0] || roles[0];
+  if (!best) return { ...result, reasons: [...new Set(result.reasons.length ? result.reasons : ['no_valid_official_email'])].slice(0, 8) };
+  return { ...result, recovered: true, candidate: best, reasons: [...new Set(result.reasons)].slice(0, 8) };
+}
+
+async function huntContacts(dossier, budget, options = {}) {
   const findings = dossier.findings || {};
-  const domain = dossier.domain;
+  const domain = EmailHygiene.normalizeDomain(dossier.domain);
   const name = dossier.company_name;
   const city = findings.city?.value || '';
   const isProduct = ['product_brand', 'retailer', 'manufacturer'].includes(dossier.business_type);
-
   const out = emptyContacts();
+  const reasons = new Set(dossier.email_rejection_reasons || findings.business_email?.rejection_reasons || []);
 
   if (findings.business_email?.value && findings.business_email?.source_url) {
-    const e = String(findings.business_email.value).toLowerCase();
-    if (isValidEmail(e) && !isJunkEmail(e) && !isPersonalDomain(e)) {
-      out.email = e;
-      out.email_status = isRoleBased(e) ? 'role_based' : 'named_verified';
-      out.email_confidence_score = findings.business_email.confidence || 0.7;
+    const parsed = EmailHygiene.inspectEmail(findings.business_email.value, { companyDomain: domain, requireDomainMatch: true, allowPersonal: false });
+    const groundedEvidence = parsed.ok ? EmailHygiene.evidenceExcerpt(findings.business_email.evidence || '', parsed.email, { companyDomain: domain, requireDomainMatch: true, allowPersonal: false }) : null;
+    if (parsed.ok && groundedEvidence) {
+      out.email = parsed.email;
+      out.email_status = parsed.kind === 'role_based' ? 'role_based' : 'named_verified';
+      out.email_confidence_score = Math.max(emailConfidence({ onDomain: true, named: out.email_status === 'named_verified' }, findings.business_email.source_url, domain), Number(findings.business_email.confidence) || 0);
       out.email_source_url = findings.business_email.source_url;
-    }
+      out.email_evidence = groundedEvidence;
+    } else reasons.add(parsed.ok ? 'missing_verbatim_evidence' : parsed.reason);
   }
+  if (dossier.email_hygiene_rejected) out.email_hygiene_rejected = true;
   if (findings.phone?.value && findings.phone?.source_url) {
     out.phone = String(findings.phone.value).trim();
     out.phone_status = 'verified';
@@ -209,9 +207,44 @@ async function huntContacts(dossier, budget) {
     out.phone_source_url = findings.phone.source_url;
   }
 
-  const wantNamed = !out.email || out.email_status === 'role_based';
-  if (!wantNamed && out.phone) return out;
+  // Valid existing named email + phone: no recovery or contact search spend.
+  if (out.email && out.email_status === 'named_verified' && out.phone) {
+    out.email_hygiene_rejected = reasons.size > 0;
+    out.email_rejection_reasons = [...reasons].slice(0, 8);
+    return out;
+  }
 
+  const alreadyAttempted = Boolean(dossier.email_recovery_attempted || dossier._emailRecoveryAttempted);
+  if (!out.email && !alreadyAttempted) {
+    const claimed = typeof budget?.claimCompanyEmailRecovery === 'function'
+      ? budget.claimCompanyEmailRecovery(domain)
+      : true;
+    dossier._emailRecoveryAttempted = true;
+    out.email_recovery_attempted = true;
+    if (!claimed) {
+      out.email_recovery_status = 'not_retried';
+    } else {
+      const recovery = await recoverOfficialEmail(dossier, budget, options);
+      out.email_recovery_searches = recovery.searchesUsed;
+      out.searches_used += recovery.searchesUsed;
+      out.email_recovery_status = recovery.recovered ? 'recovered' : recovery.refused ? 'budget_refused' : 'not_found';
+      recovery.reasons.forEach(reason => reasons.add(reason));
+      if (recovery.recovered) Object.assign(out, recovery.candidate);
+    }
+    if (out.email && out.phone) {
+      out.email_hygiene_rejected = reasons.size > 0;
+      out.email_rejection_reasons = [...reasons].slice(0, 8);
+      return out;
+    }
+  } else if (alreadyAttempted) {
+    out.email_recovery_attempted = true;
+    out.email_recovery_status = out.email ? 'already_recovered' : 'not_retried';
+  }
+
+  const hadInvalidClaim = out.email_hygiene_rejected || reasons.size > 0;
+  // Persistent garbage gets the single dedicated attempt above, not another
+  // four-query email retry loop. A phone-only lookup may still run when useful.
+  const allowEmailLadder = !hadInvalidClaim;
   const ladder = isProduct
     ? [
         { q: `site:${domain} contact "press inquiries" "get in touch"`, dom: [domain] },
@@ -227,50 +260,38 @@ async function huntContacts(dossier, budget) {
       ];
 
   for (const step of ladder.slice(0, MAX_CONTACT_SEARCHES)) {
-    const needEmail = !out.email || out.email_status === 'role_based';
+    const needEmail = allowEmailLadder && (!out.email || out.email_status === 'role_based');
     if (!needEmail && out.phone) break;
     if (!budget.canAfford(1)) break;
-
-    const resp = await budget.runSearch({
-      query: step.q, phase: 'contact_rescue', includeDomains: step.dom, maxResults: 6
-    });
+    const resp = await budget.runSearch({ query: step.q, phase: 'contact_rescue', includeDomains: step.dom, maxResults: 6 });
     if (resp.refused) break;
-    if (resp.ok) out.searches_used++;
-
+    if (resp.ok && !resp.cached) out.searches_used++;
     for (const r of resp.results || []) {
-      const blob = [r.title, r.content, r.url].filter(Boolean).join('\n');
-
-      if (!out.email || out.email_status === 'role_based') {
-        const ranked = rankEmails(extractEmails(blob), domain);
-        for (const entry of ranked) {
+      const blob = [r.title, r.content, r.raw_content, r.url].filter(Boolean).join('\n');
+      if (needEmail) {
+        for (const entry of rankEmails(extractEmails(blob, domain), domain)) {
           if (out.email_status === 'named_verified') break;
-          if (entry.named || !out.email) {
-            const emailDomain = entry.email.split('@')[1];
-            if (!(await hasMx(emailDomain))) continue;
-            const better = !out.email || (entry.named && out.email_status === 'role_based');
-            if (better) {
-              out.email = entry.email;
-              out.email_status = entry.named ? 'named_verified' : 'role_based';
-              out.email_confidence_score = emailConfidence(entry, r.url, domain);
-              out.email_source_url = r.url || null;
-            }
-            break;
+          if (!(await (options.checkMx || hasMx)(entry.email.split('@')[1]))) continue;
+          if (!out.email || entry.named && out.email_status === 'role_based') {
+            out.email = entry.email;
+            out.email_status = entry.named ? 'named_verified' : 'role_based';
+            out.email_confidence_score = emailConfidence(entry, r.url, domain);
+            out.email_source_url = r.url || null;
+            out.email_evidence = excerptForEmail(blob, entry.email, domain);
           }
+          if (entry.named) break;
         }
       }
-
       if (!out.phone) {
         const phones = extractPhones(blob);
         if (phones.length) {
-          out.phone = phones[0];
-          out.phone_status = 'verified';
-          out.phone_confidence_score = 0.7;
-          out.phone_source_url = r.url || null;
+          out.phone = phones[0]; out.phone_status = 'verified'; out.phone_confidence_score = 0.7; out.phone_source_url = r.url || null;
         }
       }
     }
   }
-
+  out.email_hygiene_rejected = reasons.size > 0;
+  out.email_rejection_reasons = [...reasons].slice(0, 8);
   return out;
 }
 
@@ -405,6 +426,12 @@ async function rescueOne(dossier, budget) {
     email_status: contacts.email_status,
     email_confidence_score: contacts.email_confidence_score,
     email_source_url: contacts.email_source_url,
+    email_evidence: contacts.email_evidence,
+    email_hygiene_rejected: contacts.email_hygiene_rejected,
+    email_rejection_reasons: contacts.email_rejection_reasons,
+    email_recovery_attempted: contacts.email_recovery_attempted,
+    email_recovery_status: contacts.email_recovery_status,
+    email_recovery_searches: contacts.email_recovery_searches,
 
     phone: contacts.phone,
     phone_status: contacts.phone_status,
@@ -460,7 +487,7 @@ function scoreDossier(d) {
   if (f.industry?.value) s += 4;
   if (f.city?.value) s += 2;
   if (f.country?.value) s += 2;
-  if (f.business_email?.value) s += 6;
+  if (EmailHygiene.inspectEmail(f.business_email?.value, { companyDomain: d.domain, requireDomainMatch: true, allowPersonal: false }).ok) s += 6;
   if (f.phone?.value) s += 4;
   if (Array.isArray(f.service_lines?.value) && f.service_lines.value.length) s += 5;
   if (Array.isArray(f.key_clients?.value) && f.key_clients.value.length) s += 4;
@@ -547,6 +574,8 @@ class ContactRescue {
       excluded_non_companies: excluded,
       namedEmailsFound: rescuedTop.filter(c => c.email_status === 'named_verified').length,
       roleBasedEmailsFound: rescuedTop.filter(c => c.email_status === 'role_based').length,
+      emailRecoveriesAttempted: [...rescuedTop, ...rescuedReserves].filter(c => c.email_recovery_attempted).length,
+      emailRecoveriesSucceeded: [...rescuedTop, ...rescuedReserves].filter(c => c.email_recovery_status === 'recovered').length,
       phonesFound: rescuedTop.filter(c => c.phone).length,
       decisionMakersFound: rescuedTop.filter(c => c.decision_maker_name).length,
       profileUrlsFound: rescuedTop.filter(c => c.decision_maker_profile_url).length,
@@ -579,9 +608,29 @@ class ContactRescue {
   }
 
   static async promoteReserve(reserve, dossier, budget) {
+    // Re-run contact hygiene as well as DM discovery. A reserve can carry a
+    // previously rejected claim; promotion must never bypass email recovery.
+    const contacts = await huntContacts({
+      ...dossier,
+      findings: {
+        ...(dossier.findings || {}),
+        business_email: reserve.email ? {
+          value: reserve.email, source_url: reserve.email_source_url,
+          confidence: reserve.email_confidence_score, evidence: reserve.email_evidence
+        } : dossier.findings?.business_email,
+        phone: reserve.phone ? {
+          value: reserve.phone, source_url: reserve.phone_source_url,
+          confidence: reserve.phone_confidence_score
+        } : dossier.findings?.phone
+      },
+      email_hygiene_rejected: Boolean(reserve.email_hygiene_rejected || dossier.email_hygiene_rejected),
+      email_rejection_reasons: reserve.email_rejection_reasons || dossier.email_rejection_reasons,
+      email_recovery_attempted: Boolean(reserve.email_recovery_attempted)
+    }, budget);
     const dm = await huntDecisionMaker(dossier, budget);
     return {
       ...reserve,
+      ...contacts,
       decision_maker_name: dm.decision_maker_name,
       decision_maker_title: dm.decision_maker_title,
       decision_maker_seniority: dm.decision_maker_seniority,
@@ -590,11 +639,15 @@ class ContactRescue {
       decision_maker_linkedin: dm.decision_maker_linkedin,
       decision_maker_status: dm.decision_maker_status,
       decision_maker_source_url: dm.decision_maker_source_url,
-      searches_used: (reserve.searches_used || 0) + dm.searches_used,
+      searches_used: (reserve.searches_used || 0) + contacts.searches_used + dm.searches_used,
       is_reserve: false,
       promoted: true
     };
   }
 }
 
+ContactRescue._private = {
+  huntContacts, recoverOfficialEmail, rankEmails, excerptForEmail, isOfficialSource, scoreDossier,
+  validEmail: (email, domain) => EmailHygiene.isValidEmail(email, { companyDomain: domain, requireDomainMatch: true, allowPersonal: false })
+};
 module.exports = ContactRescue;
