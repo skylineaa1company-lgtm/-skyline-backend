@@ -7,9 +7,7 @@
 
 const FETCH_TIMEOUT_MS = 6000;
 const CONCURRENCY_LIMIT = 6;
-const SHORTLIST_SIZE = 24;
-const LeadGenPolicy = require('./LeadGenPolicy');
-const { assessIcpFit, extractJsonLd, cleanText } = require('./EvidenceExtractor');
+const SHORTLIST_SIZE = 40;
 
 const PARKING_SIGNALS = [
   'domain is for sale', 'buy this domain', 'this domain may be for sale',
@@ -73,25 +71,24 @@ async function fetchHead(url) {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SkylineResearch/6.0)' },
       signal: controller.signal
     });
-    if (!res.ok) return { reachable: false, httpStatus: res.status, head: '', html: '' };
+    if (!res.ok) return { reachable: false, httpStatus: res.status, head: '' };
 
-    const reader = res.body?.getReader?.();
+    const reader = res.body?.getReader();
     let head = '';
     if (reader) {
       const decoder = new TextDecoder();
       let bytes = 0;
-      while (bytes < 180000) {
+      while (bytes < 20000) {
         const { done, value } = await reader.read();
         if (done) break;
         head += decoder.decode(value, { stream: true });
-        bytes += value?.byteLength || value?.length || 0;
+        bytes += value?.length || 0;
       }
-      head += decoder.decode();
       reader.cancel().catch(() => {});
     } else {
-      head = (await res.text()).slice(0, 180000);
+      head = (await res.text()).slice(0, 20000);
     }
-    return { reachable: true, httpStatus: res.status, head, html: head, finalUrl: res.url || url };
+    return { reachable: true, httpStatus: res.status, head };
   } catch {
     return { reachable: false, httpStatus: null, head: '' };
   } finally {
@@ -138,7 +135,7 @@ function companyLikelihood(candidate, a) {
   return score;
 }
 
-async function testCandidate(candidate, options = {}) {
+async function testCandidate(candidate) {
   const domain = candidate.domain || '';
   const fail = reason => ({
     ...candidate,
@@ -149,8 +146,7 @@ async function testCandidate(candidate, options = {}) {
   if (looksLikeDirectory(domain)) return fail('directory_or_aggregator_domain');
   if (TITLE_JUNK.some(p => p.test(candidate.company_name || ''))) return fail('junk_candidate_name');
 
-  const fetched = await fetchHead(candidate.website || `https://${domain}`);
-  const { reachable, httpStatus, head } = fetched;
+  const { reachable, httpStatus, head } = await fetchHead(candidate.website || `https://${domain}`);
   if (!reachable) {
     return { ...candidate, smoke_test: { passed: false, reason: 'unreachable', http_status: httpStatus, page_title: null, likelihood: 0 } };
   }
@@ -165,31 +161,10 @@ async function testCandidate(candidate, options = {}) {
   if (a.listScore >= 2) return { ...candidate, smoke_test: { ...base, passed: false, reason: 'list_or_comparison_page', likelihood: 0 } };
   if (a.navScore < 2) return { ...candidate, smoke_test: { ...base, passed: false, reason: 'no_business_navigation', likelihood: 0 } };
 
-  options.evidenceStore?.addPage(candidate, fetched.finalUrl || candidate.website, fetched.html || head, { httpStatus });
-  const evidence = options.evidenceStore?.context(candidate) || { text: head, location: null };
-  const orgNode = extractJsonLd(head).find(n => /Organization|LocalBusiness|Corporation|Store|Dentist|AccountingService|LegalService|MedicalBusiness|Restaurant/i.test(Array.isArray(n['@type']) ? n['@type'].join(' ') : n['@type'] || ''));
-  const fit = assessIcpFit({
-    icp: options.icp || {}, text: evidence.text,
-    city: evidence.location?.city || '', country: evidence.location?.country || '',
-    candidateName: candidate.company_name, domain,
-    structuredTypes: orgNode ? (Array.isArray(orgNode['@type']) ? orgNode['@type'] : [orgNode['@type']]) : []
-  });
-  if (fit.hard_mismatch_reasons.length) {
-    return { ...candidate, deterministic_fit: fit, smoke_test: { ...base, passed: false, reason: 'icp_mismatch', fit_reasons: fit.hard_mismatch_reasons, likelihood: 0 } };
-  }
-  const org = extractJsonLd(head).find(n => /Organization|LocalBusiness|Corporation|Store/i.test(Array.isArray(n['@type']) ? n['@type'].join(' ') : n['@type'] || ''));
-  const resolvedName = cleanText(org?.name || a.ogSiteName || candidate.company_name);
-  const likelihood = companyLikelihood(candidate, a) + Math.round(fit.score * 0.5);
+  const likelihood = companyLikelihood(candidate, a);
   return {
     ...candidate,
-    resolved_name: resolvedName,
-    deterministic_fit: fit,
-    preflight: {
-      has_email: Boolean(evidence.contact?.emails?.length),
-      has_phone: Boolean(evidence.contact?.phones?.length),
-      has_location: Boolean(evidence.location?.city || evidence.location?.country),
-      jsonld_objects: evidence.jsonLd?.length || 0
-    },
+    resolved_name: a.ogSiteName || candidate.company_name,
     smoke_test: { ...base, passed: true, reason: 'live_business_site', likelihood }
   };
 }
@@ -220,15 +195,13 @@ class SmokeTest {
       return { status: 'ready', code: 'NO_CANDIDATES', passedCount: 0, shortlistedCount: 0 };
     }
 
-    for (const candidate of candidates) dependencies.evidenceStore?.addCandidate(candidate);
-    const tested = await runWithConcurrency(candidates, c => testCandidate(c, { evidenceStore: dependencies.evidenceStore, icp: job.icp }), CONCURRENCY_LIMIT);
+    const tested = await runWithConcurrency(candidates, testCandidate, CONCURRENCY_LIMIT);
     const passed = tested.filter(c => c.smoke_test?.passed);
     const failed = tested.filter(c => !c.smoke_test?.passed);
-    const shortlistSize = Math.min(SHORTLIST_SIZE, LeadGenPolicy.planFor(job.requestedCompanyCount || 10).researchMaximum);
 
     const shortlisted = passed
       .sort((a, b) => (b.smoke_test.likelihood || 0) - (a.smoke_test.likelihood || 0))
-      .slice(0, shortlistSize);
+      .slice(0, SHORTLIST_SIZE);
 
     const rejectionReasons = failed.reduce((acc, c) => {
       const r = c.smoke_test?.reason || 'unknown';

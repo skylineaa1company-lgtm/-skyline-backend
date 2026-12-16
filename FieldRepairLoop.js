@@ -11,28 +11,35 @@ const MAX_REPAIR_CREDITS_PER_CANDIDATE = 2;
 const MAX_TOTAL_REPAIR_CREDITS = 25;
 
 const REPAIRABLE_FIELDS = [
-  'industry', 'city', 'country', 'service_lines', 'key_clients',
-  'business_email', 'phone_number', 'decision_maker_profile_url'
+  'company_name', 'industry', 'city', 'country',
+  'service_lines', 'key_clients', 'growth_signal',
+  'business_email', 'phone_number',
+  'decision_maker_name', 'decision_maker_title', 'decision_maker_profile_url'
 ];
-const LeadGenPolicy = require('./LeadGenPolicy');
-const { extractLocationEvidence, isRelevantResult, phrasePresent, excerptAround } = require('./EvidenceExtractor');
 
 const REPAIR_QUERIES = {
-  industry: (name, domain) => `"${name}" ${domain} services sector`,
-  city: (name, domain) => `"${name}" ${domain} address office location`,
-  country: (name, domain) => `"${name}" ${domain} address headquarters`,
-  service_lines: (name, domain) => `site:${domain} services capabilities solutions`,
-  key_clients: (name, domain) => `site:${domain} clients case studies portfolio`,
-  business_email: (name, domain) => `site:${domain} contact email "@${domain}"`,
-  phone_number: (name, domain) => `site:${domain} contact phone tel`,
+  company_name: (name, domain) => `${domain} official company name about`,
+  industry: (name, domain) => `"${name}" ${domain} industry services sector`,
+  city: (name, domain) => `"${name}" ${domain} address office location city`,
+  country: (name, domain) => `"${name}" ${domain} address office location country`,
+  service_lines: (name, domain) => `site:${domain} services what we do capabilities`,
+  key_clients: (name, domain) => `site:${domain} clients case studies work portfolio`,
+  growth_signal: (name, domain) => `"${name}" hiring careers new office launched funding`,
+  business_email: (name, domain) => `"${name}" ${domain} email contact "@${domain}"`,
+  phone_number: (name, domain) => `"${name}" ${domain} phone tel contact number`,
+  decision_maker_name: (name) => `"${name}" founder CEO managing director owner`,
+  decision_maker_title: (name, domain, dmName) => dmName
+    ? `"${dmName}" "${name}" title role position`
+    : `site:${domain} team leadership founder`,
   decision_maker_profile_url: (name, domain, dmName) => dmName
-    ? `"${dmName}" "${name}" profile team linkedin`
-    : `site:${domain} team leadership about`
+    ? `"${dmName}" "${name}" linkedin profile`
+    : `site:${domain} team leadership "about us"`
 };
 
 function hostOf(url) {
   try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ''); } catch { return null; }
 }
+
 function onDomain(url, companyDomain) {
   const h = hostOf(url);
   const cd = String(companyDomain || '').toLowerCase().replace(/^www\./, '');
@@ -40,64 +47,121 @@ function onDomain(url, companyDomain) {
 }
 
 class FieldRepairLoop {
-  static async repair(profiles, budget, dossiers, candidateCount = 30, options = {}) {
-    const target = LeadGenPolicy.targetFor(options.target || 10);
-    const needed = Math.max(0, target - (options.alreadyDeliverable || 0));
-    if (!needed) return [];
-    const dossierMap = new Map(dossiers.map(d => [d.candidate_id, d]));
-    // A two-credit allowance can never repair three missing fields. Semantic
-    // fields with no deterministic extractor are also excluded up front.
-    const nearMisses = profiles.filter(p => {
-      if (p.deliverable || !Array.isArray(p.blocking_fields)) return false;
-      if (p.blocking_fields.length < 1 || p.blocking_fields.length > MAX_REPAIR_CREDITS_PER_CANDIDATE) return false;
-      if (!p.blocking_fields.every(f => REPAIRABLE_FIELDS.includes(f))) return false;
-      if (p.deterministic_fit?.hard_mismatch_reasons?.length) return false;
-      return dossierMap.has(p.candidate_id);
-    }).sort((a, b) => {
-      const af = dossierMap.get(a.candidate_id)?.deterministic_fit?.score || 0;
-      const bf = dossierMap.get(b.candidate_id)?.deterministic_fit?.score || 0;
-      return bf - af || a.blocking_fields.length - b.blocking_fields.length || (b.filled_fields || 0) - (a.filled_fields || 0);
-    });
-    if (!nearMisses.length) return [];
+  /**
+   * Repair profiles missing 1-3 sourced fields.
+   * Mutates profile.contract in place, re-gates, returns those now deliverable.
+   * candidateCount MUST be passed so the re-gate uses the same density tier
+   * as ProfileBuilder — otherwise thin-market repairs get judged as dense.
+   */
+  static async repair(profiles, budget, dossiers, candidateCount = 30) {
+    const nearMisses = profiles.filter(p =>
+      !p.deliverable &&
+      Array.isArray(p.blocking_fields) &&
+      p.blocking_fields.length >= 1 &&
+      p.blocking_fields.length <= 3 &&
+      p.blocking_fields.every(f => REPAIRABLE_FIELDS.includes(f))
+    );
 
+    if (nearMisses.length === 0) {
+      console.log('[FieldRepairLoop] No repairable near-misses');
+      return [];
+    }
+
+    console.log('[FieldRepairLoop] Starting repair', {
+      nearMisses: nearMisses.length,
+      candidateCount,
+      budgetRemaining: budget.remaining(),
+      maxTotalCredits: MAX_TOTAL_REPAIR_CREDITS
+    });
+
+    const dossierMap = new Map(dossiers.map(d => [d.candidate_id, d]));
     const repaired = [];
     let totalRepairCredits = 0;
-    const fieldAttempts = {}, fieldSuccesses = {};
+    const fieldAttempts = {};
+    const fieldSuccesses = {};
+
     for (const profile of nearMisses) {
-      if (repaired.length >= needed || totalRepairCredits >= MAX_TOTAL_REPAIR_CREDITS) break;
-      const costToFeasible = profile.blocking_fields.length;
-      if (totalRepairCredits + costToFeasible > MAX_TOTAL_REPAIR_CREDITS) continue;
-      if (!budget.canAfford(costToFeasible, 'field_repair')) continue;
+      if (totalRepairCredits >= MAX_TOTAL_REPAIR_CREDITS) break;
+      if (!budget.canAfford(1)) break;
+
       const dossier = dossierMap.get(profile.candidate_id);
+      if (!dossier) continue;
+
       const name = profile.company_name || dossier.company_name;
       const domain = profile.domain || dossier.domain;
       const dmName = profile.contract?.decision_maker_name?.value || '';
+
       let candidateCredits = 0;
+
       for (const missingField of [...profile.blocking_fields]) {
-        if (candidateCredits >= MAX_REPAIR_CREDITS_PER_CANDIDATE || repaired.length >= needed) break;
-        if (!budget.canAfford(1, 'field_repair')) break;
-        const query = REPAIR_QUERIES[missingField](name, domain, dmName);
+        if (candidateCredits >= MAX_REPAIR_CREDITS_PER_CANDIDATE) break;
+        if (totalRepairCredits >= MAX_TOTAL_REPAIR_CREDITS) break;
+        if (!budget.canAfford(1)) break;
+
+        const queryFn = REPAIR_QUERIES[missingField];
+        if (!queryFn) continue;
+
+        const query = queryFn(name, domain, dmName);
         const resp = await budget.runSearch({ query, phase: 'field_repair', maxResults: 5 });
-        if (!resp.ok) continue;
-        if (!resp.cached) { candidateCredits++; totalRepairCredits++; }
+        if (resp.refused || !resp.ok) continue;
+
+        candidateCredits++;
+        totalRepairCredits++;
         fieldAttempts[missingField] = (fieldAttempts[missingField] || 0) + 1;
-        const relevant = (resp.results || []).filter(r => isRelevantResult(r, { company_name: name, domain }));
-        const extracted = options.icp && ['industry', 'city', 'country'].includes(missingField)
-          ? extractIdentityRepair(missingField, relevant, options.icp)
-          : FieldRepairLoop.extractFieldValue(missingField, relevant, domain, profile.contract);
-        if (!FieldContract.hasValue(extracted?.value) || !extracted.source_url) continue;
-        profile.contract[missingField] = FieldContract.makeField(extracted.value, extracted.status || 'verified', extracted.source_url, extracted.confidence || 0.75, extracted.derived_from || null);
-        if (missingField === 'decision_maker_profile_url') profile.contract.decision_maker_proof_tier = FieldContract.deriveProofTier(profile.contract.decision_maker_profile_url);
-        fieldSuccesses[missingField] = (fieldSuccesses[missingField] || 0) + 1;
+
+        const extracted = FieldRepairLoop.extractFieldValue(
+          missingField, resp.results || [], domain, profile.contract
+        );
+
+        if (extracted && FieldContract.hasValue(extracted.value) && extracted.source_url) {
+          profile.contract[missingField] = FieldContract.makeField(
+            extracted.value,
+            extracted.status || 'verified',
+            extracted.source_url,
+            extracted.confidence || 0.7,
+            extracted.derived_from || null
+          );
+
+          if (missingField === 'decision_maker_title') {
+            profile.contract.decision_maker_seniority =
+              FieldContract.deriveSeniority(profile.contract.decision_maker_title);
+          }
+          if (missingField === 'decision_maker_profile_url') {
+            profile.contract.decision_maker_proof_tier =
+              FieldContract.deriveProofTier(profile.contract.decision_maker_profile_url);
+          }
+
+          fieldSuccesses[missingField] = (fieldSuccesses[missingField] || 0) + 1;
+          console.log('[FieldRepairLoop] Field repaired', {
+            company: name,
+            field: missingField,
+            value: JSON.stringify(extracted.value).slice(0, 80)
+          });
+        }
       }
+
       const gate = FieldContract.checkDeliverable(profile.contract, candidateCount);
-      Object.assign(profile, {
-        deliverable: gate.deliverable, blocking_fields: gate.blocking_fields,
-        relaxed_fields: gate.relaxed_fields || [], filled_fields: gate.filled_fields,
-        density_tier: gate.density_tier, contract_summary: FieldContract.summarizeCompany(profile.contract)
-      });
-      if (gate.deliverable) repaired.push(profile);
+      profile.deliverable = gate.deliverable;
+      profile.blocking_fields = gate.blocking_fields;
+      profile.relaxed_fields = gate.relaxed_fields || [];
+      profile.filled_fields = gate.filled_fields;
+      profile.density_tier = gate.density_tier;
+      profile.contract_summary = FieldContract.summarizeCompany(profile.contract);
+
+      if (gate.deliverable) {
+        repaired.push(profile);
+        console.log('[FieldRepairLoop] Profile now deliverable', { company: name });
+      }
     }
+
+    console.log('[FieldRepairLoop] Repair complete', {
+      attempted: nearMisses.length,
+      repaired: repaired.length,
+      creditsUsed: totalRepairCredits,
+      fieldAttempts,
+      fieldSuccesses
+    });
+
     return repaired;
   }
 
@@ -122,9 +186,11 @@ class FieldRepairLoop {
         );
         let candidates = [];
         if (listMatch) {
-          candidates = listMatch[1].split(/[,;|]/);
+          candidates = listMatch[1].split(/[,;|]| and /);
         } else {
-          return null;
+          candidates = text.match(
+            /\b(?:SEO|PPC|Paid Media|Brand(?:ing| Strategy)|Web (?:Design|Development)|Content Marketing|Social Media|Email Marketing|Graphic Design|Copywriting|UX|UI|E-?commerce|Motion|Video Production|Photography|Public Relations|Media Buying|Strategy|Consulting)\b/gi
+          ) || [];
         }
 
         const normalized = FieldContract.normalizeServiceLines(candidates);
@@ -144,7 +210,7 @@ class FieldRepairLoop {
         );
         if (!listMatch) return null;
 
-        const parts = listMatch[1].split(/[,;|]/);
+        const parts = listMatch[1].split(/[,;|]| and /);
         const normalized = FieldContract.normalizeKeyClients(parts);
         if (normalized.length < 1) return null;
         return { value: normalized, status: 'verified', source_url: src.url, confidence: 0.65 };
@@ -193,10 +259,6 @@ class FieldRepairLoop {
         for (const r of results) {
           const url = String(r.url || '');
           if (/^https?:\/\/([a-z]{2,3}\.)?linkedin\.com\/in\//i.test(url)) {
-            const dmName = String(contract?.decision_maker_name?.value || '');
-            const companyName = String(contract?.company_name?.value || '');
-            const blob = `${r.title || ''} ${r.content || ''}`;
-            if (!dmName || !isRelevantResult(r, { company_name: companyName, domain: companyDomain }) || !phrasePresent(blob, dmName)) continue;
             const tier = FieldContract.classifyProfileProof(url, companyDomain);
             if (tier) {
               return {
@@ -258,27 +320,6 @@ class FieldRepairLoop {
         return null;
     }
   }
-}
-
-function extractIdentityRepair(fieldName, results, icp) {
-  for (const result of results) {
-    const text = `${result.title || ''}\n${result.content || ''}`;
-    if (fieldName === 'industry') {
-      const labels = [...(icp.firmographics?.industries?.sub_industries || []), icp.firmographics?.industries?.primary].filter(Boolean);
-      const label = labels.find(l => phrasePresent(text, l));
-      if (label) return { value: label, source_url: result.url, confidence: 0.9 };
-    } else {
-      const loc = extractLocationEvidence(text, result.url);
-      const value = loc[fieldName];
-      if (!value) continue;
-      const required = icp.firmographics?.locations?.must_have || [];
-      const corroborated = required.some(r => fieldName === 'city'
-        ? (!r.city || phrasePresent(value, r.city)) && (!r.country || phrasePresent(text, r.country))
-        : (!r.country || phrasePresent(value, r.country)));
-      if (corroborated) return { value, source_url: result.url, confidence: loc.confidence || 0.85 };
-    }
-  }
-  return null;
 }
 
 module.exports = FieldRepairLoop;

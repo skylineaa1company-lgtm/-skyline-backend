@@ -12,13 +12,6 @@ class ProgressEmitter {
         : () => {};
   }
 
-  jobStarted(jobId) {
-    this.onProgress('job_started', {
-      jobId,
-      timestamp: new Date().toISOString()
-    });
-  }
-
   stage(stage, message) {
     this.onProgress('stage', {
       stage,

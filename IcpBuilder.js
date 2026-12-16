@@ -3,10 +3,12 @@
  * Layer 2: Expands a validated Layer 1 job into a full ICP research blueprint.
  */
 
-const AiClient = require('./AiClient');
+const OpenAI = require('openai');
 const SearchJob = require('./SearchJob');
 
-
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY
+});
 
 const MODEL = 'gpt-4o-mini';
 const PROMPT_VERSION = 'icp_v1';
@@ -67,7 +69,11 @@ RULES:
 `;
 
 function buildUserPrompt(job) {
-  const parsedBrief = JSON.stringify(job.parsedBrief || {});
+  const parsedBrief = JSON.stringify(
+    job.parsedBrief || {},
+    null,
+    2
+  );
 
   return `
 USER BRIEF:
@@ -188,17 +194,41 @@ function validateIcp(icp) {
   };
 }
 
-async function callOpenAI(job, options = {}) {
-  const response = await AiClient.completeJson({
-    stage: 'icp_builder', system: SYSTEM_PROMPT, user: buildUserPrompt(job),
-    tracker: options.aiUsage, clientOverride: options.aiClient,
-    model: MODEL, temperature: 0, maxTokens: 1000
-  });
-  return response.data;
+async function callOpenAI(job) {
+  const completion =
+    await openai.chat.completions.create(
+      {
+        model: MODEL,
+
+        messages: [
+          {
+            role: 'system',
+            content: SYSTEM_PROMPT
+          },
+          {
+            role: 'user',
+            content:
+              buildUserPrompt(job)
+          }
+        ],
+
+        response_format: {
+          type: 'json_object'
+        },
+
+        temperature: 0
+      }
+    );
+
+  const rawContent =
+    completion.choices?.[0]?.message
+      ?.content || '{}';
+
+  return JSON.parse(rawContent);
 }
 
 class IcpBuilder {
-  static async build(job, dependencies = {}) {
+  static async build(job) {
     console.log(
       '[IcpBuilder] build() called',
       {
@@ -240,7 +270,7 @@ class IcpBuilder {
         );
 
         const icp =
-          await callOpenAI(job, dependencies);
+          await callOpenAI(job);
 
         console.log(
           '[IcpBuilder] OpenAI response received'

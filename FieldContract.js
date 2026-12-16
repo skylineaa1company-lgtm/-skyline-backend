@@ -186,26 +186,16 @@ function classifyProfileProof(url, companyDomain) {
   if (!hasValue(url)) return null;
   const s = String(url).trim();
   if (!/^https?:\/\//i.test(s)) return null;
+  if (PROFILE_PROOF_TIERS.linkedin.test(s)) return 'linkedin';
 
-  let parsed;
-  try { parsed = new URL(s); } catch { return null; }
-  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
-  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  let host = null;
+  try { host = new URL(s).hostname.toLowerCase().replace(/^www\./, ''); } catch { return null; }
   if (!host) return null;
 
-  // Only a concrete LinkedIn personal profile is tier-1 proof. Company,
-  // posts, pulse, search and empty /in/ URLs are not a person's profile.
-  if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) {
-    const slug = parsed.pathname.match(/^\/in\/([^/]+)/i)?.[1];
-    return slug && slug.length >= 2 ? 'linkedin' : null;
-  }
-
-  let cd = String(companyDomain || '').trim().toLowerCase();
-  if (/^https?:\/\//i.test(cd)) { try { cd = new URL(cd).hostname; } catch { cd = ''; } }
-  cd = cd.replace(/^www\./, '').replace(/\/.*$/, '');
+  const cd = String(companyDomain || '').toLowerCase().replace(/^www\./, '');
   if (cd && (host === cd || host.endsWith(`.${cd}`))) return 'company_team_page';
 
-  const badHosts = ['facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'pinterest.com', 'youtube.com', 'tiktok.com'];
+  const badHosts = ['facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'pinterest.com', 'youtube.com'];
   if (badHosts.some(h => host === h || host.endsWith(`.${h}`))) return null;
 
   return 'third_party';

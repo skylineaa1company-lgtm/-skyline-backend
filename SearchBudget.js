@@ -1,149 +1,156 @@
 // SearchBudget.js
-// Atomic, cached Tavily budget. Reservations happen synchronously before await,
-// so parallel workers cannot overspend the job or a phase cap.
+// v5 — ceiling 280. Adds client_hunt phase for key_clients.
+// Field swap is credit-neutral: service_lines comes from existing payloads,
+// key_clients reuses pages already fetched, profile_url reuses the DM hunt.
 'use strict';
 
-const fetchFn = global.fetch || require('node-fetch');
+const TAVILY_SEARCH_ENDPOINT = 'https://api.tavily.com/search';
+const REQUEST_TIMEOUT_MS = 20000;
+const MAX_RETRIES = 1;
+const CREDIT_COST = { basic: 1, advanced: 2 };
 
-const DEFAULT_PHASE_CAPS = {
-  discovery: 50,
-  identity: 30,
-  contact: 55,
-  decision_maker: 30,
-  growth_signal: 12,
-  field_repair: 15,
-  adaptive: 20,
-  rescue: 20
+const VALID_PHASES = [
+  'discovery',
+  'adaptive_discovery',
+  'core_profiling',
+  'contact_rescue',
+  'decision_maker',
+  'growth_signal',
+  'client_hunt',
+  'field_repair',
+  'profile_repair',
+  'field_verification'
+];
+
+const PHASE_SOFT_CAPS = {
+  discovery: 20,
+  adaptive_discovery: 15,
+  core_profiling: 100,
+  contact_rescue: 70,
+  decision_maker: 45,
+  growth_signal: 35,
+  client_hunt: 20,
+  field_repair: 30,
+  profile_repair: 30,
+  field_verification: 15
 };
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const SEARCH_CACHE = new Map();
 
 class SearchBudget {
-  constructor(jobId, maxCredits = 280, options = {}) {
+  constructor(jobId, maxCredits = 280) {
     this.jobId = jobId;
     this.maxCredits = maxCredits;
     this.spent = 0;
-    this.reserved = 0;
-    this.phaseSpend = {};
-    this.phaseReserved = {};
-    this.phaseCaps = { ...DEFAULT_PHASE_CAPS, ...(options.phaseCaps || {}) };
     this.events = [];
+    this.phaseSpend = {};
+    VALID_PHASES.forEach(p => { this.phaseSpend[p] = 0; });
   }
 
-  remaining() { return Math.max(0, this.maxCredits - this.spent - this.reserved); }
-  phaseRemaining(phase) {
-    const cap = this.phaseCaps[phase];
-    if (cap === undefined) return this.remaining();
-    return Math.max(0, Math.min(
-      cap - (this.phaseSpend[phase] || 0) - (this.phaseReserved[phase] || 0),
-      this.remaining()
-    ));
-  }
-  canAfford(credits = 1, phase = null) {
-    if (this.remaining() < credits) return false;
-    return !phase || this.phaseRemaining(phase) >= credits;
+  remaining() {
+    return Math.max(0, this.maxCredits - this.spent);
   }
 
-  reserve(credits = 1, phase = 'discovery') {
-    if (!this.canAfford(credits, phase)) return false;
-    this.reserved += credits;
-    this.phaseReserved[phase] = (this.phaseReserved[phase] || 0) + credits;
-    return true;
+  canAfford(cost = 1) {
+    return this.spent + cost <= this.maxCredits;
   }
 
-  commit(credits, phase) {
-    this.reserved = Math.max(0, this.reserved - credits);
-    this.phaseReserved[phase] = Math.max(0, (this.phaseReserved[phase] || 0) - credits);
-    this.spent += credits;
-    this.phaseSpend[phase] = (this.phaseSpend[phase] || 0) + credits;
+  canAffordInPhase(phase, cost = 1) {
+    if (!this.canAfford(cost)) return false;
+    const cap = PHASE_SOFT_CAPS[phase];
+    if (cap === undefined) return true;
+    return (this.phaseSpend[phase] || 0) + cost <= cap;
   }
 
-  release(credits, phase) {
-    this.reserved = Math.max(0, this.reserved - credits);
-    this.phaseReserved[phase] = Math.max(0, (this.phaseReserved[phase] || 0) - credits);
-  }
-
-  static cacheKey(params) {
-    return JSON.stringify({
-      q: String(params.query || '').trim().toLowerCase(),
-      n: params.maxResults || 8,
-      d: (params.includeDomains || []).slice().sort(),
-      x: (params.excludeDomains || []).slice().sort(),
-      depth: params.searchDepth || 'basic'
-    });
-  }
-
-  async runSearch({ query, phase = 'discovery', includeDomains = [], excludeDomains = [], maxResults = 8, useCache = true }) {
-    const key = SearchBudget.cacheKey({ query, includeDomains, excludeDomains, maxResults });
-    if (useCache) {
-      const hit = SEARCH_CACHE.get(key);
-      if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
-        this.events.push({ phase, query, status: 'cache_hit', credits: 0, at: new Date().toISOString() });
-        return { ok: true, refused: false, cached: true, results: hit.results, creditsUsed: 0 };
-      }
+  async runSearch({ query, phase, includeDomains = [], maxResults = 10 }) {
+    if (!VALID_PHASES.includes(phase)) {
+      throw new Error(`Invalid search phase: ${phase}. Valid: ${VALID_PHASES.join(', ')}`);
     }
 
-    if (!this.reserve(1, phase)) {
-      const status = this.remaining() < 1 ? 'refused_budget' : 'refused_phase_cap';
-      this.events.push({ phase, query, status, credits: 0, at: new Date().toISOString() });
-      return { ok: false, refused: true, reason: status, results: [], creditsUsed: 0 };
+    const cost = CREDIT_COST.basic;
+
+    if (!this.canAfford(cost)) {
+      console.warn(`[SearchBudget] REFUSED (${phase}) — hard ceiling`, {
+        jobId: this.jobId, spent: this.spent, max: this.maxCredits, query
+      });
+      this.events.push({ phase, query, status: 'refused_budget', credits: 0, at: new Date().toISOString() });
+      return { ok: false, refused: true, results: [], creditsUsed: 0 };
+    }
+
+    if (!this.canAffordInPhase(phase, cost)) {
+      console.warn(`[SearchBudget] REFUSED (${phase}) — phase cap`, {
+        jobId: this.jobId, phaseSpent: this.phaseSpend[phase], cap: PHASE_SOFT_CAPS[phase], query
+      });
+      this.events.push({ phase, query, status: 'refused_phase_cap', credits: 0, at: new Date().toISOString() });
+      return { ok: false, refused: true, results: [], creditsUsed: 0 };
     }
 
     const apiKey = process.env.TAVILY_API_KEY;
     if (!apiKey) {
-      this.release(1, phase);
-      this.events.push({ phase, query, status: 'no_api_key', credits: 0, at: new Date().toISOString() });
+      console.error('[SearchBudget] TAVILY_API_KEY missing');
       return { ok: false, refused: false, results: [], creditsUsed: 0 };
     }
 
-    let committed = false;
-    try {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 15000);
-        try {
-          const resp = await fetchFn('https://api.tavily.com/search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              api_key: apiKey,
-              query,
-              search_depth: 'basic',
-              max_results: maxResults,
-              include_domains: includeDomains,
-              exclude_domains: excludeDomains,
-              include_answer: false,
-              include_raw_content: false
-            }),
-            signal: controller.signal
-          });
-          clearTimeout(timeout);
-          if (!resp.ok) {
-            if (resp.status === 429 || resp.status >= 500) {
-              if (attempt < 2) { await new Promise(r => setTimeout(r, 700 * (attempt + 1))); continue; }
-            }
-            this.events.push({ phase, query, status: `http_${resp.status}`, credits: 0, at: new Date().toISOString() });
-            return { ok: false, refused: false, results: [], creditsUsed: 0 };
-          }
-          const data = await resp.json();
-          const results = Array.isArray(data.results) ? data.results : [];
-          this.commit(1, phase);
-          committed = true;
-          if (useCache) SEARCH_CACHE.set(key, { at: Date.now(), results });
-          this.events.push({ phase, query, status: 'completed', credits: 1, resultCount: results.length, at: new Date().toISOString() });
-          return { ok: true, refused: false, results, creditsUsed: 1 };
-        } catch (err) {
-          clearTimeout(timeout);
-          if (attempt >= 2) {
-            this.events.push({ phase, query, status: 'network_error', credits: 0, error: err.message, at: new Date().toISOString() });
-            return { ok: false, refused: false, results: [], creditsUsed: 0 };
-          }
-          await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+      try {
+        const response = await fetch(TAVILY_SEARCH_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`
+          },
+          body: JSON.stringify({
+            query,
+            search_depth: 'basic',
+            max_results: Math.min(maxResults, 20),
+            include_answer: false,
+            include_raw_content: false,
+            ...(includeDomains.length ? { include_domains: includeDomains } : {})
+          }),
+          signal: controller.signal
+        });
+        clearTimeout(timeout);
+
+        if (response.status === 429 && attempt < MAX_RETRIES) {
+          const retryAfter = Number(response.headers.get('Retry-After')) || 2;
+          await new Promise(r => setTimeout(r, retryAfter * 1000));
+          continue;
         }
+
+        if (!response.ok) {
+          this.events.push({
+            phase, query, status: `http_${response.status}`, credits: 0, at: new Date().toISOString()
+          });
+          return { ok: false, refused: false, results: [], creditsUsed: 0 };
+        }
+
+        const data = await response.json();
+        const results = Array.isArray(data.results) ? data.results : [];
+
+        this.spent += cost;
+        this.phaseSpend[phase] = (this.phaseSpend[phase] || 0) + cost;
+        this.events.push({
+          phase, query, status: 'completed',
+          resultCount: results.length, credits: cost, at: new Date().toISOString()
+        });
+
+        console.log(`[SearchBudget] ${phase}: ${this.spent}/${this.maxCredits} credits`, { query });
+        return { ok: true, refused: false, results, creditsUsed: cost };
+
+      } catch (err) {
+        clearTimeout(timeout);
+        if (attempt >= MAX_RETRIES) {
+          this.events.push({
+            phase, query, status: 'network_error', credits: 0,
+            error: err.message, at: new Date().toISOString()
+          });
+          return { ok: false, refused: false, results: [], creditsUsed: 0 };
+        }
+        await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
       }
-    } finally {
-      if (!committed) this.release(1, phase);
     }
+
     return { ok: false, refused: false, results: [], creditsUsed: 0 };
   }
 
@@ -152,18 +159,14 @@ class SearchBudget {
       jobId: this.jobId,
       maxCredits: this.maxCredits,
       creditsSpent: this.spent,
-      creditsReserved: this.reserved,
       creditsRemaining: this.remaining(),
       phaseSpend: this.phaseSpend,
-      phaseCaps: this.phaseCaps,
+      phaseCaps: PHASE_SOFT_CAPS,
       searchesExecuted: this.events.filter(e => e.status === 'completed').length,
-      cacheHits: this.events.filter(e => e.status === 'cache_hit').length,
       searchesRefused: this.events.filter(e => e.status.startsWith('refused')).length,
       events: this.events
     };
   }
 }
 
-SearchBudget.PHASE_SOFT_CAPS = DEFAULT_PHASE_CAPS;
-SearchBudget.clearCache = () => SEARCH_CACHE.clear();
 module.exports = SearchBudget;

@@ -8,29 +8,7 @@
 
 const FieldContract = require('./FieldContract');
 const FieldRepairLoop = require('./FieldRepairLoop');
-const GrowthSignalHunter = require('./GrowthSignalHunter');
-const LeadGenPolicy = require('./LeadGenPolicy');
-
-function attachEvidence(contract, dossier, rescue) {
-  const findings = dossier.findings || {};
-  const sources = {
-    company_name: findings.company_name?.evidence,
-    industry: findings.industry?.evidence,
-    city: findings.city?.evidence,
-    country: findings.country?.evidence,
-    service_lines: findings.service_lines?.evidence,
-    key_clients: findings.key_clients?.evidence,
-    business_email: rescue?.email_evidence || findings.business_email?.evidence,
-    phone_number: rescue?.phone_evidence || findings.phone?.evidence,
-    decision_maker_name: rescue?.decision_maker_evidence || dossier.preflight_decision_maker?.evidence,
-    decision_maker_title: rescue?.decision_maker_evidence || dossier.preflight_decision_maker?.evidence,
-    decision_maker_profile_url: rescue?.decision_maker_evidence || dossier.preflight_decision_maker?.evidence
-  };
-  for (const [name, quote] of Object.entries(sources)) {
-    if (contract[name] && FieldContract.hasValue(contract[name].value) && quote) contract[name].evidence = String(quote).slice(0, 450);
-  }
-  if (contract.enrichment?.company_description && findings.description?.evidence) contract.enrichment.company_description.evidence = String(findings.description.evidence).slice(0, 450);
-}
+const OutreachAngleBuilder = require('./OutreachAngleBuilder');
 
 function fv(findings, field) {
   const f = findings?.[field];
@@ -96,26 +74,17 @@ class ProfileBuilder {
 
       const fieldData = ProfileBuilder.buildFieldData(dossier, rescue, companyName);
       const contract = FieldContract.assembleCompany(fieldData);
-      attachEvidence(contract, dossier, rescue);
 
       // Infer growth signal from the tech stack already detected. Zero credits.
       const techStackValue = contract.optional_metadata?.tech_stack?.value || null;
       const website = dossier.website || `https://${dossier.domain}`;
-      const observedGrowth = GrowthSignalHunter.fromEvidence(dossier, dependencies.evidenceStore);
-      if (observedGrowth) {
-        contract.optional_metadata.growth_signal = FieldContract.makeField(
-          observedGrowth, 'verified', observedGrowth.source_url, 0.9,
-          { method: 'literal_signal_match_on_reused_evidence', evidence_quote: observedGrowth.evidence_quote }
-        );
-        growthRuleHits[`observed_${observedGrowth.signal_type}`] = (growthRuleHits[`observed_${observedGrowth.signal_type}`] || 0) + 1;
-      } else {
-        const inferredGrowth = FieldContract.deriveGrowthFromStack(techStackValue, website);
-        if (FieldContract.hasValue(inferredGrowth.value)) {
-          contract.optional_metadata.growth_signal = inferredGrowth;
-          growthInferred++;
-          const ruleId = inferredGrowth.derived_from?.rule_id || 'unknown';
-          growthRuleHits[ruleId] = (growthRuleHits[ruleId] || 0) + 1;
-        }
+      const inferredGrowth = FieldContract.deriveGrowthFromStack(techStackValue, website);
+
+      if (FieldContract.hasValue(inferredGrowth.value)) {
+        contract.optional_metadata.growth_signal = inferredGrowth;
+        growthInferred++;
+        const ruleId = inferredGrowth.derived_from?.rule_id || 'unknown';
+        growthRuleHits[ruleId] = (growthRuleHits[ruleId] || 0) + 1;
       }
 
       // Patch derived enrichment now that the contract exists
@@ -144,8 +113,6 @@ class ProfileBuilder {
         density_tier: gate.density_tier,
         missing_hard_fields: gate.blockingFields,
         research_status: dossier.research_status,
-        deterministic_fit: dossier.deterministic_fit || null,
-        preflight_decision_maker: dossier.preflight_decision_maker || null,
         is_reserve: Boolean(rescue?.is_reserve)
       });
     }
@@ -161,13 +128,7 @@ class ProfileBuilder {
     // ── Phase 2: Field repair for near-misses ──
     const stillBlocked = allProfiles.filter(p => !p.deliverable);
     if (stillBlocked.length > 0 && budget?.canAfford(1)) {
-      const policy = LeadGenPolicy.planFor(job.requestedCompanyCount || 10);
-      const repaired = await FieldRepairLoop.repair(stillBlocked, budget, eligible, candidateCount, {
-        target: policy.target,
-        alreadyDeliverable: allProfiles.filter(p => p.deliverable && !p.is_reserve).length,
-        icp: job.icp,
-        evidenceStore: dependencies.evidenceStore
-      });
+      const repaired = await FieldRepairLoop.repair(stillBlocked, budget, eligible, candidateCount);
       console.log('[ProfileBuilder] Field repair resolved', repaired.length, 'profiles');
     }
 
@@ -184,8 +145,31 @@ class ProfileBuilder {
       }
     }
 
-    // Outreach is intentionally deferred until Validation selects the final
-    // target set; reserves and rejected profiles never consume angle tokens.
+    // ── Phase 4: Outreach angles ──
+    const angleTargets = [...deliveredProfiles, ...reserveProfiles.filter(p => p.deliverable)];
+    if (angleTargets.length > 0) {
+      try {
+        const angles = await OutreachAngleBuilder.buildBatch(angleTargets, userOffer);
+        let attached = 0;
+        for (const profile of angleTargets) {
+          const result = angles.get(profile.candidate_id);
+          if (result && result.angle) {
+            profile.contract.outreach_angle = FieldContract.validateOutreachAngle(
+              result.angle,
+              result.cited_fields,
+              profile.contract
+            );
+            if (FieldContract.hasValue(profile.contract.outreach_angle.value)) attached++;
+          }
+        }
+        console.log('[ProfileBuilder] Outreach angles attached', {
+          attempted: angleTargets.length,
+          attached
+        });
+      } catch (err) {
+        console.warn('[ProfileBuilder] Outreach angle batch failed, continuing:', err.message);
+      }
+    }
 
     // ── Final refresh of derived enrichment + summaries after all mutations ──
     for (const profile of allProfiles) {
@@ -344,7 +328,7 @@ class ProfileBuilder {
     const linkedinRaw = rescue?.decision_maker_linkedin || null;
 
     // ── Enrichment: head tags ──
-    const headEnrichment = dossier.head_metadata || FieldContract.parseHeadEnrichment(dossier.homepage_head_html, website);
+    const headEnrichment = FieldContract.parseHeadEnrichment(dossier.homepage_head_html, website);
 
     // ── Enrichment: from existing findings ──
     const descRaw = fv(f, 'description');

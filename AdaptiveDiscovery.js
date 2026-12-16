@@ -1,98 +1,188 @@
 // AdaptiveDiscovery.js
-// Deterministic adaptive refill. Uses unused ICP vocabulary and stops at the
-// target-aware viable pool instead of generating eight LLM queries for a 60-
-// company pool when the user requested ten results.
+// v6 — REPAIR: routes every result through DiscoveryEngine.extractCandidate().
+// The old inline check let Wikipedia categories and "Top 10" listicles past
+// every filter, and they displaced real companies in the shortlist.
 'use strict';
 
+const OpenAI = require('openai');
 const DiscoveryEngine = require('./DiscoveryEngine');
-const LeadGenPolicy = require('./LeadGenPolicy');
-const { assessIcpFit } = require('./EvidenceExtractor');
 
-function buildAdaptiveQueries(job, maxQueries) {
-  const icp = job.icp || {};
-  const existingQueries = new Set((job.searchPlan?.queries || []).map(q => String(q.query).toLowerCase().trim()));
-  const primary = icp.firmographics?.industries?.primary || '';
-  const terms = [...new Set([
-    ...(icp.firmographics?.industries?.sub_industries || []),
-    ...(icp.search_keywords || []),
-    primary
-  ].map(s => String(s || '').trim()).filter(Boolean))];
-  const places = (icp.firmographics?.locations?.must_have || [])
-    .map(l => [l.city, l.state, l.country].filter(Boolean).join(' ')).filter(Boolean);
-  const modifiers = ['official website', 'services contact', 'about us'];
-  const queries = [];
-  for (const term of terms) {
-    for (const place of places) {
-      for (const modifier of modifiers) {
-        const query = `${term} ${place} ${modifier}`.replace(/\s+/g, ' ').trim();
-        if (!existingQueries.has(query.toLowerCase()) && !queries.includes(query)) queries.push(query);
-      }
-    }
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const MODEL = 'gpt-4o-mini';
+
+const MIN_POOL_THRESHOLD = 40;
+const MAX_ADAPTIVE_QUERIES = 8;
+const TARGET_POOL = 60;
+
+async function generateQueries(originalQuery, icp, currentCount, maxQueries) {
+  const industry = icp?.firmographics?.industries?.primary || 'companies';
+  const locations = icp?.firmographics?.locations?.must_have || [];
+  const place = locations
+    .map(l => [l.city, l.country].filter(Boolean).join(', '))
+    .filter(Boolean)
+    .join('; ');
+
+  try {
+    const completion = await openai.chat.completions.create({
+      model: MODEL,
+      temperature: 0.4,
+      response_format: { type: 'json_object' },
+      messages: [
+        {
+          role: 'system',
+          content: `You write web search queries that surface INDIVIDUAL COMPANY WEBSITES.
+
+Hard rules:
+- Never write queries whose natural results are listicles, rankings, "top N",
+  "best of", directories, associations, trade shows, schools, or news articles.
+- Never use site: on wikipedia, clutch, sortlist, builtin, medium, reddit, or any
+  aggregator. Those return lists, not companies.
+- Prefer queries a company would rank its OWN homepage for: service + place,
+  product + place, brand + "official site".
+- Vary the vocabulary: synonyms for the industry, adjacent specialisms,
+  neighbouring cities within the same country.
+- Keep the geography inside the requested country.
+
+Return JSON only: { "queries": ["...", "..."] }`
+        },
+        {
+          role: 'user',
+          content: `Original request: ${originalQuery}
+Industry: ${industry}
+Location: ${place || 'not specified'}
+Companies found so far: ${currentCount}
+Write ${maxQueries} queries.`
+        }
+      ]
+    });
+
+    const parsed = JSON.parse(completion.choices?.[0]?.message?.content || '{}');
+    const queries = Array.isArray(parsed.queries) ? parsed.queries : [];
+    return queries
+      .filter(q => typeof q === 'string' && q.trim())
+      .filter(q => !/\b(top|best)\s+\d+\b/i.test(q))
+      .filter(q => !/site:(wikipedia|clutch|sortlist|builtin|medium|reddit)/i.test(q))
+      .slice(0, maxQueries);
+  } catch (err) {
+    console.error('[AdaptiveDiscovery] Query generation failed:', err.message);
+    return [];
   }
-  return queries.slice(0, maxQueries);
 }
 
 class AdaptiveDiscovery {
   static async run(job, dependencies = {}) {
-    const { budget, searchJobRepository, evidenceStore } = dependencies;
+    const { budget, searchJobRepository } = dependencies;
     if (!budget?.runSearch) throw new Error('SearchBudget instance is required.');
     if (!searchJobRepository) throw new Error('searchJobRepository is required.');
-    const policy = LeadGenPolicy.planFor(dependencies.targetCount || job.requestedCompanyCount || 10);
-    const targetPool = Math.min(dependencies.targetPool || policy.adaptivePool, 32);
+
     const discoveryResult = job?.discoveryResult;
     const existing = discoveryResult?.candidate_pool?.candidates || [];
-    if (existing.length >= targetPool) return { status: 'ready', code: 'SUFFICIENT_CANDIDATES', adapted: false, totalCandidates: existing.length };
-    if (!budget.canAfford(1, 'adaptive')) return { status: 'ready', code: 'INSUFFICIENT_BUDGET', adapted: false };
+    const currentCount = existing.length;
 
-    const maxQueries = Math.min(policy.maxAdaptiveQueries, budget.phaseRemaining('adaptive'));
-    const queries = buildAdaptiveQueries(job, maxQueries);
-    if (!queries.length) return { status: 'ready', code: 'NO_ADAPTIVE_QUERIES', adapted: false };
+    if (currentCount >= MIN_POOL_THRESHOLD) {
+      console.log('[AdaptiveDiscovery] Pool sufficient, skipping', { currentCount });
+      return { status: 'ready', code: 'SUFFICIENT_CANDIDATES', adapted: false };
+    }
+
+    if (!budget.canAfford(3)) {
+      console.warn('[AdaptiveDiscovery] Insufficient budget', { remaining: budget.remaining() });
+      return { status: 'ready', code: 'INSUFFICIENT_BUDGET', adapted: false };
+    }
+
+    const affordable = Math.min(MAX_ADAPTIVE_QUERIES, budget.remaining() - 2);
+    if (affordable < 1) {
+      return { status: 'ready', code: 'INSUFFICIENT_BUDGET', adapted: false };
+    }
+
+    console.log('[AdaptiveDiscovery] Triggering', {
+      jobId: job.jobId, currentCount, threshold: MIN_POOL_THRESHOLD, budgetRemaining: budget.remaining()
+    });
+
+    const queries = await generateQueries(job.query, job.icp, currentCount, affordable);
+    if (queries.length === 0) {
+      return { status: 'ready', code: 'NO_ADAPTIVE_QUERIES', adapted: false };
+    }
+
+    console.log('[AdaptiveDiscovery] Queries:', queries);
 
     const byDomain = new Map(existing.map(c => [c.domain, c]));
     const byUrl = new Map(existing.map(c => [c.normalized_url, c]));
     let added = 0, rejected = 0, duplicates = 0, searchesUsed = 0;
+
     for (const query of queries) {
-      if (byDomain.size >= targetPool || !budget.canAfford(1, 'adaptive')) break;
-      const resp = await budget.runSearch({ query, phase: 'adaptive', maxResults: 8 });
-      if (resp.refused || !resp.ok) { if (resp.refused) break; continue; }
-      if (!resp.cached) searchesUsed++;
-      evidenceStore?.rememberQuery(query, resp.results || []);
+      if (byDomain.size >= TARGET_POOL) break;
+      if (!budget.canAfford(1)) break;
+
+      const resp = await budget.runSearch({
+        query, phase: 'adaptive_discovery', maxResults: 10
+      });
+      if (resp.refused) break;
+      if (!resp.ok) continue;
+      searchesUsed++;
+
       const pseudoQuery = { expected_source_type: 'company_website', query_id: `adaptive_${searchesUsed}` };
+
       for (const result of resp.results || []) {
-        if (byDomain.size >= targetPool) break;
+        if (byDomain.size >= TARGET_POOL) break;
+
+        // SAME filter as primary discovery. No bypass.
         const candidate = DiscoveryEngine.extractCandidate(result, pseudoQuery, pseudoQuery.query_id);
         if (!candidate) { rejected++; continue; }
-        const fit = assessIcpFit({ icp: job.icp, text: candidate.source_snippet, candidateName: candidate.company_name, domain: candidate.domain });
-        if (fit.matched_exclusions.length) { rejected++; continue; }
-        candidate.discovery_fit = { score: fit.score, matched_terms: fit.matched_terms, evidence_excerpt: fit.evidence_excerpt };
-        const previous = byDomain.get(candidate.domain) || byUrl.get(candidate.normalized_url);
-        if (previous) {
+
+        if (byDomain.has(candidate.domain) || byUrl.has(candidate.normalized_url)) {
           duplicates++;
-          if (candidate.source_snippet && !previous.source_snippet.includes(candidate.source_snippet)) previous.source_snippet = `${previous.source_snippet}\n${candidate.source_snippet}`.slice(0, 2400);
-          evidenceStore?.addCandidate(previous);
           continue;
         }
+
         candidate.source_type = 'adaptive_discovery';
         byDomain.set(candidate.domain, candidate);
         byUrl.set(candidate.normalized_url, candidate);
-        evidenceStore?.addCandidate(candidate);
         added++;
       }
     }
 
+    console.log('[AdaptiveDiscovery] Complete', {
+      added, rejected, duplicates, searchesUsed, poolSize: byDomain.size, creditsSpent: budget.spent
+    });
+
+    if (added === 0) {
+      await searchJobRepository.updateDiscoveryResult(job.jobId, { searchBudget: budget.toJSON() });
+      return { status: 'ready', code: 'NO_NEW_CANDIDATES', adapted: true, newCandidatesAdded: 0 };
+    }
+
     const merged = Array.from(byDomain.values())
-      .sort((a, b) => ((b.discovery_fit?.score || 0) + (b.discovery_score || 0) * 20) - ((a.discovery_fit?.score || 0) + (a.discovery_score || 0) * 20))
-      .slice(0, targetPool);
+      .sort((a, b) => (b.discovery_score || 0) - (a.discovery_score || 0))
+      .slice(0, TARGET_POOL);
+
     const updated = {
       ...discoveryResult,
-      candidate_pool: { ...discoveryResult.candidate_pool, unique_candidates: merged.length, candidates: merged, adaptive_candidates_added: (discoveryResult.candidate_pool?.adaptive_candidates_added || 0) + added, adaptive_results_rejected: rejected },
-      search_usage: { ...discoveryResult.search_usage, adaptive_searches_used: (discoveryResult.search_usage?.adaptive_searches_used || 0) + searchesUsed, credits_spent_so_far: budget.spent },
+      candidate_pool: {
+        ...discoveryResult.candidate_pool,
+        unique_candidates: merged.length,
+        candidates: merged,
+        adaptive_candidates_added: added,
+        adaptive_results_rejected: rejected
+      },
+      search_usage: {
+        ...discoveryResult.search_usage,
+        adaptive_searches_used: searchesUsed,
+        credits_spent_so_far: budget.spent
+      },
       updatedAt: new Date().toISOString()
     };
-    await searchJobRepository.updateDiscoveryResult(job.jobId, { discoveryResult: updated, searchBudget: budget.toJSON() });
-    return { status: 'ready', code: added ? 'ADAPTIVE_DISCOVERY_COMPLETE' : 'NO_NEW_CANDIDATES', adapted: searchesUsed > 0, newCandidatesAdded: added, totalCandidates: merged.length };
+
+    await searchJobRepository.updateDiscoveryResult(job.jobId, {
+      discoveryResult: updated, searchBudget: budget.toJSON()
+    });
+
+    return {
+      status: 'ready',
+      code: 'ADAPTIVE_DISCOVERY_COMPLETE',
+      adapted: true,
+      newCandidatesAdded: added,
+      totalCandidates: merged.length
+    };
   }
 }
 
-AdaptiveDiscovery.buildAdaptiveQueries = buildAdaptiveQueries;
 module.exports = AdaptiveDiscovery;

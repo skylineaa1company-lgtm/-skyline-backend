@@ -38,9 +38,6 @@ const SearchJobSchema = new mongoose.Schema(
       enum: [
         'queued',
         'processing',
-        'ready',
-        'needs_clarification',
-        'needs_location',
         'completed',
         'failed',
         'rejected'
@@ -112,12 +109,6 @@ const SearchJobSchema = new mongoose.Schema(
     searchBudget: {
       type: mongoose.Schema.Types.Mixed,
       default: {}
-    },
-
-    // Actual model calls and token usage per stage for this run.
-    leadGenUsage: {
-      type: mongoose.Schema.Types.Mixed,
-      default: null
     },
 
     // ✅ NEW v2: Smoke test results (zero-cost live-site filter)
