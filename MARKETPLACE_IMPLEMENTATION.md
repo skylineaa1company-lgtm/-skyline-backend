@@ -72,3 +72,46 @@ template — never company names, domains, or contacts.**
   (same checkboxes, `MAX_REPORT_SELECTION` 50). Opens the same publish modal (new markup in
   Saved.html + modal styles in Saved.css), submits `companySelection` WITHOUT `sourceJobId`.
   Success toast points to Discover → My published templates.
+
+
+## 9. Instant AI review + marketplace trust layer
+
+Manual admin approval is replaced by an **instant AI review gate**; admins keep override power.
+
+### Review flow
+- Every submission (publish, edit-and-resubmit, new version) passes `TemplateAiReviewer.reviewSubmission()`
+  synchronously (~3–8 s, hard timeout 12 s). Five gates: privacy (no real company/person names, emails,
+  phones, URLs), safety, spam/scams, quality, sanity. Returns strict JSON `{decision, reason, gates}`.
+- `runAiReviewGate(template)` (templateRoutes.js) applies the verdict:
+  - `approve` → `status: 'published'`, `publishedAt=now`, `reviewedByAi=true`, `reviewNote=AI note`.
+  - `reject`  → `status: 'rejected'`, `reviewedByAi=true`, `reviewNote=short user-facing reason`.
+  - AI unavailable / timeout / unparseable → template **stays `pending_review`** (human admin queue).
+    Nothing is ever auto-published by a failed or absent check.
+- Per-account cap: max **5 submissions per hour** (429 `SUBMISSION_LIMIT`).
+- `Template.reviewedByAi: Boolean` added; `publicCard` now exposes `reviewedByAi` + `reviewedAt`.
+
+### Accept/reject feedback placement (all in-app)
+1. **Submit-time result panel** — the publish modal (Results.js/Saved.js) switches to a result panel:
+   green “Approved — live!” / red “Not approved + reason” / gray “In review queue” (AI fallback),
+   with View-on-Discover / Edit-&-resubmit actions (`Discover.html?tab=mine` deep link).
+2. **My published templates** — status chips + per-status review note (green ✓ AI approved · date /
+   red “Why it was not approved: …” / gray in-queue note).
+3. **Edit modal** — rejection reason pinned at top (`#editReason`); Save shows “AI reviewing…” then
+   a status-aware toast.
+4. **Public side** — “✓ Reviewed” badge on cards and drawer.
+
+### Trust & safety layer (buyer-facing)
+- **Trust Panel** (drawer): ✓ privacy checked, ✓ safety checked, provenance line
+  (`Based on a real completed research run` vs `Derived from hand-picked example companies`),
+  review date. Provenance comes from `detailPayload` (`provenance` field) — `sourceJobId` itself stays private.
+- **Creator Reputation Strip** (drawer): templates published, average rating, total runs, member-since.
+  Aggregated server-side (`creatorStatsFor`) and delivered inside `GET /:id` — no owner identity exposed.
+- **Buyer protection — auto refunds**: `CreditService.refundTemplateUnlocks({templateId, reason})`
+  refunds every paid unlock (idempotent via ledger `template-refund:<unlockId>` keys), reverses creator
+  reward accruals, and writes `buyer_unlock_refund` ledger entries. Triggered by:
+  owner `POST /:id/unpublish`, admin report `status: 'actioned'` takedown, admin review `reject`
+  of a published template (admin can now also reject published listings — human override of the AI).
+
+### Endpoints unchanged
+Discover/mine/use/unlock/rating/report shapes unchanged apart from the new public fields
+(`reviewedByAi`, `reviewedAt`) and detail additions (`provenance`, `creatorStats`, richer `reviewNote`).

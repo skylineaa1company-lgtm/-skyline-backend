@@ -258,6 +258,30 @@ userSchema.methods.consumeCredits = function(count = 1, now = new Date()) {
   return true;
 };
 
+/**
+ * Returns N credits after a marketplace refund. Monthly allowance is restored
+ * first (mirrors consumeCredits), any remainder goes back to the bonus pack.
+ * Caller must await user.save().
+ */
+userSchema.methods.refundCredits = function(count = 1, now = new Date()) {
+  if (count <= 0) return true;
+  const state = this.getCreditState(now);
+  this.creditsUsed = state.used;
+  this.creditPeriodStart = state.periodStart;
+
+  let left = count;
+  const restoreMonthly = Math.min(state.used, left);
+  this.creditsUsed -= restoreMonthly;
+  left -= restoreMonthly;
+
+  if (left > 0) {
+    this.bonusCredits = Number(this.bonusCredits || 0) + left;
+    const expiry = new Date(now.getTime() + PACK_VALIDITY_DAYS * 24 * 60 * 60 * 1000);
+    if (!this.bonusExpiresAt || this.bonusExpiresAt < expiry) this.bonusExpiresAt = expiry;
+  }
+  return true;
+};
+
 /** Grants a credit pack. Stacks on any unexpired balance. */
 userSchema.methods.grantCreditPack = function(now = new Date()) {
   const stillValid = this.bonusExpiresAt && this.bonusExpiresAt > now;

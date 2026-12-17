@@ -26,6 +26,7 @@ const TemplateSchema = new mongoose.Schema({
   publishedAt: { type: Date, default: null },
   reviewedAt: { type: Date, default: null },
   reviewerId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  reviewedByAi: { type: Boolean, default: false },
   reviewNote: { type: String, default: '', maxlength: 500 },
   metrics: {
     unlocks: { type: Number, default: 0, min: 0 },

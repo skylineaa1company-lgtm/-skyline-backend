@@ -12,7 +12,11 @@ const TemplateUsage = require('./TemplateUsage');
 const TemplateRating = require('./TemplateRating');
 const TemplateReport = require('./TemplateReport');
 const CreditService = require('./CreditService');
+const TemplateAiReviewer = require('./TemplateAiReviewer');
 const { normalizeTags, normalizeIcp, buildCriteriaPreview, cleanText, publicCard, deriveIcpFromCompanies } = require('./TemplatePolicy');
+
+// Per-account submission cap so nobody can flood Discover or burn AI review calls.
+const MAX_SUBMISSIONS_PER_HOUR = 5;
 
 function requireUser(req, res, next) {
   const userId = resolveUserId(req);
@@ -35,7 +39,7 @@ function apiError(res, err, label) {
   return res.status(500).json({ ok: false, error: 'SERVER_ERROR', message: 'Could not complete the template request.' });
 }
 
-function detailPayload(template, { unlocked, isOwner, includeIcp = false } = {}) {
+function detailPayload(template, { unlocked, isOwner, includeIcp = false, creatorStats = null } = {}) {
   const payload = {
     ok: true,
     template: {
@@ -44,7 +48,9 @@ function detailPayload(template, { unlocked, isOwner, includeIcp = false } = {})
       status: isOwner ? template.status : undefined,
       isUnlocked: Boolean(unlocked || isOwner),
       isOwner: Boolean(isOwner),
-      reviewNote: isOwner ? template.reviewNote : undefined
+      reviewNote: isOwner ? template.reviewNote : undefined,
+      provenance: template.sourceJobId ? 'research_run' : 'selection',
+      creatorStats
     }
   };
   if (includeIcp) payload.template.structuredIcp = template.structuredIcp;
@@ -59,6 +65,76 @@ async function accessTemplate(req, templateId, { allowArchived = false } = {}) {
   const unlock = await TemplateUnlock.findOne({ userId: req.authUserId, templateId: template._id }).lean();
   const unlocked = Boolean(unlock) || Number(template.priceCredits) === 0;
   return { template, isOwner, unlocked, unlock };
+}
+
+/**
+ * Instant AI review gate. Applies the verdict to the template and saves it:
+ *   approve → published (+ reviewNote = the AI's approval note)
+ *   reject  → rejected  (+ reviewNote = the AI's user-facing reason)
+ *   AI unavailable / uncertain → stays `pending_review` (human admin queue).
+ * Returns the saved template.
+ */
+async function runAiReviewGate(template) {
+  const verdict = await TemplateAiReviewer.reviewSubmission({
+    title: template.title,
+    summary: template.summary,
+    tags: template.tags,
+    priceCredits: template.priceCredits,
+    criteriaPreview: template.criteriaPreview,
+    provenance: template.sourceJobId ? 'research_run' : 'selection'
+  });
+
+  if (!verdict.ok) {
+    template.status = 'pending_review';
+    template.reviewedByAi = false;
+    await template.save();
+    return template;
+  }
+
+  template.reviewedByAi = true;
+  template.reviewerId = null;
+  template.reviewedAt = new Date();
+  if (verdict.decision === 'approve') {
+    template.status = 'published';
+    template.publishedAt = new Date();
+  } else {
+    template.status = 'rejected';
+  }
+  template.reviewNote = verdict.note;
+  await template.save();
+  return template;
+}
+
+// Public aggregate reputation of a creator — rides along the detail response so
+// no owner identity ever has to be exposed to the client.
+async function creatorStatsFor(ownerId) {
+  try {
+    const rows = await Template.aggregate([
+      { $match: { ownerId: new mongoose.Types.ObjectId(String(ownerId)), status: 'published' } },
+      {
+        $group: {
+          _id: null,
+          count: { $sum: 1 },
+          runs: { $sum: '$metrics.completedRuns' },
+          ratingTotal: { $sum: '$metrics.ratingTotal' },
+          ratingCount: { $sum: '$metrics.ratingCount' },
+          firstPublished: { $min: '$publishedAt' }
+        }
+      }
+    ]);
+    const s = rows[0] || {};
+    const ratingCount = Number(s.ratingCount || 0);
+    return {
+      templateCount: Number(s.count || 0),
+      totalRuns: Number(s.runs || 0),
+      ratingCount,
+      ratingAverage: ratingCount > 0 ? Math.round((Number(s.ratingTotal || 0) / ratingCount) * 10) / 10 : null,
+      memberSince: s.firstPublished || null
+    };
+  } catch (err) {
+    console.error('[creatorStats]', err?.message || err);
+    return null;
+  }
 }
 
 // GET /api/templates/discover?q=&industry=&country=&price=free|paid&sort=popular|newest|rating&page=1
@@ -147,6 +223,12 @@ router.post('/', requireUser, async (req, res) => {
     if (!Number.isSafeInteger(priceCredits) || priceCredits < 0 || priceCredits > 50) return res.status(400).json({ ok: false, error: 'INVALID_PRICE', message: 'Template price must be a whole number from 0 to 50 credits.' });
     if (req.body?.confirmRights !== true) return res.status(400).json({ ok: false, error: 'CONFIRMATION_REQUIRED' });
 
+    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    const recentSubmissions = await Template.countDocuments({ ownerId: req.authUserId, createdAt: { $gte: oneHourAgo } });
+    if (recentSubmissions >= MAX_SUBMISSIONS_PER_HOUR) {
+      return res.status(429).json({ ok: false, error: 'SUBMISSION_LIMIT', message: `You can submit up to ${MAX_SUBMISSIONS_PER_HOUR} templates per hour. Please try again later.` });
+    }
+
     let structuredIcp;
     let effectiveJobId = '';
     if (hasSelection) {
@@ -168,7 +250,7 @@ router.post('/', requireUser, async (req, res) => {
     const creator = await User.findById(req.authUserId).select('username').lean();
     const creatorDisplayName = cleanText(req.body?.creatorDisplayName || creator?.username || 'Skyline community member', 'Creator name', 40, { required: true });
 
-    const template = await Template.create({
+    const created = await Template.create({
       ownerId: req.authUserId,
       sourceJobId: effectiveJobId,
       title,
@@ -181,7 +263,16 @@ router.post('/', requireUser, async (req, res) => {
       status: 'pending_review',
       version: 1
     });
-    return res.status(201).json({ ok: true, template: { ...publicCard(template), status: template.status, creatorDisplayName: template.creatorDisplayName } });
+    const template = await runAiReviewGate(created);
+    return res.status(201).json({
+      ok: true,
+      template: {
+        ...publicCard(template),
+        status: template.status,
+        reviewNote: template.reviewNote || '',
+        creatorDisplayName: template.creatorDisplayName
+      }
+    });
   } catch (err) { return apiError(res, err, 'POST publish'); }
 });
 
@@ -239,10 +330,12 @@ router.get('/:id', requireUser, async (req, res) => {
     if (!validId(req.params.id)) return res.status(400).json({ ok: false, error: 'INVALID_TEMPLATE_ID' });
     const result = await accessTemplate(req, req.params.id);
     if (result.error) return res.status(404).json({ ok: false, error: 'TEMPLATE_NOT_FOUND' });
+    const creatorStats = await creatorStatsFor(result.template.ownerId);
     return res.json(detailPayload(result.template, {
       unlocked: result.unlocked,
       isOwner: result.isOwner,
-      includeIcp: result.unlocked || result.isOwner
+      includeIcp: result.unlocked || result.isOwner,
+      creatorStats
     }));
   } catch (err) { return apiError(res, err, 'GET detail'); }
 });
@@ -258,7 +351,7 @@ router.post('/:id/new-version', requireUser, async (req, res) => {
     const tags = req.body?.tags === undefined ? current.tags : normalizeTags(req.body.tags);
     const priceCredits = req.body?.priceCredits === undefined ? current.priceCredits : Number(req.body.priceCredits);
       if (!Number.isSafeInteger(priceCredits) || priceCredits < 0 || priceCredits > 50) return res.status(400).json({ ok: false, error: 'INVALID_PRICE' });
-    const successor = await Template.create({
+    const createdSuccessor = await Template.create({
       ownerId: req.authUserId,
       sourceJobId: current.sourceJobId,
       title, summary, tags, priceCredits,
@@ -269,7 +362,8 @@ router.post('/:id/new-version', requireUser, async (req, res) => {
       supersedesTemplateId: current._id,
       status: 'pending_review'
     });
-    return res.status(201).json({ ok: true, template: { ...publicCard(successor), status: successor.status } });
+    const successor = await runAiReviewGate(createdSuccessor);
+    return res.status(201).json({ ok: true, template: { ...publicCard(successor), status: successor.status, reviewNote: successor.reviewNote || '' } });
   } catch (err) { return apiError(res, err, 'POST new-version'); }
 });
 
@@ -277,7 +371,7 @@ router.post('/:id/new-version', requireUser, async (req, res) => {
 router.patch('/:id', requireUser, async (req, res) => {
   try {
     if (!validId(req.params.id)) return res.status(400).json({ ok: false, error: 'INVALID_TEMPLATE_ID' });
-    const template = await Template.findOne({ _id: req.params.id, ownerId: req.authUserId, status: { $in: ['pending_review', 'rejected'] } });
+    const template = await Template.findOne({ _id: req.params.id, ownerId: req.authUserId, status: { $in: ['pending_review', 'rejected'] } }).select('+sourceJobId');
     if (!template) return res.status(404).json({ ok: false, error: 'EDITABLE_TEMPLATE_NOT_FOUND' });
     if (req.body?.title !== undefined) template.title = cleanText(req.body.title, 'Title', 100, { required: true });
     if (req.body?.summary !== undefined) template.summary = cleanText(req.body.summary, 'Summary', 500, { required: true });
@@ -289,8 +383,9 @@ router.patch('/:id', requireUser, async (req, res) => {
     }
     template.status = 'pending_review';
     template.reviewNote = '';
-    await template.save();
-    return res.json({ ok: true, template: { ...publicCard(template), status: template.status } });
+    // Resubmissions pass through the same instant AI review gate.
+    const reviewed = await runAiReviewGate(template);
+    return res.json({ ok: true, template: { ...publicCard(reviewed), status: reviewed.status, reviewNote: reviewed.reviewNote || '' } });
   } catch (err) { return apiError(res, err, 'PATCH template'); }
 });
 
@@ -299,6 +394,12 @@ router.post('/:id/unpublish', requireUser, async (req, res) => {
     if (!validId(req.params.id)) return res.status(400).json({ ok: false, error: 'INVALID_TEMPLATE_ID' });
     const result = await Template.updateOne({ _id: req.params.id, ownerId: req.authUserId, status: 'published' }, { $set: { status: 'archived' } });
     if (!result.modifiedCount) return res.status(404).json({ ok: false, error: 'PUBLISHED_TEMPLATE_NOT_FOUND' });
+    // Buyer protection: paid unlocks are auto-refunded on takedown. Never blocks unpublish.
+    try {
+      await CreditService.refundTemplateUnlocks({ templateId: req.params.id, reason: 'template_unpublished' });
+    } catch (refundErr) {
+      console.error('[Unpublish refund]', refundErr?.message || refundErr);
+    }
     return res.json({ ok: true, status: 'archived' });
   } catch (err) { return apiError(res, err, 'POST unpublish'); }
 });

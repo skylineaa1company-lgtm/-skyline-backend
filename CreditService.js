@@ -195,4 +195,72 @@ async function getUsage(userId) {
   return user ? publicUsage(user) : null;
 }
 
-module.exports = { debitCredits, unlockTemplate, getUsage, MILLI_PER_CREDIT };
+/**
+ * Buyer protection: refunds every paid unlock of a template that was taken
+ * down (unpublished / archived / rejected after publication). Idempotent via
+ * ledger entry keys — safe to call more than once.
+ */
+async function refundTemplateUnlocks({ templateId, reason = 'template_taken_down' }) {
+  const unlocks = await TemplateUnlock.find({ templateId, creditsCharged: { $gt: 0 } }).lean();
+  let refunded = 0;
+  for (const unlock of unlocks) {
+    const entryKey = `template-refund:${String(unlock._id)}`;
+    try {
+      await inTransaction(async session => {
+        const prior = await MarketplaceLedger.findOne({ entryKey }).session(session).lean();
+        if (prior) return;
+
+        const buyer = await User.findById(unlock.userId).session(session);
+        if (!buyer) return;
+        buyer.refundCredits(Number(unlock.creditsCharged));
+        await buyer.save({ session });
+        await MarketplaceLedger.create([{
+          entryKey,
+          userId: buyer._id,
+          beneficiary: 'buyer',
+          templateId,
+          unlockId: unlock._id,
+          type: 'buyer_unlock_refund',
+          creditsMilli: Number(unlock.creditsCharged) * MILLI_PER_CREDIT,
+          note: `Buyer protection refund — ${String(reason).slice(0, 120)}`
+        }], { session });
+
+        // Reverse any creator reward accrual tied to this unlock.
+        const accrual = await MarketplaceLedger.findOne({
+          entryKey: `template-unlock:${String(unlock.userId)}:${String(templateId)}:creator`,
+          type: 'creator_reward_accrual'
+        }).session(session).lean();
+        if (accrual && Number(accrual.creditsMilli) > 0) {
+          const creator = await User.findById(accrual.userId).session(session);
+          if (creator) {
+            let left = Number(accrual.creditsMilli);
+            const fromMilli = Math.min(Number(creator.marketplaceRewardMilliCredits || 0), left);
+            creator.marketplaceRewardMilliCredits = Number(creator.marketplaceRewardMilliCredits || 0) - fromMilli;
+            left -= fromMilli;
+            if (left > 0) {
+              const whole = Math.ceil(left / MILLI_PER_CREDIT);
+              creator.bonusCredits = Math.max(0, Number(creator.bonusCredits || 0) - whole);
+            }
+            await creator.save({ session });
+            await MarketplaceLedger.create([{
+              entryKey: `${entryKey}:creator-clawback`,
+              userId: creator._id,
+              beneficiary: 'creator',
+              templateId,
+              unlockId: unlock._id,
+              type: 'creator_reward_clawback',
+              creditsMilli: -Number(accrual.creditsMilli),
+              note: `Creator reward reversed — ${String(reason).slice(0, 100)}`
+            }], { session });
+          }
+        }
+      });
+      refunded += 1;
+    } catch (err) {
+      console.error('[RefundTemplateUnlocks]', err?.message || err);
+    }
+  }
+  return { ok: true, refunded, total: unlocks.length };
+}
+
+module.exports = { debitCredits, unlockTemplate, getUsage, refundTemplateUnlocks, MILLI_PER_CREDIT };

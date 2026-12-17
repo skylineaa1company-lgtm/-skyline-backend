@@ -14,6 +14,7 @@ const CompanyEmailGuard = require('./CompanyEmailGuard');
 const Template = require('./Template');
 const TemplateReport = require('./TemplateReport');
 const IcpBuilder = require('./IcpBuilder');
+const CreditService = require('./CreditService');
 
 // All routes require admin
 router.use(requireAdmin);
@@ -773,9 +774,13 @@ router.patch('/templates/:id/review', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Decision must be approve or reject.' });
     }
     const note = String(req.body?.note || '').replace(/[<>\u0000-\u001f]/g, ' ').trim().slice(0, 500);
-    const template = await Template.findOne({ _id: req.params.id, status: 'pending_review' }).select('+structuredIcp');
-    if (!template) return res.status(404).json({ ok: false, error: 'Pending template not found.' });
+    // Humans can review the fallback queue (pending) AND override the AI by
+    // rejecting a published template (takedown) — which triggers buyer refunds.
+    const template = await Template.findOne({ _id: req.params.id, status: { $in: ['pending_review', 'published'] } }).select('+structuredIcp');
+    if (!template) return res.status(404).json({ ok: false, error: 'Reviewable template not found.' });
+    const wasPublished = template.status === 'published';
     if (decision === 'approve') {
+      if (wasPublished) return res.status(409).json({ ok: false, error: 'Template is already published.' });
       const validation = IcpBuilder.validateIcp(template.structuredIcp);
       if (!validation.isValid) return res.status(422).json({ ok: false, error: 'Template ICP failed schema validation.', details: validation.errors });
       template.status = 'published';
@@ -787,7 +792,16 @@ router.patch('/templates/:id/review', async (req, res) => {
     }
     template.reviewedAt = new Date();
     template.reviewerId = req.adminUser._id;
+    template.reviewedByAi = false;
     await template.save();
+    if (wasPublished && decision === 'reject') {
+      // Buyer protection: auto-refund paid unlocks of a template taken down.
+      try {
+        await CreditService.refundTemplateUnlocks({ templateId: template._id, reason: 'template_rejected_by_admin' });
+      } catch (refundErr) {
+        console.error('[admin template review refund]', refundErr?.message || refundErr);
+      }
+    }
     return res.json({ ok: true, template: { id: String(template._id), status: template.status, reviewedAt: template.reviewedAt, reviewNote: template.reviewNote } });
   } catch (err) {
     console.error('[admin template review]', err?.message || err);
@@ -820,7 +834,21 @@ router.patch('/templates/reports/:id', async (req, res) => {
       { new: true }
     );
     if (!report) return res.status(404).json({ ok: false, error: 'Open report not found.' });
-    if (status === 'actioned') await Template.updateOne({ _id: report.templateId }, { $set: { status: 'archived' } });
+    if (status === 'actioned') {
+      const taken = await Template.findOneAndUpdate(
+        { _id: report.templateId, status: 'published' },
+        { $set: { status: 'archived' } },
+        { new: false }
+      );
+      if (taken) {
+        // Buyer protection: auto-refund paid unlocks of the taken-down template.
+        try {
+          await CreditService.refundTemplateUnlocks({ templateId: report.templateId, reason: 'template_removed_after_report' });
+        } catch (refundErr) {
+          console.error('[admin report refund]', refundErr?.message || refundErr);
+        }
+      }
+    }
     return res.json({ ok: true, report: { id: String(report._id), status: report.status } });
   } catch (err) {
     console.error('[admin template report review]', err?.message || err);

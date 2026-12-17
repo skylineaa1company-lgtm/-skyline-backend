@@ -73,6 +73,8 @@ function publicCard(template) {
     version: Number(template.version || 1),
     criteriaPreview: template.criteriaPreview,
     publishedAt: template.publishedAt,
+    reviewedByAi: template.reviewedByAi === true,
+    reviewedAt: template.reviewedAt || null,
     metrics: {
       completedRuns: Number(metrics.completedRuns || 0),
       deliveredCompanies: Number(metrics.deliveredCompanies || 0),
