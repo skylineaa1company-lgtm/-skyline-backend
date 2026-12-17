@@ -12,7 +12,7 @@ const TemplateUsage = require('./TemplateUsage');
 const TemplateRating = require('./TemplateRating');
 const TemplateReport = require('./TemplateReport');
 const CreditService = require('./CreditService');
-const { normalizeTags, normalizeIcp, buildCriteriaPreview, cleanText, publicCard } = require('./TemplatePolicy');
+const { normalizeTags, normalizeIcp, buildCriteriaPreview, cleanText, publicCard, deriveIcpFromCompanies } = require('./TemplatePolicy');
 
 function requireUser(req, res, next) {
   const userId = resolveUserId(req);
@@ -136,7 +136,10 @@ router.get('/mine', requireUser, async (req, res) => {
 router.post('/', requireUser, async (req, res) => {
   try {
     const sourceJobId = String(req.body?.sourceJobId || '').trim();
-    if (!sourceJobId || sourceJobId.length > 160) return res.status(400).json({ ok: false, error: 'INVALID_SOURCE_JOB' });
+    const rawSelection = req.body?.companySelection;
+    const hasSelection = Array.isArray(rawSelection) && rawSelection.length > 0;
+    if (!hasSelection && (!sourceJobId || sourceJobId.length > 160)) return res.status(400).json({ ok: false, error: 'INVALID_SOURCE_JOB' });
+    if (hasSelection && sourceJobId.length > 160) return res.status(400).json({ ok: false, error: 'INVALID_SOURCE_JOB' });
     const title = cleanText(req.body?.title, 'Title', 100, { required: true });
     const summary = cleanText(req.body?.summary, 'Summary', 500, { required: true });
     const tags = normalizeTags(req.body?.tags);
@@ -144,15 +147,30 @@ router.post('/', requireUser, async (req, res) => {
     if (!Number.isSafeInteger(priceCredits) || priceCredits < 0 || priceCredits > 50) return res.status(400).json({ ok: false, error: 'INVALID_PRICE', message: 'Template price must be a whole number from 0 to 50 credits.' });
     if (req.body?.confirmRights !== true) return res.status(400).json({ ok: false, error: 'CONFIRMATION_REQUIRED' });
 
-    const lead = await Lead.findOne({ userId: req.authUserId, jobId: sourceJobId, deliveryStatus: 'completed' }).select('icp').lean();
-    if (!lead) return res.status(404).json({ ok: false, error: 'COMPLETED_SOURCE_NOT_FOUND', message: 'Only a completed search you own can be published as a template.' });
-    const structuredIcp = normalizeIcp(lead.icp);
+    let structuredIcp;
+    let effectiveJobId = '';
+    if (hasSelection) {
+      // Selection-derived template: criteria are aggregated server-side from the
+      // firmographics of the user's selected companies. Company names never enter the ICP.
+      structuredIcp = normalizeIcp(deriveIcpFromCompanies(rawSelection));
+      if (sourceJobId) {
+        // Provenance only: when a source run is named it must be a completed search the user owns.
+        const lead = await Lead.findOne({ userId: req.authUserId, jobId: sourceJobId, deliveryStatus: 'completed' }).select('_id').lean();
+        if (!lead) return res.status(404).json({ ok: false, error: 'COMPLETED_SOURCE_NOT_FOUND', message: 'Only a completed search you own can be named as the source of a template.' });
+        effectiveJobId = sourceJobId;
+      }
+    } else {
+      const lead = await Lead.findOne({ userId: req.authUserId, jobId: sourceJobId, deliveryStatus: 'completed' }).select('icp').lean();
+      if (!lead) return res.status(404).json({ ok: false, error: 'COMPLETED_SOURCE_NOT_FOUND', message: 'Only a completed search you own can be published as a template.' });
+      structuredIcp = normalizeIcp(lead.icp);
+      effectiveJobId = sourceJobId;
+    }
     const creator = await User.findById(req.authUserId).select('username').lean();
     const creatorDisplayName = cleanText(req.body?.creatorDisplayName || creator?.username || 'Skyline community member', 'Creator name', 40, { required: true });
 
     const template = await Template.create({
       ownerId: req.authUserId,
-      sourceJobId,
+      sourceJobId: effectiveJobId,
       title,
       summary,
       tags,

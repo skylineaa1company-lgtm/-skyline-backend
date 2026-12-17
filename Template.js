@@ -4,7 +4,9 @@ const mongoose = require('mongoose');
 
 const TemplateSchema = new mongoose.Schema({
   ownerId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
-  sourceJobId: { type: String, required: true, select: false },
+  // Optional: provenance of a completed search run. Selection-derived templates
+  // (created from hand-picked companies) carry no source job and store ''.
+  sourceJobId: { type: String, default: '', select: false },
   title: { type: String, required: true, trim: true, maxlength: 100 },
   summary: { type: String, required: true, trim: true, maxlength: 500 },
   creatorDisplayName: { type: String, default: 'Skyline community member', trim: true, maxlength: 40 },

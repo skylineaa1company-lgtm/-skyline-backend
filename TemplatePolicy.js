@@ -85,4 +85,108 @@ function publicCard(template) {
   };
 }
 
-module.exports = { normalizeTags, normalizeIcp, buildCriteriaPreview, cleanText, publicCard };
+// ─────────────────────────────────────────────────────────────────────
+// Selection-derived ICPs. A user hand-picks companies ("more like these")
+// and the template criteria are DERIVED server-side from their firmographics.
+// Only aggregate criteria ever enter the ICP — never company names,
+// domains, or contact details. Numeric fields hold size bounds so no digit
+// runs appear in strings (PRIVATE_TEXT_PATTERN scans strings only).
+// ─────────────────────────────────────────────────────────────────────
+
+function sanitizeCompanySelection(rows) {
+  if (!Array.isArray(rows) || !rows.length) throw new TypeError('Select at least one company to derive criteria from.');
+  if (rows.length > 80) throw new TypeError('A template can be derived from at most 80 selected companies.');
+  const text = (value, max) => (typeof value === 'string'
+    ? value.replace(/[<>\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
+    : '');
+  return rows.map((row) => {
+    const r = row && typeof row === 'object' && !Array.isArray(row) ? row : {};
+    const rawCount = r.employeeCount;
+    const n = (rawCount === null || rawCount === undefined || rawCount === '') ? NaN : Number(rawCount);
+    return {
+      industry: text(r.industry, 100),
+      city: text(r.city, 100),
+      country: text(r.country, 100),
+      employeeCount: Number.isFinite(n) && n >= 0 && n <= 100000000 ? Math.round(n) : null,
+      employeeRange: text(r.employeeRange, 50)
+    };
+  });
+}
+
+function deriveIcpFromCompanies(rows) {
+  const clean = sanitizeCompanySelection(rows);
+  const industryVotes = new Map();
+  const industryOrder = [];
+  const locations = new Map();
+  let minEmployees = null;
+  let maxEmployees = null;
+  const trackSize = (value) => {
+    if (!Number.isFinite(value) || value < 0 || value > 100000000) return;
+    const n = Math.round(value);
+    if (minEmployees === null || n < minEmployees) minEmployees = n;
+    if (maxEmployees === null || n > maxEmployees) maxEmployees = n;
+  };
+
+  for (const row of clean) {
+    if (row.industry) {
+      industryVotes.set(row.industry, (industryVotes.get(row.industry) || 0) + 1);
+      if (!industryOrder.includes(row.industry)) industryOrder.push(row.industry);
+    }
+    if (row.city || row.country) {
+      const key = `${row.city}\u0000${row.country}`;
+      if (!locations.has(key)) locations.set(key, { city: row.city, country: row.country });
+    }
+    if (row.employeeCount !== null) trackSize(row.employeeCount);
+    const rangeNumbers = row.employeeRange.match(/\d{1,9}/g);
+    if (rangeNumbers) rangeNumbers.forEach((raw) => trackSize(Number(raw)));
+  }
+
+  const primary = [...industryVotes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+  const subIndustries = industryOrder.filter((name) => name !== primary).slice(0, 5);
+  const mustHave = [...locations.values()].slice(0, 10);
+  const locationLabel = mustHave
+    .slice(0, 3)
+    .map((item) => [item.city, item.country].filter(Boolean).join(', '))
+    .join('; ');
+
+  if (!primary && !mustHave.length) {
+    throw new TypeError('The selected companies need at least an industry or a location to derive criteria from.');
+  }
+
+  // NOTE: icp_summary must avoid long digit runs (PRIVATE_TEXT_PATTERN).
+  // Size bounds live only in numeric firmographics fields.
+  const icpSummary = `Companies matching the selected example profile: ${primary || 'general'} businesses${locationLabel ? ` in ${locationLabel}` : ''}.`;
+
+  const companySize = {};
+  if (minEmployees !== null) companySize.min_employees = minEmployees;
+  if (maxEmployees !== null) companySize.max_employees = maxEmployees;
+
+  return {
+    icp_summary: icpSummary,
+    target_company_definition: {
+      company_type: primary || 'General',
+      business_model: 'Not specified',
+      customer_type: 'Not specified',
+      growth_stage: 'Not specified',
+      ownership: 'Not specified'
+    },
+    firmographics: {
+      industries: { primary: primary || 'General', sub_industries: subIndustries },
+      locations: { must_have: mustHave },
+      company_size: companySize
+    },
+    positive_signals: [],
+    exclusions: [],
+    match_evidence_required: ['Company profile matches the derived industry, location, and size criteria.'],
+    search_intent: {
+      primary_goal: 'Find companies similar to the user’s selected example companies.',
+      secondary_goals: [],
+      triggers: [],
+      urgency: 'Not specified'
+    },
+    confidence: 0.8,
+    clarification_required: false
+  };
+}
+
+module.exports = { normalizeTags, normalizeIcp, buildCriteriaPreview, cleanText, publicCard, sanitizeCompanySelection, deriveIcpFromCompanies };

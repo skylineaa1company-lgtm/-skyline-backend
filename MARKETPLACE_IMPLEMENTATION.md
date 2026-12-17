@@ -34,3 +34,41 @@ For a search, send the existing `q` plus optional `templateId` to either `POST /
 ## Verification status
 
 Every JavaScript file passed `node --check`. The repository has no test script or tests in the inspected checkout. No MongoDB integration, transaction, authorized-session, API, or end-to-end tests have run. No deployment or GitHub push has occurred.
+
+
+## 8. Template-from-selection (select companies → template)
+
+A second creation path alongside "Save as template" from a completed run: the user hand-picks
+companies on the **Results** page (This-search feed) or the **Saved** page and pushes them into a
+template. Privacy invariant is preserved: **only aggregate targeting criteria are stored on the
+template — never company names, domains, or contacts.**
+
+### Backend
+- `Template.sourceJobId` is now optional (`default: ''`). Selection-derived templates store `''`
+  (Saved-page flow) or their provenance run (Results-page flow).
+- `TemplatePolicy.deriveIcpFromCompanies(rows)` / `sanitizeCompanySelection(rows)`:
+  - `rows` = `{ industry?, city?, country?, employeeCount?, employeeRange? }` (firmographics only),
+    1–80 rows. Company identity fields are ignored if sent.
+  - Derives a full valid ICP: primary industry by vote, sub-industries (≤5), `locations.must_have`
+    unique {city,country} (≤10), `company_size.min/max_employees` from counts + range parsing,
+    empty `positive_signals`/`exclusions`, generic `search_intent`, `confidence: 0.8`,
+    `clarification_required: false`. `icp_summary` is generated and contains **no digit runs**
+    (long numeric strings can false-positive `TemplatePolicy`'s phone pattern); size bounds live
+    only in numeric fields. Result passes `IcpBuilder.validateIcp` + `normalizeIcp`.
+- `POST /api/templates` now accepts optional `companySelection` (the rows above):
+  - With selection: ICP = `normalizeIcp(deriveIcpFromCompanies(rows))`; `sourceJobId` optional and,
+    when given, verified as a completed owned search (provenance only).
+  - Without selection: unchanged — `sourceJobId` required, server copies `Lead.icp`.
+
+### Frontend
+- **Results.js**: per-card checkboxes on the current feed (`selectionControl`, max 50),
+  `state.selected`, selection bar (`#selectionBar #selectionCount #selectionHint
+  #clearSelectionBtn #createTemplateBtn`) above the list. `openPublishModal` is mode-aware:
+  with a selection it prefills title/summary from the aggregate profile and shows a
+  `#publishMode` notice; `submitPublish` adds `companySelection` rows
+  (`{industry, city, country, employeeCount, employeeRange}` from `record.d` + raw company).
+  Whole-run path (no selection) unchanged.
+- **Saved.js/Saved.html**: "Create template" button added to the existing report selection bar
+  (same checkboxes, `MAX_REPORT_SELECTION` 50). Opens the same publish modal (new markup in
+  Saved.html + modal styles in Saved.css), submits `companySelection` WITHOUT `sourceJobId`.
+  Success toast points to Discover → My published templates.
