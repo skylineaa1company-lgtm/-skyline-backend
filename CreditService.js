@@ -8,10 +8,12 @@ const Template = require('./Template');
 
 const MILLI_PER_CREDIT = 1000;
 const REWARD_VALIDITY_DAYS = User.PACK_VALIDITY_DAYS || 90;
-// No creator-share rate was established in the product requirements. Fail closed
-// for paid unlocks until an operator explicitly configures the share in basis points.
+// Creator share of paid template unlocks, in basis points (7000 = 70% creator /
+// 30% platform — marketplace standard, chosen for the launch). Operators can
+// override with MARKETPLACE_CREATOR_REWARD_BPS; set it to 0 to disable paid
+// unlocks entirely (fail closed).
 const CREATOR_REWARD_BPS = process.env.MARKETPLACE_CREATOR_REWARD_BPS === undefined
-  ? 0
+  ? 7000
   : Number(process.env.MARKETPLACE_CREATOR_REWARD_BPS);
 if (!Number.isInteger(CREATOR_REWARD_BPS) || CREATOR_REWARD_BPS < 0 || CREATOR_REWARD_BPS > 10000) {
   throw new Error('MARKETPLACE_CREATOR_REWARD_BPS must be an integer from 0 to 10000.');

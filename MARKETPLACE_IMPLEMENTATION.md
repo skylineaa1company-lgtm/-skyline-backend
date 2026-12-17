@@ -115,3 +115,19 @@ Manual admin approval is replaced by an **instant AI review gate**; admins keep 
 ### Endpoints unchanged
 Discover/mine/use/unlock/rating/report shapes unchanged apart from the new public fields
 (`reviewedByAi`, `reviewedAt`) and detail additions (`provenance`, `creatorStats`, richer `reviewNote`).
+
+
+## 10. Real paid unlocks (enabled)
+
+Paid template unlocks are live by default: `CREATOR_REWARD_BPS` now defaults to
+**7000 (70% creator / 30% platform)** in `CreditService.js`; override with
+`MARKETPLACE_CREATOR_REWARD_BPS` (set 0 to disable paid unlocks — fail closed).
+
+- Buyer flow (Discover drawer): **confirmation dialog before charging** —
+  "Unlock for N credits? … Your balance after purchase: M credits." + buyer-protection
+  reminder. Free templates skip the dialog ("Add to my library — free").
+- After charging, the toast is a receipt: "Unlocked for N credits. M credits remaining."
+  The drawer shows "You have N research credits." above the unlock button.
+- 402 insufficient-credits now reports the actual balance.
+- Creator rewards accrue per unlock (70%), convert to bonus credits with 90-day
+  validity, and are reversed automatically by the buyer-protection refunds (section 9).
