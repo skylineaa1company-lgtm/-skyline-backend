@@ -436,4 +436,6 @@ class IcpBuilder {
   }
 }
 
+IcpBuilder.validateIcp = validateIcp;
+
 module.exports = IcpBuilder;

@@ -105,7 +105,11 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
 
   try {
     // ── LAYER 1: REQUEST VALIDATION ──
-    const validation = await RequestValidator.validate(message || query, { id: userId, planId: 'free' }, { quotaService, jobRepository });
+    const validation = await RequestValidator.validate(message || query, { id: userId, planId: 'free' }, {
+      quotaService,
+      jobRepository,
+      templateSnapshot: options?.templateSnapshot || null
+    });
     jobId = validation.job?.jobId || null;
     if (validation.status !== 'valid') return { reply: validation.message, meta: { status: validation.status, jobId } };
     if (jobId) progressEmitter.jobStarted(jobId);
@@ -118,8 +122,12 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     try { await SearchHistory.findOneAndUpdate({ userId: jobData.userId, raw_brief: searchBrief.trim().slice(0, 500) }, { $set: { createdAt: new Date() } }, { upsert: true, setDefaultsOnInsert: true }); }
     catch (histErr) { console.warn('[History] Non-blocking save failed:', histErr.message); }
 
-    // ── LAYER 2: ICP BUILDER ──
-    const icpResult = await IcpBuilder.build(jobData);
+    // ── LAYER 2: ICP BUILDER OR TRUSTED UNLOCKED TEMPLATE ──
+    // templateSnapshot is injected by searchController only after it verifies
+    // the authenticated user's unlock. RequestValidator has schema-validated it.
+    const icpResult = jobData.templateId && jobData.icp
+      ? { status: 'ready', icp: jobData.icp }
+      : await IcpBuilder.build(jobData);
     if (!isLayerSuccess(icpResult)) { await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed(icpResult.message); return { reply: icpResult.message, meta: { status: icpResult.status, jobId } }; }
     const icp = icpResult.icp;
     progressEmitter.icpReady();

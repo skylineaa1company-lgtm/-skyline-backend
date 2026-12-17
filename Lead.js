@@ -217,6 +217,8 @@ const LeadSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
     jobId: { type: String, required: true, index: true },
     query: { type: String, required: true, trim: true },
+    templateId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
+    templateVersion: { type: Number, default: null, min: 1 },
     icp: { type: Object, default: {} },
     companies: { type: [CompanySchema], default: [] },
     companiesRequested: { type: Number, default: 10 },

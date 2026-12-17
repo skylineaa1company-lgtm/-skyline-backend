@@ -227,6 +227,9 @@ class DeliveryEngine {
 
       await leadRepository.upsertLead({
         jobId: job.jobId, userId, query: job.query,
+        templateId: job.templateId || null,
+        templateVersion: job.templateVersion || null,
+        icp: job.icp || {},
         companies: [], deliveryStatus: 'no_results',
         companiesDelivered: 0, companiesRequested: requestedCount,
         contractVersion: FieldContract.CONTRACT_VERSION,
@@ -298,6 +301,9 @@ class DeliveryEngine {
 
     await leadRepository.upsertLead({
       jobId: job.jobId, userId, query: job.query,
+      templateId: job.templateId || null,
+      templateVersion: job.templateVersion || null,
+      icp: job.icp || {},
       companies: mappedCompanies, deliveryStatus,
       companiesDelivered: mappedCompanies.length, companiesRequested: requestedCount,
       contractVersion: FieldContract.CONTRACT_VERSION,

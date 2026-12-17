@@ -15,6 +15,7 @@ const adminRoutes = require('./adminRoutes');
 // ⭐ Paddle imports
 const { handlePaddleWebhook } = require('./paddleWebhook');
 const subscriptionRoutes = require('./subscriptionRoutes');
+const templateRoutes = require('./templateRoutes');
 
 // ✅ Strategy 3 Imports
 const ReportGenerator = require('./ReportGenerator');
@@ -96,6 +97,7 @@ app.use('/api/leads', leadRoutes);
 app.use('/api/history', historyRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/subscription', subscriptionRoutes);
+app.use('/api/templates', templateRoutes);
 
 // ═══════════════════════════════════════════
 // ✅ STRATEGY 3: WHITE LABEL REPORTS ROUTE

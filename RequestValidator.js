@@ -4,6 +4,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const IcpBuilder = require('./IcpBuilder');
 
 class RequestValidator {
   static async validate(query, user, dependencies = {}) {
@@ -23,6 +24,16 @@ class RequestValidator {
         status: 'unauthorized',
         message: 'You must be signed in to run a search.'
       };
+    }
+
+    // Templates are resolved by the authenticated search controller from MongoDB;
+    // never accept an ICP object directly from the browser.
+    const templateSnapshot = dependencies.templateSnapshot || null;
+    if (templateSnapshot) {
+      const validation = IcpBuilder.validateIcp(templateSnapshot.structuredIcp);
+      if (!templateSnapshot.templateId || !Number.isSafeInteger(Number(templateSnapshot.templateVersion)) || !validation.isValid) {
+        return { status: 'invalid', message: 'The selected template is invalid. Please choose it again.' };
+      }
     }
 
     // Step 3: Reserve quota
@@ -47,6 +58,11 @@ class RequestValidator {
       status: 'queued',
       pipelineVersion: 'v1',
       schemaVersion: 'v1',
+      ...(templateSnapshot ? {
+        templateId: templateSnapshot.templateId,
+        templateVersion: Number(templateSnapshot.templateVersion),
+        icp: templateSnapshot.structuredIcp
+      } : {}),
       createdAt: new Date()
     };
 

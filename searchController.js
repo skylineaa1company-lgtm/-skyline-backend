@@ -12,6 +12,12 @@ const CompanyEmailGuard = require('./CompanyEmailGuard');
 const SSE_HEARTBEAT_MS = 15000;
 const JOB_ID_PATTERN = /^[A-Za-z0-9_-]{1,160}$/;
 const User = require('./User');
+const mongoose = require('mongoose');
+const Template = require('./Template');
+const TemplateUnlock = require('./TemplateUnlock');
+const TemplateUsage = require('./TemplateUsage');
+const CreditService = require('./CreditService');
+const IcpBuilder = require('./IcpBuilder');
 
 function buildSearchMessage(query, locations, industries, sizes) {
     let message = query || 'Find companies';
@@ -25,31 +31,24 @@ function buildSearchMessage(query, locations, industries, sizes) {
  * Charge N credits based on actual companies delivered.
  * Called ONLY after a search is confirmed completed.
  */
-async function chargeCredits(req, companyCount) {
+async function chargeCredits(req, companyCount, jobId) {
     try {
-        // No charge for failed/empty searches (saves API cost waste protection)
-        if (!companyCount || companyCount <= 0) return null; 
-
-        let user = req.searchUser || null;
-
-        if (!user) {
-            const uid = resolveUserId(req);
-            if (!uid) return null;
-            user = await User.findById(uid);
-            if (!user) return null;
+        if (!Number.isSafeInteger(companyCount) || companyCount <= 0 || !jobId) return null;
+        const userId = resolveUserId(req);
+        if (!userId) return null;
+        const result = await CreditService.debitCredits({
+            userId,
+            amount: companyCount,
+            entryKey: `research:${jobId}`,
+            type: 'research_charge',
+            note: `Delivered ${companyCount} company profiles`
+        });
+        if (!result.ok) {
+            console.warn('[chargeCredits] atomic debit was not applied:', result.reason, { userId, jobId, companyCount });
+            return null;
         }
-
-        // Deduct exact number of credits
-        const consumed = user.consumeCredits(companyCount);
-        if (!consumed) {
-            console.warn('[chargeCredits] insufficient credits at completion — partial deduction applied');
-        }
-
-        await user.save();
-        const state = user.getCreditState();
-        
-        console.log(`[chargeCredits] user=${user._id} tier=${state.tier} used=${state.used}/${state.limit} pack=${state.packRemaining} charged=${companyCount}`);
-        return state;
+        console.log(`[chargeCredits] user=${userId} charged=${companyCount} job=${jobId}`);
+        return result.usage;
     } catch (err) {
         console.error('[chargeCredits] error:', err?.message || err);
         return null;
@@ -79,25 +78,96 @@ function deliveryPayload(meta = {}) {
     };
 }
 
+async function resolveTemplateSnapshot(userId, rawTemplateId) {
+    if (rawTemplateId == null || rawTemplateId === '') return { ok: true, snapshot: null };
+    const templateId = String(rawTemplateId);
+    if (!mongoose.Types.ObjectId.isValid(templateId)) return { ok: false, status: 400, error: 'INVALID_TEMPLATE_ID' };
+
+    const template = await Template.findById(templateId).select('+structuredIcp');
+    if (!template) return { ok: false, status: 404, error: 'TEMPLATE_NOT_FOUND' };
+    const isOwner = String(template.ownerId) === String(userId);
+    const unlock = await TemplateUnlock.findOne({ userId, templateId: template._id }).lean();
+    const canUseArchived = template.status === 'archived' && (isOwner || Boolean(unlock));
+    if (template.status !== 'published' && !canUseArchived) return { ok: false, status: 404, error: 'TEMPLATE_NOT_FOUND' };
+    if (!isOwner && template.priceCredits > 0 && !unlock) return { ok: false, status: 403, error: 'TEMPLATE_LOCKED' };
+
+    if (!isOwner && template.priceCredits === 0 && !unlock) {
+      const freeUnlock = await CreditService.unlockTemplate({ userId, template });
+      if (!freeUnlock.ok) return { ok: false, status: 400, error: freeUnlock.reason || 'TEMPLATE_UNLOCK_FAILED' };
+    }
+
+    const validation = IcpBuilder.validateIcp(template.structuredIcp);
+    if (!validation.isValid) {
+      console.error('[TemplateUse] Stored ICP failed validation', { templateId, errors: validation.errors });
+      return { ok: false, status: 409, error: 'TEMPLATE_DATA_INVALID' };
+    }
+    return {
+      ok: true,
+      snapshot: {
+        templateId: template._id,
+        templateVersion: Number(template.version || 1),
+        structuredIcp: template.structuredIcp
+      }
+    };
+}
+
+async function recordTemplateUsage({ userId, jobId, templateSnapshot }) {
+    if (!templateSnapshot?.templateId || !jobId) return;
+    try {
+        const lead = await Lead.findOne({ userId, jobId }).select('companiesDelivered companies.dataCompletenessPct').lean();
+        if (!lead) return;
+        const coverageValues = (lead.companies || []).map(c => Number(c.dataCompletenessPct)).filter(n => Number.isFinite(n) && n >= 0 && n <= 100);
+        const averageCoveragePct = coverageValues.length
+            ? Math.round(coverageValues.reduce((sum, n) => sum + n, 0) / coverageValues.length)
+            : null;
+        const delivered = Number.isSafeInteger(lead.companiesDelivered) ? lead.companiesDelivered : (lead.companies || []).length;
+        try {
+            await TemplateUsage.create({
+                jobId,
+                userId,
+                templateId: templateSnapshot.templateId,
+                templateVersion: templateSnapshot.templateVersion,
+                companiesDelivered: delivered,
+                averageCoveragePct
+            });
+        } catch (err) {
+            if (err?.code === 11000) return;
+            throw err;
+        }
+        const increment = { 'metrics.completedRuns': 1, 'metrics.deliveredCompanies': delivered };
+        if (averageCoveragePct !== null) {
+            increment['metrics.coverageTotal'] = averageCoveragePct;
+            increment['metrics.coverageSamples'] = 1;
+        }
+        await Template.updateOne({ _id: templateSnapshot.templateId }, { $inc: increment });
+    } catch (err) {
+        // Usage analytics must not turn a completed research job into a failed response.
+        console.error('[TemplateUse] Could not record completed run:', err?.message || err);
+    }
+}
+
 // Standard JSON endpoint
 const handleSearch = async (req, res) => {
     try {
-        const { q } = req.body;
+        const { q, templateId } = req.body || {};
         const userId = resolveUserId(req);
-        
-        // Pass creditBudget from middleware to orchestrator
-        const creditBudget = req.creditBudget || 10; 
-        
-        const result = await generateFreeResponse(q, [], {}, () => {}, {}, () => {}, userId, q, creditBudget);
+        const templateAccess = await resolveTemplateSnapshot(userId, templateId);
+        if (!templateAccess.ok) return res.status(templateAccess.status).json({ success: false, error: templateAccess.error });
+
+        // Pass creditBudget from middleware to orchestrator. The optional template
+        // snapshot was fetched server-side after checking ownership/unlock.
+        const creditBudget = req.creditBudget || 10;
+        const result = await generateFreeResponse(q, [], {}, () => {}, { templateSnapshot: templateAccess.snapshot }, () => {}, userId, q, creditBudget);
 
         if (result.meta?.status === 'completed' && result.meta?.jobId) {
             // DeliveryEngine has already applied the final gate. When the
             // stored lead is available, reconcile charging to safe readback;
             // retain the reset orchestration fallback for commit-window reads.
-            const lead = await Lead.findOne({ jobId: result.meta.jobId }).lean();
+            const lead = await Lead.findOne({ userId, jobId: result.meta.jobId }).lean();
             const safeLead = lead ? CompanyEmailGuard.sanitizeLeadForRead(lead) : null;
             const deliveredCount = safeLead ? (safeLead.companiesDelivered || 0) : (result.meta.companiesDelivered || 0);
-            const usage = await chargeCredits(req, deliveredCount);
+            const usage = await chargeCredits(req, deliveredCount, result.meta.jobId);
+            await recordTemplateUsage({ userId, jobId: result.meta.jobId, templateSnapshot: templateAccess.snapshot });
             const safeMeta = safeLead ? {
                 ...result.meta,
                 companiesRequested: safeLead.companiesRequested,
@@ -121,7 +191,17 @@ const handleSearch = async (req, res) => {
 
 // Streaming endpoint
 const handleSearchStream = async (req, res) => {
-    const { q } = req.body;
+    const { q, templateId } = req.body || {};
+    const userId = resolveUserId(req);
+    let templateAccess;
+    try {
+        templateAccess = await resolveTemplateSnapshot(userId, templateId);
+    } catch (error) {
+        console.error('[Stream] Could not resolve template:', error?.message || error);
+        return res.status(500).json({ success: false, error: 'TEMPLATE_RESOLUTION_FAILED' });
+    }
+    if (!templateAccess.ok) return res.status(templateAccess.status).json({ success: false, error: templateAccess.error });
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -154,7 +234,6 @@ const handleSearchStream = async (req, res) => {
     res.once('error', markDisconnected);
     comment('connected');
 
-    const userId = resolveUserId(req);
     const message = q || 'Find companies';
     const creditBudget = req.creditBudget || 10;
     const onProgress = (event, data) => {
@@ -165,13 +244,14 @@ const handleSearchStream = async (req, res) => {
 
     try {
         console.log(`[Stream] Starting pipeline for: ${message} | Budget: ${creditBudget}`);
-        const result = await generateFreeResponse(message, [], {}, onProgress, {}, () => {}, userId, message, creditBudget);
+        const result = await generateFreeResponse(message, [], {}, onProgress, { templateSnapshot: templateAccess.snapshot }, () => {}, userId, message, creditBudget);
 
         if (result.meta?.status === 'completed') {
-            const storedLead = result.meta.jobId ? await Lead.findOne({ jobId: result.meta.jobId }).lean() : null;
+            const storedLead = result.meta.jobId ? await Lead.findOne({ userId, jobId: result.meta.jobId }).lean() : null;
             const safeLead = storedLead ? CompanyEmailGuard.sanitizeLeadForRead(storedLead) : null;
             const deliveredCount = safeLead ? (safeLead.companiesDelivered || 0) : (result.meta.companiesDelivered || 0);
-            const usage = await chargeCredits(req, deliveredCount);
+            const usage = await chargeCredits(req, deliveredCount, result.meta.jobId);
+            await recordTemplateUsage({ userId, jobId: result.meta.jobId, templateSnapshot: templateAccess.snapshot });
             const safeMeta = safeLead ? {
                 ...result.meta,
                 companiesRequested: safeLead.companiesRequested,

@@ -28,6 +28,9 @@ const SearchJobSchema = new mongoose.Schema(
       trim: true
     },
 
+    templateId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
+    templateVersion: { type: Number, default: null, min: 1 },
+
     planId: {
       type: String,
       default: 'free'

@@ -2,6 +2,7 @@
 'use strict';
 
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const { requireAdmin } = require('./adminAuth');
 const User = require('./User');
@@ -10,6 +11,9 @@ const SearchJob = require('./SearchJob');
 const CorrectionReport = require('./CorrectionReport');
 const SavedCompany = require('./SavedCompany');
 const CompanyEmailGuard = require('./CompanyEmailGuard');
+const Template = require('./Template');
+const TemplateReport = require('./TemplateReport');
+const IcpBuilder = require('./IcpBuilder');
 
 // All routes require admin
 router.use(requireAdmin);
@@ -744,6 +748,86 @@ router.patch('/correction-reports/:id', async (req, res) => {
 });
 
 // Health check
+// Community ICP template moderation — all routes inherit requireAdmin above.
+router.get('/templates/pending', async (req, res) => {
+  try {
+    const templates = await Template.find({ status: 'pending_review' })
+      .select('+structuredIcp ownerId title summary tags priceCredits criteriaPreview version createdAt sourceJobId')
+      .sort({ createdAt: 1 })
+      .limit(100)
+      .lean();
+    return res.json({ ok: true, templates });
+  } catch (err) {
+    console.error('[admin templates pending]', err?.message || err);
+    return res.status(500).json({ ok: false, error: 'Could not load pending templates.' });
+  }
+});
+
+router.patch('/templates/:id/review', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id || ''))) {
+      return res.status(400).json({ ok: false, error: 'Invalid template id.' });
+    }
+    const decision = String(req.body?.decision || '').toLowerCase();
+    if (!['approve', 'reject'].includes(decision)) {
+      return res.status(400).json({ ok: false, error: 'Decision must be approve or reject.' });
+    }
+    const note = String(req.body?.note || '').replace(/[<>\u0000-\u001f]/g, ' ').trim().slice(0, 500);
+    const template = await Template.findOne({ _id: req.params.id, status: 'pending_review' }).select('+structuredIcp');
+    if (!template) return res.status(404).json({ ok: false, error: 'Pending template not found.' });
+    if (decision === 'approve') {
+      const validation = IcpBuilder.validateIcp(template.structuredIcp);
+      if (!validation.isValid) return res.status(422).json({ ok: false, error: 'Template ICP failed schema validation.', details: validation.errors });
+      template.status = 'published';
+      template.publishedAt = new Date();
+      template.reviewNote = '';
+    } else {
+      template.status = 'rejected';
+      template.reviewNote = note || 'Please review the template policy and resubmit.';
+    }
+    template.reviewedAt = new Date();
+    template.reviewerId = req.adminUser._id;
+    await template.save();
+    return res.json({ ok: true, template: { id: String(template._id), status: template.status, reviewedAt: template.reviewedAt, reviewNote: template.reviewNote } });
+  } catch (err) {
+    console.error('[admin template review]', err?.message || err);
+    return res.status(500).json({ ok: false, error: 'Could not review template.' });
+  }
+});
+
+router.get('/templates/reports', async (req, res) => {
+  try {
+    const reports = await TemplateReport.find({ status: 'open' }).sort({ createdAt: 1 }).limit(100).lean();
+    return res.json({ ok: true, reports });
+  } catch (err) {
+    console.error('[admin template reports]', err?.message || err);
+    return res.status(500).json({ ok: false, error: 'Could not load template reports.' });
+  }
+});
+
+router.patch('/templates/reports/:id', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id || ''))) {
+      return res.status(400).json({ ok: false, error: 'Invalid report id.' });
+    }
+    const status = String(req.body?.status || '').toLowerCase();
+    if (!['reviewed', 'dismissed', 'actioned'].includes(status)) {
+      return res.status(400).json({ ok: false, error: 'Invalid report status.' });
+    }
+    const report = await TemplateReport.findOneAndUpdate(
+      { _id: req.params.id, status: 'open' },
+      { $set: { status, reviewedAt: new Date(), reviewerId: req.adminUser._id } },
+      { new: true }
+    );
+    if (!report) return res.status(404).json({ ok: false, error: 'Open report not found.' });
+    if (status === 'actioned') await Template.updateOne({ _id: report.templateId }, { $set: { status: 'archived' } });
+    return res.json({ ok: true, report: { id: String(report._id), status: report.status } });
+  } catch (err) {
+    console.error('[admin template report review]', err?.message || err);
+    return res.status(500).json({ ok: false, error: 'Could not update report.' });
+  }
+});
+
 router.get('/ping', (req, res) => {
   res.json({ ok: true, message: 'admin routes alive', email: req.adminUser.email });
 });

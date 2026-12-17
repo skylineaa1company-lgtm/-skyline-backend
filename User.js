@@ -140,6 +140,14 @@ const userSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  // Fractional creator rewards are accumulated in milli-credits and converted
+  // to whole bonus credits only when they reach one full credit.
+  marketplaceRewardMilliCredits: {
+    type: Number,
+    default: 0,
+    min: 0,
+    max: 999
+  },
   createdAt: {
     type: Date,
     default: Date.now
