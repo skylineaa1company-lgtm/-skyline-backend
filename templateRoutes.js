@@ -12,6 +12,7 @@ const TemplateUsage = require('./TemplateUsage');
 const TemplateRating = require('./TemplateRating');
 const TemplateReport = require('./TemplateReport');
 const CreditService = require('./CreditService');
+const MarketplaceLedger = require('./MarketplaceLedger');
 const TemplateAiReviewer = require('./TemplateAiReviewer');
 const { normalizeTags, normalizeIcp, buildCriteriaPreview, cleanText, publicCard, deriveIcpFromCompanies } = require('./TemplatePolicy');
 
@@ -206,6 +207,76 @@ router.get('/mine', requireUser, async (req, res) => {
       credits: usage
     });
   } catch (err) { return apiError(res, err, 'GET mine'); }
+});
+
+// GET /api/templates/earnings — creator earnings summary (credits from paid unlocks).
+router.get('/earnings', requireUser, async (req, res) => {
+  try {
+    const ownerOid = new mongoose.Types.ObjectId(String(req.authUserId));
+    const rewardTypes = ['creator_reward_accrual', 'creator_reward_clawback'];
+    const monthStart = new Date();
+    monthStart.setDate(1);
+    monthStart.setHours(0, 0, 0, 0);
+
+    const [grouped, monthRows, recent, creator] = await Promise.all([
+      MarketplaceLedger.aggregate([
+        { $match: { userId: ownerOid, type: { $in: rewardTypes } } },
+        { $group: { _id: '$templateId', netMilli: { $sum: '$creditsMilli' }, events: { $sum: 1 } } },
+        { $sort: { netMilli: -1 } }
+      ]),
+      MarketplaceLedger.aggregate([
+        { $match: { userId: ownerOid, type: { $in: rewardTypes }, createdAt: { $gte: monthStart } } },
+        { $group: { _id: null, milli: { $sum: '$creditsMilli' } } }
+      ]),
+      MarketplaceLedger.find({ userId: ownerOid, type: { $in: rewardTypes } })
+        .select('templateId creditsMilli createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+      User.findById(req.authUserId).select('marketplaceRewardMilliCredits').lean()
+    ]);
+
+    const templateIds = grouped.map((g) => g._id).filter(Boolean);
+    const [templates, paidUnlocks] = await Promise.all([
+      Template.find({ _id: { $in: templateIds }, ownerId: req.authUserId }).select('title priceCredits status').lean(),
+      TemplateUnlock.aggregate([
+        { $match: { templateId: { $in: templateIds }, creditsCharged: { $gt: 0 } } },
+        { $group: { _id: '$templateId', count: { $sum: 1 } } }
+      ])
+    ]);
+    const templateById = new Map(templates.map((t) => [String(t._id), t]));
+    const unlockById = new Map(paidUnlocks.map((u) => [String(u._id), Number(u.count || 0)]));
+    const titleFor = (id) => (templateById.get(String(id)) || {}).title || 'Removed template';
+    const toCredits = (milli) => Math.round(Number(milli || 0)) / 1000;
+
+    const byTemplate = grouped
+      .filter((g) => g._id && Number(g.netMilli) > 0)
+      .map((g) => {
+        const id = String(g._id);
+        const meta = templateById.get(id) || {};
+        return {
+          templateId: id,
+          title: meta.title || 'Removed template',
+          priceCredits: Number(meta.priceCredits || 0),
+          status: meta.status || 'archived',
+          paidUnlocks: unlockById.get(id) || 0,
+          earnedCredits: toCredits(g.netMilli)
+        };
+      });
+
+    return res.json({
+      ok: true,
+      earnings: {
+        totalCredits: toCredits(grouped.reduce((sum, g) => sum + Number(g.netMilli || 0), 0)),
+        monthCredits: toCredits(monthRows[0]?.milli),
+        paidUnlocks: byTemplate.reduce((sum, t) => sum + t.paidUnlocks, 0),
+        pendingCredits: toCredits(creator?.marketplaceRewardMilliCredits),
+        byTemplate,
+        recent: recent.map((entry) => ({
+          credits: toCredits(entry.creditsMilli),
+          title: titleFor(entry.templateId),
+          at: entry.createdAt
+        }))
+      }
+    });
+  } catch (err) { return apiError(res, err, 'GET earnings'); }
 });
 
 // POST /api/templates — publish only criteria from the authenticated user's completed search.

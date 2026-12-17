@@ -131,3 +131,19 @@ Paid template unlocks are live by default: `CREATOR_REWARD_BPS` now defaults to
 - 402 insufficient-credits now reports the actual balance.
 - Creator rewards accrue per unlock (70%), convert to bonus credits with 90-day
   validity, and are reversed automatically by the buyer-protection refunds (section 9).
+
+
+## 11. Creator earnings view ("My earnings")
+
+- `GET /api/templates/earnings` — aggregates the marketplace ledger for the caller:
+  `totalCredits`, `monthCredits`, `paidUnlocks`, `pendingCredits` (sub-credit remainder
+  still converting), `byTemplate[]` (title, price, paid unlocks, earned credits, status),
+  `recent[]` (last 10 reward events). Only counts `creator_reward_accrual` minus
+  `creator_reward_clawback` entries — the accounting truth.
+- Discover → My published templates shows an **earnings card** at the top
+  (total earned, this month, paid unlocks, converting remainder, recent activity,
+  70% share explainer) and a per-template "💰 Earned N credits from M paid unlocks" line.
+- BUGFIX: `MarketplaceLedger` type enum now includes `buyer_unlock_refund` and
+  `creator_reward_clawback` — without this, buyer-protection refund entries were
+  rejected by schema validation (refunds silently failed). Redeploy backend if the
+  previous package went live.
