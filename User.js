@@ -148,6 +148,15 @@ const userSchema = new mongoose.Schema({
     min: 0,
     max: 999
   },
+
+  // Onboarding wizard state (Feature 1) — welcome flow progress.
+  onboarding: {
+    goal: { type: String, default: '' },
+    step: { type: String, default: '' },
+    doneAt: { type: Date, default: null },
+    skippedAt: { type: Date, default: null },
+    dismissedAt: { type: Date, default: null }
+  },
   createdAt: {
     type: Date,
     default: Date.now
@@ -229,9 +238,8 @@ userSchema.methods.consumeCredits = function(count = 1, now = new Date()) {
   if (count <= 0) return true;
 
   const state = this.getCreditState(now);
-  if (state.totalRemaining < count) {
-    count = state.totalRemaining; // Clamp to available
-  }
+  // Fail closed: never silently under-charge. Callers treat `false` as failure.
+  if (state.totalRemaining < count) return false;
   
   if (count === 0) return false;
 
@@ -294,6 +302,9 @@ userSchema.methods.resetCreditPeriod = function(now = new Date()) {
   this.creditsUsed = 0;
   this.creditPeriodStart = monthAnchor(now);
 };
+
+// Legacy alias — paddleWebhook historically called resetSearchPeriod.
+userSchema.methods.resetSearchPeriod = userSchema.methods.resetCreditPeriod;
 
 userSchema.statics.CREDIT_LIMITS = CREDIT_LIMITS;
 userSchema.statics.PACK_CREDITS = PACK_CREDITS;

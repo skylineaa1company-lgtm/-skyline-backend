@@ -185,7 +185,7 @@ const handleSearch = async (req, res) => {
         }
         res.json({ success: false, message: result.reply });
     } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+        res.status(500).json({ success: false, error: 'Search failed unexpectedly. Please try again.' });
     }
 };
 
@@ -272,7 +272,7 @@ const handleSearchStream = async (req, res) => {
         }
     } catch (error) {
         console.error('[Stream] Error:', error);
-        send('error', { message: error.message });
+        send('error', { message: 'Something went wrong while running the search.' });
     } finally {
         clearInterval(heartbeat);
         res.removeListener('close', markDisconnected);
@@ -357,7 +357,7 @@ const handleLeadsPaginated = async (req, res) => {
         return res.json(paginatedLeadPayload(lead, page, pageSize, job?.status || null));
     } catch (error) {
         console.error('[LeadsPaginated] Error:', error);
-        res.status(500).json({ success: false, error: error.message });
+        res.status(500).json({ success: false, error: 'Search failed unexpectedly. Please try again.' });
     }
 };
 

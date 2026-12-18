@@ -1,4 +1,26 @@
 require('dotenv').config();
+
+// ── Boot-time environment validation (fail fast in production) ──
+const REQUIRED_ENV = ['JWT_SECRET', 'MONGODB_URI', 'PADDLE_API_KEY', 'PADDLE_WEBHOOK_SECRET', 'ADMIN_EMAILS', 'OPENAI_API_KEY'];
+const missingEnv = REQUIRED_ENV.filter((k) => !process.env[k]);
+if (missingEnv.length) {
+  console.error(`[boot] Missing required environment variables: ${missingEnv.join(', ')}`);
+  if ((process.env.NODE_ENV || '').toLowerCase() === 'production') {
+    console.error('[boot] Refusing to start in production without required configuration.');
+    process.exit(1);
+  }
+  console.warn('[boot] Continuing in non-production with missing configuration.');
+}
+
+// ── Crash insurance: log stray async failures instead of dying silently ──
+process.on('unhandledRejection', (err) => {
+  console.error('[unhandledRejection]', err && err.stack ? err.stack : err);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException]', err && err.stack ? err.stack : err);
+  process.exit(1); // state is unsafe after an uncaught exception; the host restarts us
+});
+
 const express = require('express');
 const cors = require('cors');
 const passport = require('passport');
@@ -16,6 +38,7 @@ const adminRoutes = require('./adminRoutes');
 const { handlePaddleWebhook } = require('./paddleWebhook');
 const subscriptionRoutes = require('./subscriptionRoutes');
 const templateRoutes = require('./templateRoutes');
+const outreachRoutes = require('./outreachRoutes');
 
 // ✅ Strategy 3 Imports
 const ReportGenerator = require('./ReportGenerator');
@@ -102,6 +125,7 @@ app.use('/api/history', historyRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/subscription', subscriptionRoutes);
 app.use('/api/templates', templateRoutes);
+app.use('/api/outreach', outreachRoutes);
 
 // ═══════════════════════════════════════════
 // ✅ STRATEGY 3: WHITE LABEL REPORTS ROUTE

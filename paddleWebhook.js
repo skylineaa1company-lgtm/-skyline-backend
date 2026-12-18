@@ -70,8 +70,8 @@ async function handlePaddleWebhook(req, res) {
 
                 const user = await resolveUser(customData, data);
                 if (!user) {
-                    console.error(`❌ [PADDLE] ${event.eventType}: user not found`);
-                    break;
+                    console.error(`❌ [PADDLE] ${event.eventType}: user not found — retryable`);
+                    return res.status(500).send('User not found — retry later');
                 }
 
                 const status = data.status;
@@ -96,7 +96,7 @@ async function handlePaddleWebhook(req, res) {
 
                     // ✅ Reset monthly allowance on first activation or renewal
                     if (periodAdvanced(user.subscriptionEndDate, incomingEnd)) {
-                        user.resetSearchPeriod();
+                        user.resetCreditPeriod();
                         console.log(`🔄 [PADDLE] Search allowance reset for ${user.email}`);
                     }
 
@@ -146,8 +146,8 @@ async function handlePaddleWebhook(req, res) {
 
                 const user = await resolveUser(customData, data);
                 if (!user) {
-                    console.error('❌ [PADDLE] credit pack: user not found');
-                    break;
+                    console.error('❌ [PADDLE] credit pack: user not found — retryable');
+                    return res.status(500).send('User not found — retry later');
                 }
 
                 if (!Array.isArray(user.paymentHistory)) user.paymentHistory = [];

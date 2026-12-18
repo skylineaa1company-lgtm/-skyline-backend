@@ -3,6 +3,15 @@ const passport = require('passport');
 const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const { makeRateLimiter } = require('./rateLimit');
+const registerLimiter = makeRateLimiter({ windowMs: 60 * 60 * 1000, max: 10, message: 'Too many accounts created from this address. Please wait and try again.' });
+const changePasswordLimiter = makeRateLimiter({ windowMs: 60 * 60 * 1000, max: 10, message: 'Too many attempts. Please wait and try again.' });
+
+// Post-auth redirect target: brand-new accounts go through onboarding first.
+function postAuthPath(user) {
+  const ob = user && user.onboarding;
+  return (ob && (ob.doneAt || ob.skippedAt)) ? '/Home.html' : '/welcome.html';
+}
 const crypto = require('crypto');
 const User = require('./User');
 const SearchHistory = require('./SearchHistory');
@@ -197,7 +206,7 @@ router.get('/google/callback',
     });
 
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    res.redirect(`${frontendUrl}/Home.html`);
+    res.redirect(`${frontendUrl}${postAuthPath(req.user)}`);
   }
 );
 
@@ -222,7 +231,7 @@ router.get('/google/failure', (req, res) => {
 });
 
 // POST /api/auth/register
-router.post('/register', async (req, res) => {
+router.post('/register', registerLimiter, async (req, res) => {
   try {
     const { fullName, username, email, password } = req.body;
 
@@ -282,7 +291,7 @@ router.post('/register', async (req, res) => {
 
     res.status(201).json({
       message: 'Account created successfully',
-      redirectUrl: '/Home.html'
+      redirectUrl: postAuthPath(user)
     });
 
   } catch (err) {
@@ -343,7 +352,7 @@ router.post('/login', loginRateLimiter, async (req, res) => {
 
     res.json({
       message: 'Login successful',
-      redirectUrl: '/Home.html'
+      redirectUrl: postAuthPath(user)
     });
 
   } catch (err) {
@@ -383,6 +392,17 @@ router.post('/admin-login', loginRateLimiter, async (req, res) => {
     const isMatch = await user.comparePassword(password);
     if (!isMatch) {
       return res.status(401).json({ message: 'Invalid credentials' });
+    }
+
+    // Admin allowlist — never issue the admin cookie to non-admins.
+    const { getAdminEmails } = require('./adminAuth');
+    const allowed = getAdminEmails();
+    const emailLower = (user.email || '').toLowerCase();
+    if (!allowed.length) {
+      return res.status(403).json({ message: 'Admin access not configured' });
+    }
+    if (!allowed.includes(emailLower)) {
+      return res.status(403).json({ message: 'Not authorized as admin' });
     }
 
     await User.findByIdAndUpdate(user._id, { lastLogin: new Date() });
@@ -523,7 +543,7 @@ router.post('/username', async (req, res) => {
 });
 
 // POST /api/auth/change-password
-router.post('/change-password', async (req, res) => {
+router.post('/change-password', changePasswordLimiter, async (req, res) => {
     try {
         const userId = extractUserId(req);
         if (!userId) {

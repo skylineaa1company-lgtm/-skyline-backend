@@ -1,0 +1,12 @@
+# Never commit secrets or local junk — this repo is public.
+.env
+.env.*
+*.pem
+*.key
+node_modules/
+npm-debug*
+*.log
+.DS_Store
+coverage/
+dump/
+*.dump

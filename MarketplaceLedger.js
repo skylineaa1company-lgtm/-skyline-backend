@@ -10,7 +10,7 @@ const MarketplaceLedgerSchema = new mongoose.Schema({
   unlockId: { type: mongoose.Schema.Types.ObjectId, default: null },
     type: {
     type: String,
-    enum: ['buyer_unlock_debit', 'creator_reward_accrual', 'platform_share', 'unlock_refund', 'research_charge', 'buyer_unlock_refund', 'creator_reward_clawback', 'report_generation'],
+    enum: ['buyer_unlock_debit', 'creator_reward_accrual', 'platform_share', 'unlock_refund', 'research_charge', 'buyer_unlock_refund', 'creator_reward_clawback', 'report_generation', 'outreach_generation'],
     required: true
   },
   // Milli-credit units support configurable creator shares without fractional-credit loss.
