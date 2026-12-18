@@ -191,7 +191,12 @@ function monthAnchor(d) {
  * Returns the current credit allowance state without mutating the document.
  */
 userSchema.methods.getCreditState = function(now = new Date()) {
-  const tier = this.subscriptionTier || 'free';
+  // v1 one-time months: an expired paid plan must not keep its allowance — the
+  // effective tier drops to 'free' at read time (no mutation of the document).
+  let tier = this.subscriptionTier || 'free';
+  if (tier !== 'free' && this.subscriptionEndDate && new Date(this.subscriptionEndDate) <= now) {
+    tier = 'free';
+  }
   const limit = CREDIT_LIMITS[tier] ?? CREDIT_LIMITS.free;
 
   let used = this.creditsUsed || 0;

@@ -74,6 +74,24 @@ async function fulfillTransaction(tx, verified) {
   if (tx.type === 'plan') {
     const VALID_TIERS = ['starter', 'growth', 'agency'];
     const tier = VALID_TIERS.includes(tx.tier) ? tx.tier : 'starter';
+
+    // Fair-switch: unused monthly credits NEVER vanish. If the new tier's monthly
+    // allowance is smaller (downgrade), the leftover moves into the credit-pack
+    // balance (90-day validity) so the customer keeps everything they paid for.
+    const CREDIT_LIMITS = { free: 10, starter: 50, growth: 150, agency: 430 };
+    const state = user.getCreditState(now);
+    const newLimit = CREDIT_LIMITS[tier] || CREDIT_LIMITS.starter;
+    const oldRemaining = Number(state.monthlyRemaining) || 0;
+    const overflow = Math.max(0, oldRemaining - newLimit);
+    if (overflow > 0) {
+      const stillValid = user.bonusExpiresAt && user.bonusExpiresAt > now;
+      user.bonusCredits = (stillValid ? (user.bonusCredits || 0) : 0) + overflow;
+      const keepExpiry = stillValid ? new Date(user.bonusExpiresAt) : null;
+      const newExpiry = new Date(now.getTime() + PACK_VALIDITY_DAYS * 24 * 60 * 60 * 1000);
+      user.bonusExpiresAt = (keepExpiry && keepExpiry > newExpiry) ? keepExpiry : newExpiry;
+      console.log(`[FLW] fair-switch: ${overflow} unused monthly credits moved to pack balance for ${user.email}`);
+    }
+
     // One-time 30-day purchase; buying while active stacks on top of remaining time.
     const base = (user.subscriptionEndDate && user.subscriptionEndDate > now)
       ? new Date(user.subscriptionEndDate)
@@ -157,10 +175,11 @@ router.post('/checkout', requireUser, async (req, res) => {
     let base = String(redirectUrl || '');
     const allowed = /^(https?:\/\/)/i.test(base) &&
       (base.includes('localhost') || base.includes('skylinehq.app') || base.includes('vercel.app') || base.includes('skylineai-app'));
-    if (!allowed) base = (process.env.FRONTEND_URL || 'https://skylineai-app.vercel.app');
+    if (!allowed) base = 'https://www.skylinehq.app/Plan.html'; // always return to the site, never the API host
     const sep = base.includes('?') ? '&' : '?';
     const redirect = `${base}${sep}flw=1&tx_ref=${encodeURIComponent(txRef)}`;
 
+    console.log('[FLW] checkout created', { txRef, type, currency: cur, amount: price.amount, redirect });
     const link = await flw.createPaymentLink({
       txRef,
       amount: price.amount,
