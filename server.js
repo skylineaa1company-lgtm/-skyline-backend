@@ -1,7 +1,17 @@
 require('dotenv').config();
 
 // ── Boot-time environment validation (fail fast in production) ──
-const REQUIRED_ENV = ['JWT_SECRET', 'MONGODB_URI', 'PADDLE_API_KEY', 'PADDLE_WEBHOOK_SECRET', 'ADMIN_EMAILS', 'OPENAI_API_KEY'];
+const REQUIRED_ENV = ['JWT_SECRET', 'MONGODB_URI', 'ADMIN_EMAILS', 'OPENAI_API_KEY'];
+// Paddle is dormant (provider rejected Skyline). Its env is only required if re-enabled.
+if (String(process.env.PADDLE_ENABLED || 'false').toLowerCase() === 'true') {
+  REQUIRED_ENV.push('PADDLE_API_KEY', 'PADDLE_WEBHOOK_SECRET');
+}
+// Flutterwave payments — warn loudly but boot without them (checkout returns 503 until set).
+const FLW_ENV = ['FLW_SECRET_KEY', 'FLW_PUBLIC_KEY', 'FLW_WEBHOOK_SECRET_HASH'];
+const missingFlw = FLW_ENV.filter((k) => !process.env[k]);
+if (missingFlw.length) {
+  console.warn('[Flutterwave] missing env (payments disabled until set): ' + missingFlw.join(', '));
+}
 const missingEnv = REQUIRED_ENV.filter((k) => !process.env[k]);
 if (missingEnv.length) {
   console.error(`[boot] Missing required environment variables: ${missingEnv.join(', ')}`);
@@ -125,6 +135,9 @@ app.use('/api/history', historyRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/subscription', subscriptionRoutes);
 app.use('/api/templates', templateRoutes);
+const flwRoutes = require('./flwRoutes');
+app.use('/api/payments/flw', flwRoutes);
+
 app.use('/api/outreach', outreachRoutes);
 
 // ═══════════════════════════════════════════

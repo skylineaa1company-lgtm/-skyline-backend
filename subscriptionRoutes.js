@@ -67,6 +67,14 @@ router.get('/me', async (req, res) => {
             isActive,
             // Report pricing — single source of truth is reportPricing.js
             reportPricing: { ...REPORT_PRICING, standardEnabled: true, whiteLabelEnabled: true, quoted: true },
+            payments: {
+                flutterwave: {
+                    enabled: String(process.env.FLW_ENABLED || 'true').toLowerCase() !== 'false' && !!process.env.FLW_SECRET_KEY,
+                    mode: String(process.env.FLW_MODE || 'test').toLowerCase() === 'live' ? 'live' : 'test',
+                    currencies: ['NGN', 'USD']
+                },
+                paddle: false
+            },
             onboarding: {
                 goal: (user.onboarding && user.onboarding.goal) || '',
                 step: (user.onboarding && user.onboarding.step) || '',
