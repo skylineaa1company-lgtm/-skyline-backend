@@ -165,6 +165,9 @@ router.get('/discover', requireUser, async (req, res) => {
     else if (sort === 'rating') sortBy = { 'metrics.ratingCount': -1, 'metrics.ratingTotal': -1, publishedAt: -1 };
     else if (sort !== 'popular') return res.status(400).json({ ok: false, error: 'INVALID_SORT' });
 
+    // Skyline Autopilot: official templates pin to the top in every sort.
+    sortBy = { isOfficial: -1, ...sortBy };
+
     const [rows, total] = await Promise.all([
       Template.find(filter).select('-structuredIcp -sourceJobId -reviewerId -reviewNote -ownerId').sort(sortBy).skip((page - 1) * limit).limit(limit).lean(),
       Template.countDocuments(filter)

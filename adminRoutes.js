@@ -856,6 +856,31 @@ router.patch('/templates/reports/:id', async (req, res) => {
   }
 });
 
+// ─── Skyline Autopilot controls ──────────────────────────────────────────────
+// GET /api/admin/autopilot/status — caps, budget used today, system account, recent cycles.
+router.get('/autopilot/status', async (req, res) => {
+  try {
+    const autopilot = require('./templateAutopilot');
+    res.json({ ok: true, ...(await autopilot.autopilotStatus()) });
+  } catch (err) {
+    console.error('[Admin][Autopilot] status failed:', err && err.message ? err.message : err);
+    res.status(500).json({ ok: false, error: 'AUTOPILOT_STATUS_FAILED' });
+  }
+});
+
+// POST /api/admin/autopilot/run — trigger a cycle now (fire-and-forget; may run for minutes).
+router.post('/autopilot/run', async (req, res) => {
+  try {
+    const autopilot = require('./templateAutopilot');
+    const result = await autopilot.triggerManualRun();
+    if (!result.ok) return res.status(409).json(result);
+    res.json(result);
+  } catch (err) {
+    console.error('[Admin][Autopilot] manual run failed:', err && err.message ? err.message : err);
+    res.status(500).json({ ok: false, error: 'AUTOPILOT_RUN_FAILED' });
+  }
+});
+
 router.get('/ping', (req, res) => {
   res.json({ ok: true, message: 'admin routes alive', email: req.adminUser.email });
 });

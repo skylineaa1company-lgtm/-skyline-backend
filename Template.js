@@ -28,6 +28,14 @@ const TemplateSchema = new mongoose.Schema({
   reviewerId: { type: mongoose.Schema.Types.ObjectId, default: null },
   reviewedByAi: { type: Boolean, default: false },
   reviewNote: { type: String, default: '', maxlength: 500 },
+  // Skyline Autopilot: official "By Skyline" templates, published automatically
+  // only after a live validation run delivered companies.
+  isOfficial: { type: Boolean, default: false, index: true },
+  autopilot: {
+    validatedCount: { type: Number, default: 0, min: 0 },
+    validatedAt: { type: Date, default: null },
+    runId: { type: String, default: '' }
+  },
   metrics: {
     unlocks: { type: Number, default: 0, min: 0 },
     completedRuns: { type: Number, default: 0, min: 0 },
@@ -43,5 +51,6 @@ TemplateSchema.index({ status: 1, publishedAt: -1 });
 TemplateSchema.index({ status: 1, priceCredits: 1, 'metrics.completedRuns': -1 });
 TemplateSchema.index({ title: 'text', summary: 'text', tags: 'text' });
 TemplateSchema.index({ ownerId: 1, createdAt: -1 });
+TemplateSchema.index({ status: 1, isOfficial: -1, publishedAt: -1 });
 
 module.exports = mongoose.models.Template || mongoose.model('Template', TemplateSchema);

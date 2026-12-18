@@ -301,6 +301,14 @@ app.use((err, req, res, _next) => {
 
 // Start server
 const PORT = process.env.PORT || 3000;
+// Skyline Autopilot: arm the daily official-template cycle (kill switch: AUTOPILOT_ENABLED=false).
+try {
+  const { startAutopilotScheduler } = require('./templateAutopilot');
+  startAutopilotScheduler();
+} catch (autopilotErr) {
+  console.error('[Autopilot] scheduler failed to arm:', autopilotErr && autopilotErr.message ? autopilotErr.message : autopilotErr);
+}
+
 app.listen(PORT, () => {
   console.log(`🚀 Server running on port ${PORT}`);
 });

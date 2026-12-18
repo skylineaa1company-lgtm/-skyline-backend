@@ -75,6 +75,9 @@ function publicCard(template) {
     publishedAt: template.publishedAt,
     reviewedByAi: template.reviewedByAi === true,
     reviewedAt: template.reviewedAt || null,
+    isOfficial: template.isOfficial === true,
+    validatedCount: Number((template.autopilot && template.autopilot.validatedCount) || 0),
+    validatedAt: (template.autopilot && template.autopilot.validatedAt) || null,
     metrics: {
       completedRuns: Number(metrics.completedRuns || 0),
       deliveredCompanies: Number(metrics.deliveredCompanies || 0),
