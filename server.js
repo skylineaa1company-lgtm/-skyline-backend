@@ -19,6 +19,8 @@ const templateRoutes = require('./templateRoutes');
 
 // ✅ Strategy 3 Imports
 const ReportGenerator = require('./ReportGenerator');
+const { REPORT_PRICING, whiteLabelCost } = require('./reportPricing');
+const MarketplaceLedger = require('./MarketplaceLedger');
 const User = require('./User');
 const Lead = require('./Lead');
 const jwt = require('jsonwebtoken');
@@ -57,7 +59,9 @@ app.use(cors({
   ],
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie']
+  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie'],
+  // Lets the frontend read the PDF filename and post-charge balance cross-origin
+  exposedHeaders: ['Content-Disposition', 'Content-Length', 'x-credits-remaining']
 }));
 
 // ═══════════════════════════════════════════
@@ -126,32 +130,18 @@ async function authenticateToken(req, res, next) {
 app.post('/api/reports/generate', authenticateToken, async (req, res) => {
   try {
     const { companyIds, whiteLabel, brandingOverride } = req.body;
+    const isWhite = Boolean(whiteLabel);
 
-    // ✅ DEBUG LOGS
-    console.log('[ReportGen] Received Body:', JSON.stringify(req.body));
-    console.log('[ReportGen] User Tier:', req.user.subscriptionTier);
-    console.log('[ReportGen] Company IDs:', companyIds);
+    // ✅ DEBUG LOGS (summary only — never dump the body: brandingOverride can carry base64 logos)
+    console.log('[ReportGen] User Tier:', req.user.subscriptionTier, '| White-Label:', isWhite, '| Companies requested:', Array.isArray(companyIds) ? companyIds.length : 'invalid');
 
-    // 1. TIER CHECK
-    if (req.user.subscriptionTier !== 'agency') {
-      return res.status(403).json({
-        error: 'FORBIDDEN',
-        message: 'White-label reports are exclusive to Agency tier users.'
-      });
-    }
-
-    // 2. CREDIT COST
-    const cost = whiteLabel ? 5 : 0;
-
-    // 3. BALANCE CHECK
-    const state = req.user.getCreditState();
-    if (state.totalRemaining < cost) {
-      return res.status(402).json({
-        error: 'INSUFFICIENT_CREDITS',
-        message: `You need ${cost} credits for this report. You have ${state.totalRemaining}.`,
-        required: cost,
-        available: state.totalRemaining,
-        upgradeUrl: '/Plan.html'
+    // 1. VALIDATE SELECTION
+    if (!Array.isArray(companyIds) || !companyIds.length ||
+        companyIds.length > REPORT_PRICING.maxCompanies ||
+        companyIds.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(id))) {
+      return res.status(400).json({
+        error: 'INVALID_SELECTION',
+        message: `Select between 1 and ${REPORT_PRICING.maxCompanies} saved companies to generate a report.`
       });
     }
 
@@ -174,17 +164,52 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'NO_DATA', message: 'No valid companies found for this request.' });
     }
 
-    if (leads.length > 50) {
-      return res.status(400).json({ error: 'LIMIT_EXCEEDED', message: 'Maximum 50 companies per report.' });
+    if (leads.length > REPORT_PRICING.maxCompanies) {
+      return res.status(400).json({ error: 'LIMIT_EXCEEDED', message: `Maximum ${REPORT_PRICING.maxCompanies} companies per report.` });
     }
 
-    // 5. DETERMINE FINAL BRANDING
+    // 5. DYNAMIC PRICING — white-label: 1 credit per 5 companies (Agency: half price). Standard: free.
+    const isAgency = req.user.subscriptionTier === 'agency';
+    const cost = isWhite ? whiteLabelCost(leads.length, isAgency) : 0;
+
+    // 6. FREE STANDARD DAILY CAP (abuse guard — white-label is self-limiting because it costs credits)
+    if (!isWhite) {
+      const dayStart = new Date();
+      dayStart.setUTCHours(0, 0, 0, 0);
+      const freeToday = await MarketplaceLedger.countDocuments({
+        userId: req.user._id,
+        type: 'report_generation',
+        creditsMilli: 0,
+        createdAt: { $gte: dayStart }
+      });
+      if (freeToday >= REPORT_PRICING.freeStandardDailyLimit) {
+        return res.status(429).json({
+          error: 'REPORT_LIMIT',
+          message: `Free standard reports are limited to ${REPORT_PRICING.freeStandardDailyLimit} per day (resets midnight UTC). White-Label reports stay available for a small credit cost.`,
+          limit: REPORT_PRICING.freeStandardDailyLimit
+        });
+      }
+    }
+
+    // 7. BALANCE CHECK (charge happens only after successful generation)
+    const state = req.user.getCreditState();
+    if (state.totalRemaining < cost) {
+      return res.status(402).json({
+        error: 'INSUFFICIENT_CREDITS',
+        message: `This White-Label report costs ${cost} ${cost === 1 ? 'credit' : 'credits'} (${leads.length} ${leads.length === 1 ? 'company' : 'companies'}). You have ${state.totalRemaining} ${state.totalRemaining === 1 ? 'credit' : 'credits'}.`,
+        required: cost,
+        available: state.totalRemaining,
+        upgradeUrl: '/Plan.html'
+      });
+    }
+
+    // 8. DETERMINE FINAL BRANDING
     let finalBranding = req.user.agencyBranding || {};
     if (whiteLabel && brandingOverride) {
       finalBranding = { ...finalBranding, ...brandingOverride };
     }
 
-    // 6. GENERATE PDF
+    // 9. GENERATE PDF
     let pdfBuffer;
     try {
       pdfBuffer = await ReportGenerator.create(leads, finalBranding, whiteLabel);
@@ -193,7 +218,7 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       return res.status(500).json({ error: 'GENERATION_FAILED', message: 'Server error generating PDF. No credits charged.' });
     }
 
-    // 7. ATOMIC DEDUCTION (Only on Success)
+    // 10. ATOMIC DEDUCTION (Only on Success)
     if (cost > 0) {
       const consumed = req.user.consumeCredits(cost);
       if (!consumed) {
@@ -203,7 +228,22 @@ app.post('/api/reports/generate', authenticateToken, async (req, res) => {
       console.log(`[ReportGen] User ${req.user._id} charged ${cost} credits for White Label report.`);
     }
 
-    // 8. SEND RESPONSE
+    // 11. LEDGER ENTRY (receipt + free-report daily-cap counter) — non-critical
+    try {
+      await MarketplaceLedger.create({
+        userId: req.user._id,
+        type: 'report_generation',
+        creditsMilli: cost * 1000,
+        entryKey: `report:${isWhite ? 'wl' : 'std'}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
+      });
+    } catch (ledgerErr) {
+      console.error('[ReportGen] Ledger entry failed (report still delivered):', ledgerErr.message);
+    }
+
+    // 12. SEND RESPONSE
+    try {
+      res.setHeader('x-credits-remaining', String(req.user.getCreditState().totalRemaining));
+    } catch (_) { /* informational header only */ }
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="Skyline_Report_${Date.now()}.pdf"`);
     res.send(pdfBuffer);

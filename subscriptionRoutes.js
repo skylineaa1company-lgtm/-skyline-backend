@@ -8,6 +8,7 @@ const jwt = require('jsonwebtoken');
 const { USER_COOKIE, ADMIN_COOKIE } = require('./auth');
 const router = express.Router();
 const User = require('./User');
+const { REPORT_PRICING } = require('./reportPricing');
 
 function extractUserId(req) {
     const token =
@@ -64,6 +65,8 @@ router.get('/me', async (req, res) => {
             tier: user.subscriptionTier || 'free',
             endDate: user.subscriptionEndDate || null,
             isActive,
+            // Report pricing — single source of truth is reportPricing.js
+            reportPricing: { ...REPORT_PRICING, standardEnabled: true, whiteLabelEnabled: true, quoted: true },
             paddleCustomerId: user.paddleCustomerId || null,
             paddleSubscriptionId: user.paddleSubscriptionId || null,
             paymentHistory: Array.isArray(user.paymentHistory)
