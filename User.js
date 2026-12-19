@@ -160,7 +160,13 @@ const userSchema = new mongoose.Schema({
   createdAt: {
     type: Date,
     default: Date.now
-  }
+  },
+  // ── Admin control (Skyline Control v2) ──
+  banned: { type: Boolean, default: false },
+  adminNotes: { type: String, default: '' },
+  adminPinHash: { type: String, default: '' },
+  trustedDevices: { type: [Object], default: [] },
+  tokenVersion: { type: Number, default: 0 }
 }, { timestamps: true });
 
 userSchema.index({ username: 1 });

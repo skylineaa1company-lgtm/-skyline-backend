@@ -407,8 +407,18 @@ router.post('/admin-login', loginRateLimiter, async (req, res) => {
 
     await User.findByIdAndUpdate(user._id, { lastLogin: new Date() });
 
+    // ── Skyline Control v2: second factor (PIN) + trusted devices ──
+    const adminSecurity = require('./adminSecurity');
+    const deviceKey = adminSecurity.deviceKey(req);
+    if (user.adminPinHash && !adminSecurity.isTrustedDevice(user, deviceKey)) {
+      const { challengeId } = adminSecurity.issueChallenge(user._id, user.adminPinHash);
+      await adminSecurity.recordLogin(user, req, 'admin_2fa_required', {});
+      return res.json({ twoFactorRequired: true, challengeId });
+    }
+    await adminSecurity.recordLogin(user, req, 'admin_login', { trusted: true });
+
     const token = jwt.sign(
-      { userId: user._id, email: user.email },
+      { userId: user._id, email: user.email, tv: user.tokenVersion || 0 },
       process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -430,6 +440,34 @@ router.post('/admin-login', loginRateLimiter, async (req, res) => {
 
   } catch (err) {
     console.error('Admin Login error:', err);
+    res.status(500).json({ message: 'Something went wrong. Please try again.' });
+  }
+});
+
+// ── Skyline Control v2: PIN second-factor verification ──
+router.post('/admin-2fa/verify', async (req, res) => {
+  try {
+    const adminSecurity = require('./adminSecurity');
+    const result = adminSecurity.verifyChallenge(req.body?.challengeId, req.body?.pin);
+    if (!result.ok) {
+      return res.status(401).json({ message: 'Verification failed', reason: result.reason });
+    }
+    const user = await User.findById(result.userId);
+    if (!user) return res.status(401).json({ message: 'User not found' });
+    const allowed = require('./adminAuth').getAdminEmails();
+    if (!allowed.includes((user.email || '').toLowerCase())) {
+      return res.status(403).json({ message: 'Not authorized as admin' });
+    }
+    adminSecurity.rememberDevice(user, adminSecurity.deviceKey(req));
+    await user.save();
+    await adminSecurity.recordLogin(user, req, 'admin_2fa_ok', {});
+    const token = adminSecurity.signAdminToken(user);
+    const rememberMe = req.body?.rememberMe !== false;
+    const maxAge = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
+    res.cookie(ADMIN_COOKIE, token, { ...COOKIE_OPTS, maxAge });
+    res.json({ message: 'Admin login successful', redirectUrl: '/dashboard.html' });
+  } catch (err) {
+    console.error('Admin 2FA error:', err);
     res.status(500).json({ message: 'Something went wrong. Please try again.' });
   }
 });

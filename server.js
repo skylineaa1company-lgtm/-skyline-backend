@@ -133,6 +133,7 @@ app.use('/api/search', searchRoutes);
 app.use('/api/leads', leadRoutes);
 app.use('/api/history', historyRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/admin', require('./adminControlRoutes'));
 app.use('/api/subscription', subscriptionRoutes);
 app.use('/api/templates', templateRoutes);
 const flwRoutes = require('./flwRoutes');

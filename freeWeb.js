@@ -382,8 +382,24 @@ async function tavilyFetch(url, options = {}) {
   return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 }
 
+function getHealth() {
+  const breaker = {};
+  for (const [name, st] of BREAKER.entries()) breaker[name] = { fails: st.fails, openUntil: st.openUntil, paused: !!(st.openUntil && st.openUntil > Date.now()) };
+  return {
+    breaker,
+    providers: {
+      searxng: { enabled: !!process.env.SEARXNG_URL, url: process.env.SEARXNG_URL ? 'configured' : 'missing' },
+      scaff: { enabled: true },
+      ddg: { enabled: true },
+      you: { enabled: true },
+      tavily: { enabled: !!process.env.TAVILY_API_KEY && process.env.SEARCH_ALLOW_TAVILY_FALLBACK === '1' }
+    }
+  };
+}
+
 module.exports = {
   freeSearch,
+  getHealth,
   freeExtract,
   freeMap,
   search: freeSearch,

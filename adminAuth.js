@@ -61,6 +61,10 @@ async function requireAdmin(req, res, next) {
       return res.status(403).json({ ok: false, error: 'Not authorized as admin' });
     }
 
+    if (typeof req.adminUser === 'undefined') { /* placeholder, replaced below */ }
+    if (decoded.tv !== undefined && Number(decoded.tv) !== Number(user.tokenVersion || 0)) {
+      return res.status(401).json({ ok: false, error: 'Session revoked' });
+    }
     req.adminUser = {
       _id: user._id,
       email: user.email,
