@@ -51,7 +51,9 @@ const TITLE_JUNK = [
   /^category:/i, /^tag:/i, /^archive/i, /^list of/i,
   /\btop\s+\d+\b/i, /\bbest\s+\d+\b/i, /^\d+\s+(best|top|affordable|classic)/i,
   /\bhow to\b/i, /\bguide\b/i, /\bvs\.?\b/i, /\bopinion:/i,
-  /\b(trade show|fashion week|expo|summit)\b/i,
+  /\b(trade\s?show|fashion\s?week)\b/i,
+  /\b(expo|summit)\b[\s\-–—:]*20\d\d/i,
+  /\b(expo|summit)\b.*\b(attendees?|register|tickets?|agenda|keynote)\b/i,
   /\b(association|coalition|federation|society)\b/i,
   /\bschools?\b/i, /\buniversit(y|ies)\b/i,
   /^homepage$/i, /^home$/i, /^welcome$/i, /^what.s in a name/i
@@ -146,7 +148,12 @@ async function testCandidate(candidate) {
   if (looksLikeDirectory(domain)) return fail('directory_or_aggregator_domain');
   if (TITLE_JUNK.some(p => p.test(candidate.company_name || ''))) return fail('junk_candidate_name');
 
-  const { reachable, httpStatus, head } = await fetchHead(candidate.website || `https://${domain}`);
+  let { reachable, httpStatus, head } = await fetchHead(candidate.website || `https://${domain}`);
+  if (!reachable) {
+    // Smart yield: slow sites get one more chance before we call them dead.
+    await new Promise(r => setTimeout(r, 350));
+    ({ reachable, httpStatus, head } = await fetchHead(candidate.website || `https://${domain}`));
+  }
   if (!reachable) {
     return { ...candidate, smoke_test: { passed: false, reason: 'unreachable', http_status: httpStatus, page_title: null, likelihood: 0 } };
   }
@@ -159,7 +166,15 @@ async function testCandidate(candidate) {
   if (a.titleIsJunk) return { ...candidate, smoke_test: { ...base, passed: false, reason: 'junk_page_title', likelihood: 0 } };
   if (a.articleScore >= 3) return { ...candidate, smoke_test: { ...base, passed: false, reason: 'article_page', likelihood: 0 } };
   if (a.listScore >= 2) return { ...candidate, smoke_test: { ...base, passed: false, reason: 'list_or_comparison_page', likelihood: 0 } };
-  if (a.navScore < 2) return { ...candidate, smoke_test: { ...base, passed: false, reason: 'no_business_navigation', likelihood: 0 } };
+  if (a.navScore < 2) {
+    // Smart yield: real one-page business sites (no nav menu) must survive.
+    const SERVICE_EVIDENCE = /(services?|solutions|agency|studio|consult|clients?|we help|our (work|team|services)|shop|store|boutique|clinic|repair|firm|company|partners|group|works?|book|order|quote)/i;
+    const nameStr = String(candidate.company_name || '').toLowerCase().slice(0, 12);
+    const strongTitle = !!(a.title && nameStr.length >= 4 && a.title.toLowerCase().includes(nameStr));
+    if (!(SERVICE_EVIDENCE.test(head) || strongTitle || Boolean(a.ogSiteName))) {
+      return { ...candidate, smoke_test: { ...base, passed: false, reason: 'no_business_navigation', likelihood: 0 } };
+    }
+  }
 
   const likelihood = companyLikelihood(candidate, a);
   return {

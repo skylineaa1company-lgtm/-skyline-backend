@@ -179,6 +179,7 @@ class DeliveryEngine {
     const finalCompanies = rawFinalCompanies.filter(profile => {
       const scrub = CompanyEmailGuard.sanitizeCompanyEmailInPlace(profile);
       const gate = FieldContract.checkDeliverable(profile.contract || {}, candidateCount);
+      if (profile.verified_limited && (!profile.email_hygiene_rejected || gate.blocking_fields.indexOf('business_email') >= 0)) return true;
       if (gate.deliverable && !profile.email_hygiene_rejected) return true;
       if (scrub.changed || profile.email_hygiene_rejected || gate.blocking_fields.includes('business_email')) {
         hygieneRejections.push({

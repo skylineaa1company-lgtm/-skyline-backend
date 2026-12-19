@@ -12,6 +12,25 @@ const CompanyEmailGuard = require('./CompanyEmailGuard');
 
 const TARGET = 10;
 
+// ── SMART YIELD: honest limited-contact gate ──
+// A real operating business (full identity evidence) that publishes at least ONE
+// usable contact channel is a deliverable lead — chipped as verified_limited.
+// This never pads with junk: identity fields stay hard-required.
+function limitedGate(profile) {
+  const contract = profile.contract || {};
+  const ok = f => contract[f] && FieldContract.hasValue(contract[f].value) && contract[f].source_url;
+  // Identity proof: real name + real service evidence + at least 2 context fields.
+  const nameOk = ok('company_name');
+  const servicesOk = ok('service_lines');
+  const contextOk = ['industry', 'city', 'country'].filter(ok).length >= 2;
+  const hasEmail = ok('business_email') && !profile.email_hygiene_rejected;
+  const hasPhone = ok('phone_number');
+  return {
+    limited: nameOk && servicesOk && contextOk && (hasEmail || hasPhone),
+    hasEmail, hasPhone
+  };
+}
+
 class ValidationScoringEngine {
   static async validate(job, dependencies = {}) {
     const { searchJobRepository, budget } = dependencies;
@@ -29,6 +48,7 @@ class ValidationScoringEngine {
       ['completed', 'partial'].includes(d.research_status)
     ).length;
     const densityTier = FieldContract.getDensityTier(candidateCount);
+    const target = Math.max(TARGET, job?.requestedCompanyCount || 0);
 
     console.log('[ValidationScoringEngine] validate()', {
       jobId: job?.jobId,
@@ -72,7 +92,7 @@ class ValidationScoringEngine {
     const newlyPromoted = [];
 
     for (const reserve of reserveProfiles) {
-      if (approved.length >= TARGET) break;
+      if (approved.length >= target) break;
       if (reserve.domain && seenDomains.has(reserve.domain)) continue;
 
       CompanyEmailGuard.sanitizeCompanyEmailInPlace(reserve);
@@ -231,13 +251,34 @@ class ValidationScoringEngine {
       }
     }
 
+    // ── SMART YIELD: fill to target with honest limited-contact leads ──
+    let limitedAdded = 0;
+    if (approved.length < target) {
+      const limitedPool = [];
+      for (const profile of [...profiles, ...reserveProfiles]) {
+        if (approved.some(a => a.candidate_id === profile.candidate_id)) continue;
+        if (profile.domain && seenDomains.has(profile.domain)) continue;
+        if (!limitedGate(profile).limited) continue;
+        limitedPool.push(profile);
+      }
+      limitedPool.sort((a, b) => (b.filled_fields || 0) - (a.filled_fields || 0));
+      for (const profile of limitedPool) {
+        if (approved.length >= target) break;
+        approved.push({ ...profile, verified_limited: true, was_backfilled: true });
+        if (profile.domain) seenDomains.add(profile.domain);
+        limitedAdded++;
+      }
+      if (limitedAdded) console.log('[Validation] SMART YIELD: promoted', limitedAdded, 'verified_limited leads (real businesses, partial contact)');
+    }
+
     const finalCompanies = approved
       .filter(profile => {
+        if (profile.verified_limited) return !profile.email_hygiene_rejected || limitedGate(profile).hasPhone;
         CompanyEmailGuard.sanitizeCompanyEmailInPlace(profile);
         return !profile.email_hygiene_rejected && FieldContract.checkDeliverable(profile.contract || {}, candidateCount).deliverable;
       })
-      .sort((a, b) => (b.filled_fields || 0) - (a.filled_fields || 0))
-      .slice(0, TARGET);
+      .sort((a, b) => ((b.verified_limited ? 0 : 100) + (b.filled_fields || 0)) - ((a.verified_limited ? 0 : 100) + (a.filled_fields || 0)))
+      .slice(0, target);
 
     // Attach outreach angles to any promoted profiles that lack one.
     const needingAngles = finalCompanies.filter(p =>
@@ -260,7 +301,7 @@ class ValidationScoringEngine {
       }
     }
 
-    const targetMet = finalCompanies.length >= TARGET;
+    const targetMet = finalCompanies.length >= target;
     const anglesPresent = finalCompanies.filter(p =>
       FieldContract.hasValue(p.contract?.outreach_angle?.value)
     ).length;
