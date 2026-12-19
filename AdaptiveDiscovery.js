@@ -4,6 +4,8 @@
 // every filter, and they displaced real companies in the shortlist.
 'use strict';
 
+const { mapLimit } = require('./concurrency');
+
 const OpenAI = require('openai');
 const DiscoveryEngine = require('./DiscoveryEngine');
 
@@ -109,21 +111,24 @@ class AdaptiveDiscovery {
     const byUrl = new Map(existing.map(c => [c.normalized_url, c]));
     let added = 0, rejected = 0, duplicates = 0, searchesUsed = 0;
 
-    for (const query of queries) {
-      if (byDomain.size >= TARGET_POOL) break;
-      if (!budget.canAfford(1)) break;
+    const { mapLimit } = require('./concurrency');
+    let poolFull = false;
+    await mapLimit(queries, 3, async (query) => {
+      if (poolFull) return;
+      if (byDomain.size >= TARGET_POOL) { poolFull = true; return; }
+      if (!budget.canAfford(1)) { poolFull = true; return; }
 
       const resp = await budget.runSearch({
         query, phase: 'adaptive_discovery', maxResults: 10
       });
-      if (resp.refused) break;
-      if (!resp.ok) continue;
+      if (resp.refused) { poolFull = true; return; }
+      if (!resp.ok) return;
       searchesUsed++;
 
       const pseudoQuery = { expected_source_type: 'company_website', query_id: `adaptive_${searchesUsed}` };
 
       for (const result of resp.results || []) {
-        if (byDomain.size >= TARGET_POOL) break;
+        if (byDomain.size >= TARGET_POOL) { poolFull = true; return; }
 
         // SAME filter as primary discovery. No bypass.
         const candidate = DiscoveryEngine.extractCandidate(result, pseudoQuery, pseudoQuery.query_id);
@@ -139,7 +144,7 @@ class AdaptiveDiscovery {
         byUrl.set(candidate.normalized_url, candidate);
         added++;
       }
-    }
+    });
 
     console.log('[AdaptiveDiscovery] Complete', {
       added, rejected, duplicates, searchesUsed, poolSize: byDomain.size, creditsSpent: budget.spent

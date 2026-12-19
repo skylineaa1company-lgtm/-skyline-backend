@@ -147,7 +147,7 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     // Pass effectiveTarget to DiscoveryEngine so it stops looking after finding enough candidates
     const discoveryResult = await DiscoveryEngine.discover(
       { ...jobData, icp, searchPlan: planResult.plan }, 
-      { searchJobRepository: jobRepository, budget, targetCount: effectiveTarget }
+      { searchJobRepository: jobRepository, budget, targetCount: effectiveTarget, progressEmitter }
     );
     
     if (!isLayerSuccess(discoveryResult) || discoveryResult.code === 'NO_CANDIDATES_FOUND') { 
@@ -165,7 +165,7 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     
     if (currentCandidates < effectiveTarget) {
       try {
-        const adaptiveResult = await AdaptiveDiscovery.run(jobAfterDiscovery, { searchJobRepository: jobRepository, budget, targetCount: effectiveTarget });
+        const adaptiveResult = await AdaptiveDiscovery.run(jobAfterDiscovery, { searchJobRepository: jobRepository, budget, targetCount: effectiveTarget, progressEmitter });
         if (adaptiveResult.adapted) console.log('[Pipeline] Adaptive discovery added:', adaptiveResult.newCandidatesAdded);
       } catch (err) { console.warn('[Pipeline] Adaptive discovery failed, continuing:', err.message); }
     }
@@ -185,18 +185,18 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     // DeepResearcher processes shortlisted candidates. 
     // Note: We don't cap DeepResearcher directly here because SmokeTest already filtered down to viable sites.
     // But we ensure ProfileBuilder/Validation respects the final delivery count.
-    const researchResult = await DeepResearcher.research({ ...jobAfterSmoke, icp }, { searchJobRepository: jobRepository, budget });
+    const researchResult = await DeepResearcher.research({ ...jobAfterSmoke, icp }, { searchJobRepository: jobRepository, budget, progressEmitter });
     if (!isLayerSuccess(researchResult)) { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('Deep research failed.'); return { reply: 'Deep research failed.', meta: { status: researchResult.status, jobId } }; }
     progressEmitter.researchComplete(researchResult.completedCount || 0, 0);
 
     // ── LAYER 7: CONTACT RESCUE ──
     const jobAfterResearch = await getJob(jobId);
-    try { await ContactRescue.rescue({ ...jobAfterResearch, icp }, { searchJobRepository: jobRepository, budget }); }
+    try { await ContactRescue.rescue({ ...jobAfterResearch, icp }, { searchJobRepository: jobRepository, budget, progressEmitter }); }
     catch (err) { console.error('[Layer7] Contact rescue failed, continuing:', err.message); }
 
     // ── LAYER 8: PROFILE BUILD + GROWTH SIGNAL + REPAIR ──
     const jobAfterRescue = await getJob(jobId);
-    const profileResult = await ProfileBuilder.buildProfiles({ ...jobAfterRescue, icp }, { searchJobRepository: jobRepository, budget });
+    const profileResult = await ProfileBuilder.buildProfiles({ ...jobAfterRescue, icp }, { searchJobRepository: jobRepository, budget, progressEmitter });
     if (!isLayerSuccess(profileResult)) { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('Profile building failed.'); return { reply: 'Profile building failed.', meta: { status: profileResult.status, jobId } }; }
 
     // ── LAYER 9: ZERO-TOLERANCE VALIDATION + BACKFILL ──
@@ -204,7 +204,7 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     // Pass effectiveTarget to Validation so it knows exactly how many to aim for
     const validationResult = await ValidationScoringEngine.validate(
       { ...jobAfterProfiles, icp, userId, requestedCompanyCount: effectiveTarget }, 
-      { searchJobRepository: jobRepository, budget }
+      { searchJobRepository: jobRepository, budget, progressEmitter }
     );
     if (!isLayerSuccess(validationResult)) { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('Validation failed.'); return { reply: 'Validation failed.', meta: { status: validationResult.status, jobId } }; }
 

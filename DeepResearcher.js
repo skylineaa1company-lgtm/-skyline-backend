@@ -1,3 +1,4 @@
+const { mapLimit } = require('./concurrency');
 // DeepResearcher.js
 // v7.2 — Detects tech_stack from the homepage HTML already fetched.
 //   employee_count_range removed from extraction (replaced by tech_stack).
@@ -11,7 +12,7 @@ const EmailHygiene = require('./EmailHygiene');
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 const MODEL = 'gpt-4o-mini';
 
-const CONCURRENCY_LIMIT = 3;
+const CONCURRENCY_LIMIT = 4;
 const MAX_CANDIDATES = 40;
 const ENTITY_FETCH_TIMEOUT_MS = 6000;
 const MIN_IDENTITY_CONFIDENCE = 0.5;
@@ -243,7 +244,9 @@ async function fetchEntitySignal(url) {
 async function runQueries(queryConfigs, budget) {
   const results = [];
   const logs = [];
-  for (const qc of queryConfigs) {
+  let stopped = false;
+  await mapLimit(queryConfigs, 2, async (qc) => {
+    if (stopped) return;
     const resp = await budget.runSearch({
       query: qc.query,
       phase: qc.phase || 'core_profiling',
@@ -255,9 +258,9 @@ async function runQueries(queryConfigs, budget) {
       result_count: resp.results?.length || 0,
       refused: Boolean(resp.refused)
     });
-    if (resp.refused) break;
+    if (resp.refused) { stopped = true; return; }
     if (resp.results?.length) results.push(...resp.results);
-  }
+  });
   return { results, logs };
 }
 
@@ -282,7 +285,7 @@ async function askModel(systemPrompt, userContent) {
   return JSON.parse(completion.choices?.[0]?.message?.content || '{}');
 }
 
-async function researchCandidate(candidate, icp, budget) {
+async function researchCandidate(candidate, icp, budget, emit = () => {}, idx = 0, total = 0) {
   const domain = candidate.domain;
   const name = candidate.company_name;
   const website = `https://${domain}`;
@@ -338,6 +341,7 @@ async function researchCandidate(candidate, icp, budget) {
   const identityUrls = new Set([...identityRun.results.map(r => r.url), website]);
   let identity;
   try {
+    emit({ index: idx, total, name: candidate.name || candidate.company_name || candidate.domain || 'Company', state: 'eval', message: 'Evaluating identity & fit' });
     identity = await askModel(IDENTITY_PROMPT,
       `Company: ${name}\nDomain: ${domain}\nHomepage title: ${entity.title || 'n/a'}\nICP: ${icpBrief}\n\nResults:\n${JSON.stringify(toContext(identityRun.results))}`
     );
@@ -422,6 +426,7 @@ async function researchCandidate(candidate, icp, budget) {
   let detail = {};
   if (detailRun.results.length > 0) {
     try {
+      emit({ index: idx, total, name: candidate.name || candidate.company_name || candidate.domain || 'Company', state: 'validating', message: 'Validating services, clients & contacts' });
       detail = await askModel(DETAIL_PROMPT,
         `Company: ${name}\nDomain: ${domain}\nIndustry: ${identityFields.industry.value}\nBusiness type: ${identity.business_type || 'unknown'}\nICP: ${icpBrief}\n\nResults:\n${JSON.stringify(toContext(detailRun.results))}`
       );
@@ -511,7 +516,8 @@ async function runWithConcurrency(items, worker, limit) {
 
 class DeepResearcher {
   static async research(job, dependencies = {}) {
-    const { searchJobRepository, budget } = dependencies;
+    const { searchJobRepository, budget, progressEmitter } = dependencies;
+    const emit = (d) => { try { if (progressEmitter && typeof progressEmitter.company === 'function') progressEmitter.company(d); } catch (_) {} };
     if (!searchJobRepository) throw new Error('searchJobRepository is required.');
     if (!budget?.runSearch) throw new Error('SearchBudget instance is required.');
 
@@ -545,7 +551,25 @@ class DeepResearcher {
       return { status: 'ready', code: 'NO_RESEARCH_CANDIDATES', researched_count: 0, completed_count: 0 };
     }
 
-    const dossiers = await runWithConcurrency(batch, c => researchCandidate(c, icp, budget), CONCURRENCY_LIMIT);
+    let companyCounter = 0;
+    const nameOf = (c) => c.name || c.company_name || c.domain || 'Company';
+    const dossiers = await runWithConcurrency(batch, async (c) => {
+      const idx = ++companyCounter;
+      const total = batch.length;
+      emit({ index: idx, total, name: nameOf(c), state: 'searching', message: 'Searching the web' });
+      const d = await researchCandidate(c, icp, budget, emit, idx, total);
+      const fin = d.research_status === 'completed' ? 'done' : (d.research_status === 'partial' ? 'partial' : 'rejected');
+      emit({
+        index: idx, total, name: nameOf(c), state: fin,
+        message: fin === 'done' ? 'Verified' : (fin === 'partial' ? 'Mostly verified' : 'Did not meet criteria'),
+        chips: {
+          site: Boolean(d.homepage_head_html || d.findings),
+          phone: Boolean(d.findings?.phone?.value || d.findings?.phone_number?.value),
+          email: Boolean(d.findings?.email?.value || d.findings?.email_address?.value)
+        }
+      });
+      return d;
+    }, CONCURRENCY_LIMIT);
 
     const count = s => dossiers.filter(d => d.research_status === s).length;
     const rejectionReasons = dossiers

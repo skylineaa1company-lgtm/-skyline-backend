@@ -82,6 +82,14 @@ class ProgressEmitter {
     );
   }
 
+  // Live per-company tracker events (Company 1 — SEARCHING / EVAL / VALIDATING …)
+  company(data) {
+    this.onProgress('company', {
+      ...data,
+      timestamp: new Date().toISOString()
+    });
+  }
+
   failed(message) {
     this.stage(
       'failed',
