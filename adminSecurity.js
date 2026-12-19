@@ -20,8 +20,14 @@ function deviceKey(req) {
   return crypto.createHash('sha256').update(ua + '|' + lang).digest('hex').slice(0, 32);
 }
 
-function hashPin(pin, secret) {
-  return sha(`${secret || process.env.JWT_SECRET || 'skyline'}:${pin}`);
+function hashPin(pin) {
+  // Always keyed on JWT_SECRET so set + verify can NEVER disagree.
+  return sha(`${process.env.JWT_SECRET || 'skyline'}:${pin}`);
+}
+
+function safeEq(a, b) {
+  const ab = Buffer.from(String(a || '')), bb = Buffer.from(String(b || ''));
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
 }
 
 function issueChallenge(userId, pinHash) {
@@ -43,7 +49,7 @@ function verifyChallenge(challengeId, pin) {
   if (c.expires < Date.now()) { CHALLENGES.delete(challengeId); return { ok: false, reason: 'challenge_expired' }; }
   if (c.attempts >= 5) { CHALLENGES.delete(challengeId); return { ok: false, reason: 'too_many_attempts' }; }
   c.attempts++;
-  if (hashPin(pin, c.pinHash) !== c.pinHash) return { ok: false, reason: 'wrong_pin' };
+  if (!safeEq(hashPin(pin), c.pinHash)) return { ok: false, reason: 'wrong_pin' };
   CHALLENGES.delete(challengeId);
   return { ok: true, userId: c.userId };
 }

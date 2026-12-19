@@ -444,7 +444,7 @@ router.post('/security/pin', async (req, res) => {
     if (!u) return res.status(404).json({ ok: false, error: 'user_not_found' });
     const okPw = typeof u.comparePassword === 'function' ? await u.comparePassword(password) : false;
     if (!okPw) return res.status(403).json({ ok: false, error: 'password_required_to_set_pin' });
-    u.adminPinHash = adminSecurity.hashPin(pin, u.adminPinHash || undefined);
+    u.adminPinHash = adminSecurity.hashPin(pin);
     await u.save();
     await audit(req, 'set_admin_pin', 'admin_session', u._id, {});
     res.json({ ok: true });
