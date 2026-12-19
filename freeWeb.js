@@ -18,7 +18,7 @@ const budget = new ProviderBudget();
 
 const SEARXNG_URL = (process.env.SEARXNG_URL || '').replace(/\/+$/, '');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
-const FETCH_TIMEOUT_MS = Number(process.env.FREE_FETCH_TIMEOUT_MS || 12000);
+const FETCH_TIMEOUT_MS = Number(process.env.FREE_FETCH_TIMEOUT_MS || 8000);
 const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 
 // ────────────────────────────────────────────────────────────────
@@ -71,6 +71,24 @@ function normalizeResult(r, idx) {
     score: Math.max(0.01, Number((1 - idx * 0.01).toFixed(3))),
   };
 }
+
+// ── Circuit breaker: a provider that fails twice is paused 10 minutes ──
+const BREAKER = new Map(); // name -> { fails, openUntil }
+function breakerOpen(name) {
+  const b = BREAKER.get(name);
+  return !!(b && b.openUntil > Date.now());
+}
+function breakerFail(name) {
+  const b = BREAKER.get(name) || { fails: 0, openUntil: 0 };
+  b.fails += 1;
+  if (b.fails >= 2) {
+    b.fails = 0;
+    b.openUntil = Date.now() + Number(process.env.BREAKER_COOLDOWN_MS || 600000);
+    console.warn(`[freeWeb] ${name} paused 10 min (repeated failures) — skipping until recovered`);
+  }
+  BREAKER.set(name, b);
+}
+function breakerOk(name) { BREAKER.set(name, { fails: 0, openUntil: 0 }); }
 
 async function fetchJson(url, opts = {}) {
   const controller = new AbortController();
@@ -168,8 +186,8 @@ async function freeSearch(body = {}) {
   const max = Math.min(Number(body.max_results) || 10, 30);
   const chain = [
     ['searxng', searxngSearch],
-    ['ddg', ddgSearch],
     ['scaff', scaffSearch],
+    ['ddg', ddgSearch],
     ['you', youSearch],
     ['tavily', legacyTavilySearch],
   ];
@@ -177,8 +195,11 @@ async function freeSearch(body = {}) {
   let merged = [];
   let used = [];
   for (const [name, fn] of chain) {
+    if (breakerOpen(name)) continue; // paused — do not waste time
     let rows = null;
     try { rows = await fn(body); } catch (err) { console.warn(`[freeWeb] ${name} threw:`, err.message); }
+    if (rows === null) breakerFail(name); // provider errored (empty array is NOT an error)
+    else breakerOk(name);
     if (rows && rows.length) {
       merged = merged.concat(rows);
       used.push(name);

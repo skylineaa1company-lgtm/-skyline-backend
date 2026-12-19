@@ -5,6 +5,7 @@ const mongoose = require('mongoose');
 
 const SearchHistorySchema = new mongoose.Schema(
   {
+  userId: { type: String, default: null, index: true },
     job_id: {
       type: String,
       required: true,
