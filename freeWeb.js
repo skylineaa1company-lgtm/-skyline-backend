@@ -185,27 +185,28 @@ async function freeSearch(body = {}) {
   const started = Date.now();
   const max = Math.min(Number(body.max_results) || 10, 30);
   const chain = [
-    ['searxng', searxngSearch],
-    ['scaff', scaffSearch],
-    ['ddg', ddgSearch],
-    ['you', youSearch],
-    ['tavily', legacyTavilySearch],
+    ['searxng', searxngSearch, () => !!SEARXNG_URL],
+    ['scaff', scaffSearch, () => true],
+    ['ddg', ddgSearch, () => true],
+    ['you', youSearch, () => true],
+    ['tavily', legacyTavilySearch, () => !!process.env.TAVILY_API_KEY && process.env.SEARCH_ALLOW_TAVILY_FALLBACK === '1'],
   ];
 
   let merged = [];
   let used = [];
-  for (const [name, fn] of chain) {
-    if (breakerOpen(name)) continue; // paused — do not waste time
+  for (const [name, fn, enabled] of chain) {
+    if (enabled && !enabled()) continue;      // provider switched off — skip silently
+    if (breakerOpen(name)) continue;          // paused — do not waste time
     let rows = null;
     try { rows = await fn(body); } catch (err) { console.warn(`[freeWeb] ${name} threw:`, err.message); }
-    if (rows === null) breakerFail(name); // provider errored (empty array is NOT an error)
+    if (rows === null) breakerFail(name);     // real error (empty array is NOT an error)
     else breakerOk(name);
     if (rows && rows.length) {
       merged = merged.concat(rows);
       used.push(name);
-      // First provider that gives enough results wins; otherwise we top up
-      // from the next ones for extra breadth (wider funnel = more companies).
-      if (merged.length >= max * 2) break;
+      // Enough results = stop immediately (breadth comes from many queries,
+      // not from asking every provider on every call).
+      if (merged.length >= max) break;
     }
   }
 
