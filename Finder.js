@@ -3,6 +3,8 @@
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
+const freeWeb = require('./freeWeb');
+
 const OpenAI = require('openai');
 
 // ────────────────────────────────────────────────────────────────
@@ -293,7 +295,7 @@ async function generateCompanies(seekerOutput, message) {
 // ────────────────────────────────────────────────────────────────
 
 async function runTavilySearch(query) {
-    const apiKey = process.env.TAVILY_API_KEY;
+    const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
 
     if (!apiKey) {
         console.error('[Finder] TAVILY_API_KEY is not set');
@@ -301,7 +303,7 @@ async function runTavilySearch(query) {
     }
 
     try {
-        const response = await fetch(TAVILY_ENDPOINT, {
+        const response = await freeWeb.tavilyFetch(TAVILY_ENDPOINT, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',

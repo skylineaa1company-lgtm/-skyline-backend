@@ -3,6 +3,8 @@
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
+const freeWeb = require('./freeWeb');
+
 const OpenAI = require('openai');
 const EmailHygiene = require('./EmailHygiene');
 
@@ -321,7 +323,7 @@ Do not add extra fields.
 // ────────────────────────────────────────────────────────────────
 
 async function runTavilyExtract(urls) {
-    const apiKey = process.env.TAVILY_API_KEY;
+    const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
 
     if (!apiKey) {
         console.error('[Searching] TAVILY_API_KEY is not set');
@@ -341,7 +343,7 @@ async function runTavilyExtract(urls) {
         );
 
         try {
-            const response = await fetch(TAVILY_EXTRACT_ENDPOINT, {
+            const response = await freeWeb.tavilyFetch(TAVILY_EXTRACT_ENDPOINT, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -399,7 +401,7 @@ async function runTavilyExtract(urls) {
 // ────────────────────────────────────────────────────────────────
 
 async function runTavilySearchFallback(domain) {
-    const apiKey = process.env.TAVILY_API_KEY;
+    const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
 
     if (!apiKey) {
         console.error('[Searching] TAVILY_API_KEY is not set');
@@ -421,7 +423,7 @@ async function runTavilySearchFallback(domain) {
         try {
             const query = `site:${new URL(domain).hostname} contact email phone`;
 
-            const response = await fetch(TAVILY_SEARCH_ENDPOINT, {
+            const response = await freeWeb.tavilyFetch(TAVILY_SEARCH_ENDPOINT, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -475,7 +477,7 @@ async function runTavilySearchFallback(domain) {
 // ────────────────────────────────────────────────────────────────
 
 async function runTavilyEmailSearch(domain) {
-    const apiKey = process.env.TAVILY_API_KEY;
+    const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
 
     if (!apiKey) {
         console.error('[Searching] TAVILY_API_KEY is not set');
@@ -500,7 +502,7 @@ async function runTavilyEmailSearch(domain) {
         try {
             const query = `site:${hostname} "@${hostname}"`;
 
-            const response = await fetch(TAVILY_SEARCH_ENDPOINT, {
+            const response = await freeWeb.tavilyFetch(TAVILY_SEARCH_ENDPOINT, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

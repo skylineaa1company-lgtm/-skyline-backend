@@ -26,6 +26,7 @@ const SearchJob = require('./SearchJob');
 const Lead = require('./Lead');
 const BudgetGuard = require('./BudgetGuard');
 const SearchHistory = require('./SearchHistory');
+const runQueue = require('./runQueue');
 
 const MAX_SEARCH_CREDITS = 280; // Internal API cost ceiling per search run
 const DEFAULT_TARGET = 10;      // Fallback if no budget passed
@@ -95,6 +96,11 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
   if (effectiveTarget <= 0) {
      return { reply: 'Insufficient credits to start a search.', meta: { status: 'blocked', jobId: null } };
   }
+
+  // ── RUN QUEUE: over-capacity runs wait politely instead of crashing ──
+  const queueSlot = await runQueue.acquire((position) => {
+    try { progressEmitter.stage('queued', `Your run is #${position} in line — starting shortly`); } catch (_) {}
+  });
 
   const persistBudget = async () => {
     if (jobId && budget) {
@@ -249,6 +255,8 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     if (jobId) { try { await jobRepository.updateJobStatus(jobId, 'failed'); failureSaved = true; } catch (e) { console.error('[Orchestrator] CRITICAL: failure persist failed:', e?.message); } }
     try { progressEmitter.failed('Something went wrong while processing your search.'); } catch {}
     return { reply: 'Something went wrong. Please try again.', meta: { status: 'failed', jobId, failureSaved, searchCreditsUsed: budget?.spent || 0, error: error?.message || 'Unknown error' } };
+  } finally {
+    queueSlot.release();
   }
 }
 

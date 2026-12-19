@@ -3,6 +3,8 @@
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
+const freeWeb = require('./freeWeb');
+
 const OpenAI = require('openai');
 
 // ────────────────────────────────────────────────────────────────
@@ -288,7 +290,7 @@ function mergeContactUrls(domain, extraUrls) {
 // ────────────────────────────────────────────────────────────────
 
 async function runTavilyMap(domain) {
-    const apiKey = process.env.TAVILY_API_KEY;
+    const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
 
     if (!apiKey) {
         console.error('[ContactPages] TAVILY_API_KEY is not set');
@@ -303,7 +305,7 @@ async function runTavilyMap(domain) {
         );
 
         try {
-            const response = await fetch(TAVILY_MAP_ENDPOINT, {
+            const response = await freeWeb.tavilyFetch(TAVILY_MAP_ENDPOINT, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -362,7 +364,7 @@ async function runTavilyMap(domain) {
 // Runs a Tavily Search restricted to the company's own domain to find
 // contact/about pages. Used only when Map failed or returned 0 URLs.
 async function runTavilySearchFallback(domain) {
-    const apiKey = process.env.TAVILY_API_KEY;
+    const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
 
     if (!apiKey) {
         console.error('[ContactPages] TAVILY_API_KEY is not set');
@@ -385,7 +387,7 @@ async function runTavilySearchFallback(domain) {
         );
 
         try {
-            const response = await fetch(TAVILY_SEARCH_ENDPOINT, {
+            const response = await freeWeb.tavilyFetch(TAVILY_SEARCH_ENDPOINT, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

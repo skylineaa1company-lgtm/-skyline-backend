@@ -4,6 +4,8 @@
 // workers cannot overspend the job or phase cap.
 'use strict';
 
+const freeWeb = require('./freeWeb');
+
 const TAVILY_SEARCH_ENDPOINT = 'https://api.tavily.com/search';
 const REQUEST_TIMEOUT_MS = 20000;
 const MAX_RETRIES = 1;
@@ -129,7 +131,7 @@ class SearchBudget {
 
     let committed = false;
     try {
-      const apiKey = process.env.TAVILY_API_KEY;
+      const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
       if (!apiKey) {
         console.error('[SearchBudget] TAVILY_API_KEY missing');
         return { ok: false, refused: false, cached: false, results: [], creditsUsed: 0 };
@@ -139,7 +141,7 @@ class SearchBudget {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
         try {
-          const response = await fetch(TAVILY_SEARCH_ENDPOINT, {
+          const response = await freeWeb.tavilyFetch(TAVILY_SEARCH_ENDPOINT, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
             body: JSON.stringify({

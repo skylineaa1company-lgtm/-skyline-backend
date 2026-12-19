@@ -3,6 +3,8 @@
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
+const freeWeb = require('./freeWeb');
+
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search';
 const TAVILY_PARAMS = {
     search_depth: 'basic',
@@ -11,7 +13,7 @@ const TAVILY_PARAMS = {
 };
 
 async function resolveDomain(companyName, city) {
-    const apiKey = process.env.TAVILY_API_KEY;
+    const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
     if (!apiKey) return null;
 
     const query = city 
@@ -19,7 +21,7 @@ async function resolveDomain(companyName, city) {
         : `${companyName} official website`;
 
     try {
-        const response = await fetch(TAVILY_ENDPOINT, {
+        const response = await freeWeb.tavilyFetch(TAVILY_ENDPOINT, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
             body: JSON.stringify({ query, ...TAVILY_PARAMS }),

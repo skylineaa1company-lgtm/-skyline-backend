@@ -3,6 +3,8 @@
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
+const freeWeb = require('./freeWeb');
+
 const OpenAI = require('openai');
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -81,10 +83,10 @@ async function generateQueries(message, options = {}) {
 }
 
 async function runTavilySearch(query) {
-    const apiKey = process.env.TAVILY_API_KEY;
+    const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
     if (!apiKey) return null;
     try {
-        const response = await fetch(TAVILY_ENDPOINT, {
+        const response = await freeWeb.tavilyFetch(TAVILY_ENDPOINT, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
             body: JSON.stringify({ query, ...TAVILY_PARAMS }),

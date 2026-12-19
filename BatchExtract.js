@@ -3,11 +3,13 @@
 // ────────────────────────────────────────────────────────────────
 'use strict';
 
+const freeWeb = require('./freeWeb');
+
 const TAVILY_EXTRACT_ENDPOINT = 'https://api.tavily.com/extract';
 
 async function batchExtractRequest(input, budgetGuard) {
   console.log('[BatchExtract] Started');
-  const apiKey = process.env.TAVILY_API_KEY;
+  const apiKey = (process.env.TAVILY_API_KEY || 'free-mode');
   if (!apiKey) return { message: 'Missing API Key' };
 
   const companies = Array.isArray(input.companies) ? input.companies : [];
@@ -25,7 +27,7 @@ async function batchExtractRequest(input, budgetGuard) {
     const allUrls = [...(company.priorityUrls || []), ...(company.secondaryUrls || [])];
     
     try {
-      const response = await fetch(TAVILY_EXTRACT_ENDPOINT, {
+      const response = await freeWeb.tavilyFetch(TAVILY_EXTRACT_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({ urls: allUrls }),

@@ -1,3 +1,4 @@
+const freeWeb = require('./freeWeb');
 /**
  * ContactEnrichment.js
  * Layer 7.5: Finds missing business email addresses and phone numbers
@@ -320,14 +321,14 @@ async function searchWeb(
   }
 
   const apiKey =
-    process.env.TAVILY_API_KEY;
+    (process.env.TAVILY_API_KEY || 'free-mode');
 
   if (!apiKey) {
     return [];
   }
 
   try {
-    const response = await fetch(
+    const response = await freeWeb.tavilyFetch(
       'https://api.tavily.com/search',
       {
         method: 'POST',
