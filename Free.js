@@ -161,11 +161,14 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
     // ── LAYER 4.5: ADAPTIVE DISCOVERY ──
     // Only run adaptive if we haven't hit the target yet AND have budget left
     const jobAfterDiscovery = await getJob(jobId);
-    const currentCandidates = jobAfterDiscovery.discoveryResult?.candidateCount || 0;
-    
-    if (currentCandidates < effectiveTarget) {
+    const poolArr = jobAfterDiscovery.discoveryResult?.candidate_pool?.candidates || [];
+    const currentCandidates = jobAfterDiscovery.discoveryResult?.candidateCount || poolArr.length || 0;
+    // Smart yield: size the pool from funnel math (~6 candidates per delivered lead).
+    const poolNeeded = Math.min(90, Math.max(40, effectiveTarget * 6));
+
+    if (poolArr.length < poolNeeded) {
       try {
-        const adaptiveResult = await AdaptiveDiscovery.run(jobAfterDiscovery, { searchJobRepository: jobRepository, budget, targetCount: effectiveTarget, progressEmitter });
+        const adaptiveResult = await AdaptiveDiscovery.run(jobAfterDiscovery, { searchJobRepository: jobRepository, budget, targetCount: effectiveTarget, progressEmitter, targetPool: poolNeeded });
         if (adaptiveResult.adapted) console.log('[Pipeline] Adaptive discovery added:', adaptiveResult.newCandidatesAdded);
       } catch (err) { console.warn('[Pipeline] Adaptive discovery failed, continuing:', err.message); }
     }
@@ -207,6 +210,32 @@ async function generateFreeResponse(message, history, userProfile, onProgress, o
       { searchJobRepository: jobRepository, budget, progressEmitter }
     );
     if (!isLayerSuccess(validationResult)) { await persistBudget(); await jobRepository.updateJobStatus(jobId, 'failed'); progressEmitter.failed('Validation failed.'); return { reply: 'Validation failed.', meta: { status: validationResult.status, jobId } }; }
+
+    // ── LAYER 9.5: SMART YIELD — TOP-UP WAVES ──
+    // If honest validation landed short of target, widen the REAL net (more genuine
+    // candidates, never a lowered bar) and re-run the funnel for the shortfall only.
+    let lastValidation = validationResult;
+    for (let wave = 1; wave <= 2 && (lastValidation.finalDeliveryCount || 0) < effectiveTarget; wave++) {
+      if (!budget.canAfford(12)) { console.warn('[Wave] Budget guard — skipping top-up'); break; }
+      const shortBy = effectiveTarget - (lastValidation.finalDeliveryCount || 0);
+      progressEmitter.stage('searching', '🌊 Wave ' + (wave + 1) + ' — widening the search to secure ' + shortBy + ' more verified ' + (shortBy === 1 ? 'company' : 'companies') + '…');
+      try {
+        await AdaptiveDiscovery.run(await getJob(jobId), { searchJobRepository: jobRepository, budget, targetCount: effectiveTarget, progressEmitter, targetPool: 90, force: true, widen: true });
+        await SmokeTest.run(await getJob(jobId), { searchJobRepository: jobRepository });
+        await DeepResearcher.research({ ...(await getJob(jobId)), icp }, { searchJobRepository: jobRepository, budget, progressEmitter });
+        try { await ContactRescue.rescue({ ...(await getJob(jobId)), icp }, { searchJobRepository: jobRepository, budget, progressEmitter }); }
+        catch (rerr) { console.warn('[Wave] Contact rescue skipped:', rerr.message); }
+        await ProfileBuilder.buildProfiles({ ...(await getJob(jobId)), icp }, { searchJobRepository: jobRepository, budget, progressEmitter });
+        lastValidation = await ValidationScoringEngine.validate(
+          { ...(await getJob(jobId)), icp, userId, requestedCompanyCount: effectiveTarget },
+          { searchJobRepository: jobRepository, budget, progressEmitter }
+        );
+        console.log('[Wave] Top-up result:', { wave, delivered: lastValidation.finalDeliveryCount, target: effectiveTarget });
+      } catch (err) {
+        console.warn('[Wave] Top-up failed, continuing with what we have:', err.message);
+        break;
+      }
+    }
 
     // ── LAYER 10: DELIVERY ──
     const jobAfterValidation = await getJob(jobId);

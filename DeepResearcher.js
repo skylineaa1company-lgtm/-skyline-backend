@@ -528,7 +528,10 @@ class DeepResearcher {
       return { status: 'failed', code: 'INVALID_ICP', message: 'ICP firmographics are required.' };
     }
 
-    const batch = candidates.slice(0, MAX_CANDIDATES);
+    // Smart yield: re-entrant — never re-research a company that already has a dossier.
+    const priorDossiers = job?.researchResult?.research_dossiers || [];
+    const doneIds = new Set(priorDossiers.map(d => d.candidate_id));
+    const batch = candidates.filter(c => !doneIds.has(c.candidate_id)).slice(0, MAX_CANDIDATES);
 
     console.log('[DeepResearcher] research()', {
       jobId: job?.jobId,
@@ -542,7 +545,7 @@ class DeepResearcher {
         jobId: job.jobId,
         status: 'research_complete',
         research_summary: { input_candidates: 0, completed: 0, partial: 0, rejected: 0, failed: 0, needs_more_research: 0 },
-        research_dossiers: [],
+        research_dossiers: priorDossiers,
         updatedAt: new Date().toISOString()
       };
       await searchJobRepository.updateResearchResult(job.jobId, {
@@ -571,23 +574,25 @@ class DeepResearcher {
       return d;
     }, CONCURRENCY_LIMIT);
 
-    const count = s => dossiers.filter(d => d.research_status === s).length;
-    const rejectionReasons = dossiers
+    const mergedDossiers = [...priorDossiers, ...dossiers];
+
+    const count = s => mergedDossiers.filter(d => d.research_status === s).length;
+    const rejectionReasons = mergedDossiers
       .filter(d => d.failure_reason)
       .reduce((acc, d) => {
         acc[d.failure_reason] = (acc[d.failure_reason] || 0) + 1;
         return acc;
       }, {});
 
-    const withServices = dossiers.filter(d => Array.isArray(d.findings?.service_lines?.value) && d.findings.service_lines.value.length).length;
-    const withClients = dossiers.filter(d => Array.isArray(d.findings?.key_clients?.value) && d.findings.key_clients.value.length).length;
-    const withHeadHtml = dossiers.filter(d => d.homepage_head_html).length;
+    const withServices = mergedDossiers.filter(d => Array.isArray(d.findings?.service_lines?.value) && d.findings.service_lines.value.length).length;
+    const withClients = mergedDossiers.filter(d => Array.isArray(d.findings?.key_clients?.value) && d.findings.key_clients.value.length).length;
+    const withHeadHtml = mergedDossiers.filter(d => d.homepage_head_html).length;
 
     // ── Tech stack availability — measures the claim instead of assuming it ──
-    const withTechStack = dossiers.filter(d => d.tech_stack && Array.isArray(d.tech_stack.all) && d.tech_stack.all.length).length;
+    const withTechStack = mergedDossiers.filter(d => d.tech_stack && Array.isArray(d.tech_stack.all) && d.tech_stack.all.length).length;
     const techFrequency = {};
     const techByCategory = { cms: 0, analytics: 0, marketing: 0, framework: 0, commerce: 0, support: 0, infra: 0 };
-    dossiers.forEach(d => {
+    mergedDossiers.forEach(d => {
       if (!d.tech_stack) return;
       (d.tech_stack.all || []).forEach(label => {
         techFrequency[label] = (techFrequency[label] || 0) + 1;
@@ -597,7 +602,7 @@ class DeepResearcher {
       });
     });
     const topTech = Object.entries(techFrequency).sort((a, b) => b[1] - a[1]).slice(0, 10);
-    const techStackRate = dossiers.length ? Math.round((withTechStack / dossiers.length) * 100) : 0;
+    const techStackRate = mergedDossiers.length ? Math.round((withTechStack / mergedDossiers.length) * 100) : 0;
 
     const summary = {
       input_candidates: batch.length,
@@ -621,7 +626,7 @@ class DeepResearcher {
       jobId: job.jobId,
       status: 'research_complete',
       research_summary: summary,
-      research_dossiers: dossiers,
+      research_dossiers: mergedDossiers,
       updatedAt: new Date().toISOString()
     };
 

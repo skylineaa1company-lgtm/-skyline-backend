@@ -74,6 +74,9 @@ Write ${maxQueries} queries.`
 class AdaptiveDiscovery {
   static async run(job, dependencies = {}) {
     const { budget, searchJobRepository } = dependencies;
+    const targetPool = Math.max(TARGET_POOL, Number(dependencies.targetPool) || 0);
+    const force = Boolean(dependencies.force);
+    const widen = Boolean(dependencies.widen);
     if (!budget?.runSearch) throw new Error('SearchBudget instance is required.');
     if (!searchJobRepository) throw new Error('searchJobRepository is required.');
 
@@ -81,7 +84,7 @@ class AdaptiveDiscovery {
     const existing = discoveryResult?.candidate_pool?.candidates || [];
     const currentCount = existing.length;
 
-    if (currentCount >= MIN_POOL_THRESHOLD) {
+    if (!force && currentCount >= MIN_POOL_THRESHOLD) {
       console.log('[AdaptiveDiscovery] Pool sufficient, skipping', { currentCount });
       return { status: 'ready', code: 'SUFFICIENT_CANDIDATES', adapted: false };
     }
@@ -100,7 +103,17 @@ class AdaptiveDiscovery {
       jobId: job.jobId, currentCount, threshold: MIN_POOL_THRESHOLD, budgetRemaining: budget.remaining()
     });
 
-    const queries = await generateQueries(job.query, job.icp, currentCount, affordable);
+    let queries = await generateQueries(job.query, job.icp, currentCount, affordable);
+    if (widen) {
+      const fg = job.icp?.firmographics || {};
+      const ind = fg.industry || job.icp?.industry || 'companies';
+      const city = fg.city || job.icp?.city || 'the city';
+      const wideShapes = [
+        `best ${ind} in ${city}`, `top ${ind} companies in ${city}`,
+        `${ind} directory ${city}`, `${city} ${ind} list`, `award winning ${ind} in ${city}`
+      ];
+      queries = [...new Set([...queries, ...wideShapes])];
+    }
     if (queries.length === 0) {
       return { status: 'ready', code: 'NO_ADAPTIVE_QUERIES', adapted: false };
     }
@@ -115,7 +128,7 @@ class AdaptiveDiscovery {
     let poolFull = false;
     await mapLimit(queries, 3, async (query) => {
       if (poolFull) return;
-      if (byDomain.size >= TARGET_POOL) { poolFull = true; return; }
+      if (byDomain.size >= targetPool) { poolFull = true; return; }
       if (!budget.canAfford(1)) { poolFull = true; return; }
 
       const resp = await budget.runSearch({
@@ -128,7 +141,7 @@ class AdaptiveDiscovery {
       const pseudoQuery = { expected_source_type: 'company_website', query_id: `adaptive_${searchesUsed}` };
 
       for (const result of resp.results || []) {
-        if (byDomain.size >= TARGET_POOL) { poolFull = true; return; }
+        if (byDomain.size >= targetPool) { poolFull = true; return; }
 
         // SAME filter as primary discovery. No bypass.
         const candidate = DiscoveryEngine.extractCandidate(result, pseudoQuery, pseudoQuery.query_id);
@@ -157,7 +170,7 @@ class AdaptiveDiscovery {
 
     const merged = Array.from(byDomain.values())
       .sort((a, b) => (b.discovery_score || 0) - (a.discovery_score || 0))
-      .slice(0, TARGET_POOL);
+      .slice(0, targetPool);
 
     const updated = {
       ...discoveryResult,
